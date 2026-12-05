@@ -602,17 +602,36 @@ func _slots_cursor_file() -> String:
 	return f.get_as_text().strip_edges() if f else "<missing>"
 
 
+## Slots sounds currently playing, across every slots layer (including one
+## that is queued for deletion).
+func _slots_playing_sfx() -> int:
+	var n: int = 0
+	for layer in get_tree().get_nodes_in_group(RSCustom.SLOTS_GROUP):
+		for p in layer.find_children("*", "AudioStreamPlayer", false, false):
+			if (p as AudioStreamPlayer).playing:
+				n += 1
+	return n
+
+
 ## One win or one loss: a CanvasLayer in group rs_slots on RSCustom.SLOTS_LAYER
 ## (below the jumpscare), metas slots_result / slots_symbols (3) / slots_spin_id,
 ## every Control ignoring the mouse and none in "UI", the panel inside the
 ## viewport and anchored top-right, the result text after the reels stop, the
 ## layer freed at the end, and the relay cursor at the frame's seq.
+## Size: the panel is the 1.2x base size (RSCustom.SLOTS_SCALE_UP) times the
+## fit-to-viewport scale. Sound (counters only, no audio driver needed): one
+## spin.ogg per run; win.ogg once on a win, never on a loss. A win also has a
+## back-light "slots_glow" behind the panel and "slots_sparkles" (CPUParticles2D)
+## emitting after the reveal; a loss has neither. Nothing is left afterwards.
 func _test_slots_result(feature: String, result: String, symbols: Array) -> void:
 	_begin()
 	var c: RSCustom = RS.custom
+	var win := result == "win"
 	var idle_before: bool = await _slots_idle()
 	c.slots_seconds_scale = SLOTS_TEST_SCALE
 	var runs_before: int = c.slots_runs
+	var spin_sfx_before: int = c.slots_spin_sfx_plays
+	var win_sfx_before: int = c.slots_win_sfx_plays
 	var body := _slots_body(result, symbols)
 	var seq := _relay_frame("slots", body)
 	var started: bool = await _until(func(): return c.slots_runs == runs_before + 1 and _slots_layers().size() == 1, 1.0)
@@ -624,7 +643,15 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 	var text_ok := false
 	var where := "-"
 	var texts := "-"
+	var size_ok := false
+	var spin_audio_ok := false
+	var fx_ok := false
+	var fx := "-"
 	if layer:
+		var spin_p := layer.get_node_or_null("sfx_slots_spin") as AudioStreamPlayer
+		# The stream must have loaded (local_res/slots/spin.ogg present); whether
+		# it is audibly playing is not checked (headless dummy driver).
+		spin_audio_ok = spin_p != null and spin_p.stream != null
 		var syms: Variant = layer.get_meta("slots_symbols", null)
 		var sym_list: PackedStringArray = syms if syms is PackedStringArray else PackedStringArray()
 		meta_ok = str(layer.get_meta("slots_result", "")) == result \
@@ -646,21 +673,56 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 			placed = Rect2(Vector2.ZERO, vp).encloses(r) and absf(r.end.x - (vp.x - margin)) < 1.0 \
 				and absf(r.position.y - margin) < 1.0
 			where = "%s in %s" % [r, vp]
+			# 1.2x base size (200x90, margin 24), then shrunk to fit the viewport.
+			var base := Vector2(200.0, 90.0) * 1.2
+			var base_margin := 24.0 * 1.2
+			var fit := minf(1.0, minf(vp.x / (base.x + 2.0 * base_margin), vp.y / (base.y + 2.0 * base_margin)))
+			size_ok = is_equal_approx(RSCustom.SLOTS_SCALE_UP, 1.2) \
+				and RSCustom.SLOTS_SIZE.is_equal_approx(base) and is_equal_approx(RSCustom.SLOTS_MARGIN, base_margin) \
+				and root.size.is_equal_approx(base) and absf(root.scale.x - fit) < 0.001 \
+				and r.size.distance_to(base * fit) < 0.5
 			var lb_name := root.get_node_or_null("lb_slots_name") as Label
 			var lb_amount := root.get_node_or_null("lb_slots_amount") as Label
 			if lb_name and lb_amount:
 				texts = "'%s'/'%s'" % [lb_name.text, lb_amount.text]
-				if result == "win":
+				if win:
 					text_ok = lb_name.text == "RsoSmokeUser won!" and lb_amount.text == "+200 coins"
 				else:
 					text_ok = lb_name.text == "RsoSmokeUser" and lb_amount.text == "-10 coins"
-	var run_s: float = c.slots_run_seconds(result == "win") * SLOTS_TEST_SCALE + 2.0
+			# Win effects, checked just past the reveal (still inside the flash).
+			var glow := root.find_child("slots_glow", true, false) as TextureRect
+			var sparkles := root.find_child("slots_sparkles", true, false) as CPUParticles2D
+			if win:
+				var glow_ok: bool = glow != null and glow.get_parent() == root and glow.show_behind_parent \
+					and glow.texture != null and glow.mouse_filter == Control.MOUSE_FILTER_IGNORE \
+					and glow.modulate.a > 0.0 and Rect2(glow.position, glow.size).encloses(Rect2(Vector2.ZERO, root.size))
+				var sparkles_ok: bool = sparkles != null and sparkles.emitting and sparkles.amount > 0 \
+					and sparkles.texture != null
+				var win_p := layer.get_node_or_null("sfx_slots_win") as AudioStreamPlayer
+				var win_audio_ok: bool = win_p != null and win_p.stream != null
+				fx_ok = glow_ok and sparkles_ok and win_audio_ok
+				fx = "glow=%s sparkles=%s win_stream=%s" % [glow_ok, sparkles_ok, win_audio_ok]
+			else:
+				fx_ok = glow == null and sparkles == null and layer.get_node_or_null("sfx_slots_win") == null
+				fx = "none_on_loss=%s" % fx_ok
+	var run_s: float = c.slots_run_seconds(win) * SLOTS_TEST_SCALE + 2.0
 	var freed: bool = await _slots_idle(run_s)
 	c.slots_seconds_scale = 1.0
+	# The freed layer takes the glow, the sparkles and the players with it.
+	await get_tree().process_frame
+	var leftovers: int = get_tree().get_nodes_in_group(RSCustom.SLOTS_GROUP).size() \
+		+ get_tree().root.find_children("slots_glow", "", true, false).size() \
+		+ get_tree().root.find_children("slots_sparkles", "", true, false).size() \
+		+ get_tree().root.find_children("sfx_slots_*", "AudioStreamPlayer", true, false).size()
+	var spin_sfx: int = c.slots_spin_sfx_plays - spin_sfx_before
+	var win_sfx: int = c.slots_win_sfx_plays - win_sfx_before
+	var sfx_ok: bool = spin_audio_ok and spin_sfx == 1 and win_sfx == (1 if win else 0)
 	var cursor_ok: bool = RS.nivek_relay._last_seq == seq
-	var ok: bool = idle_before and started and meta_ok and layer_ok and click_ok and placed and text_ok and freed and cursor_ok
-	_report(feature, ok, "started=%s meta=%s layer_ok=%s click_through=%s top_right=%s (%s) text=%s %s freed=%s cursor=%s" % [
-		started, meta_ok, layer_ok, click_ok, placed, where, text_ok, texts, freed, cursor_ok])
+	var ok: bool = idle_before and started and meta_ok and layer_ok and click_ok and placed and size_ok and text_ok \
+		and sfx_ok and fx_ok and freed and leftovers == 0 and cursor_ok
+	_report(feature, ok, "started=%s meta=%s layer_ok=%s click_through=%s top_right=%s (%s) size_1.2x=%s text=%s %s sfx=%s (spin %d, win %d, stream %s) fx=%s (%s) freed=%s leftovers=%d cursor=%s" % [
+		started, meta_ok, layer_ok, click_ok, placed, where, size_ok, text_ok, texts, sfx_ok, spin_sfx, win_sfx,
+		spin_audio_ok, fx_ok, fx, freed, leftovers, cursor_ok])
 
 
 ## The same spin_id twice (a replayed frame) plays once; a third copy after the
@@ -739,6 +801,8 @@ func _test_slots_queue() -> void:
 	c.slots_seconds_scale = SLOTS_TEST_SCALE
 	var runs_before: int = c.slots_runs
 	var dropped_before: int = c.slots_dropped
+	var spin_sfx_before: int = c.slots_spin_sfx_plays
+	var win_sfx_before: int = c.slots_win_sfx_plays
 	var first_body := _slots_body("win", ["bar", "bar", "bar"])
 	var second_body := _slots_body("lose", ["star", "seven", "star"])
 	var third_body := _slots_body("lose", ["bell", "cherry", "lemon"])
@@ -752,10 +816,12 @@ func _test_slots_queue() -> void:
 	var not_stacked: bool = _slots_layers().size() == 1 and c.slots_runs == runs_before + 1
 
 	var max_layers := [0]
+	var max_playing := [_slots_playing_sfx()]
 	var next_id := [""]
 	var second_started := func() -> bool:
 		var live := _slots_layers()
 		max_layers[0] = maxi(max_layers[0], live.size())
+		max_playing[0] = maxi(max_playing[0], _slots_playing_sfx())
 		if c.slots_runs != runs_before + 2:
 			return false
 		if live.size() == 1:
@@ -763,6 +829,7 @@ func _test_slots_queue() -> void:
 		return true
 	var all_done := func() -> bool:
 		max_layers[0] = maxi(max_layers[0], _slots_layers().size())
+		max_playing[0] = maxi(max_playing[0], _slots_playing_sfx())
 		return not c.is_slots_running() and not c.is_slots_queued() and _slots_layers().is_empty()
 	var run_s: float = c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0
 	var second: bool = await _until(second_started, run_s)
@@ -770,11 +837,16 @@ func _test_slots_queue() -> void:
 	c.slots_seconds_scale = 1.0
 	var total_runs: int = c.slots_runs - runs_before
 	var newest_ran: bool = next_id[0] == str(third_body["spin_id"])
+	# One spin sound per started run, one jingle for the (first, winning) run,
+	# and never two slots sounds at once (the finished run's are stopped).
+	var spin_sfx: int = c.slots_spin_sfx_plays - spin_sfx_before
+	var win_sfx: int = c.slots_win_sfx_plays - win_sfx_before
+	var sfx_ok: bool = spin_sfx == 2 and win_sfx == 1 and max_playing[0] <= 1
 	var ok: bool = idle_before and first and queued and replaced and not_stacked and second and newest_ran \
-		and finished and max_layers[0] <= 1 and total_runs == 2 and c.slots_dropped == dropped_before + 1
-	_report("slots_queue", ok, "first=%s queued=%s third_replaced_pending=%s not_stacked=%s queued_ran=%s newest=%s freed=%s max_layers=%d runs=%d dropped=%d" % [
+		and finished and max_layers[0] <= 1 and total_runs == 2 and c.slots_dropped == dropped_before + 1 and sfx_ok
+	_report("slots_queue", ok, "first=%s queued=%s third_replaced_pending=%s not_stacked=%s queued_ran=%s newest=%s freed=%s max_layers=%d runs=%d dropped=%d sfx=%s (spin %d, win %d, max_playing %d)" % [
 		first, queued, replaced, not_stacked, second, newest_ran, finished, max_layers[0], total_runs,
-		c.slots_dropped - dropped_before])
+		c.slots_dropped - dropped_before, sfx_ok, spin_sfx, win_sfx, max_playing[0]])
 
 
 ## "Slot machine widget" off (config window): a spin spawns nothing but is still
@@ -790,17 +862,24 @@ func _test_slots_disabled() -> void:
 	var runs_before: int = c.slots_runs
 	var suppressed_before: int = c.slots_suppressed
 	var dup_before: int = c.slots_duplicates
+	var spin_sfx_before: int = c.slots_spin_sfx_plays
+	var win_sfx_before: int = c.slots_win_sfx_plays
 	var body := _slots_body("win", ["star", "star", "star"])
 	var seq := _relay_frame("slots", body)
 	await get_tree().process_frame
+	# Nothing at all: no layer, so no sound, back-light or sparkles either.
 	var hidden: bool = c.slots_suppressed == suppressed_before + 1 and c.slots_runs == runs_before \
-		and _slots_layers().is_empty()
+		and _slots_layers().is_empty() and c.slots_spin_sfx_plays == spin_sfx_before \
+		and c.slots_win_sfx_plays == win_sfx_before \
+		and get_tree().root.find_children("slots_glow", "", true, false).is_empty() \
+		and get_tree().root.find_children("slots_sparkles", "", true, false).is_empty()
 	var cursor_ok: bool = RS.nivek_relay._last_seq == seq and _slots_cursor_file() == str(seq)
 	wc._on_ck_slots_widget_toggled(true)
 	_relay_frame("slots", body)
 	await get_tree().process_frame
 	var still_deduped: bool = c.slots_duplicates == dup_before + 1 and c.slots_runs == runs_before \
-		and _slots_layers().is_empty()
+		and _slots_layers().is_empty() and c.slots_spin_sfx_plays == spin_sfx_before \
+		and c.slots_win_sfx_plays == win_sfx_before
 	var back_on: bool = RS.settings.slots_widget_enabled == true
 	_report("slots_disabled", idle_before and default_on and turned_off and hidden and cursor_ok and still_deduped and back_on,
 		"default_on=%s toggle_off=%s nothing_spawned=%s cursor=%s deduped_after_reenable=%s back_on=%s" % [

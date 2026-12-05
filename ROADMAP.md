@@ -67,9 +67,14 @@ Shipped (merged to `main`):
   with three procedurally drawn reels, deduped by `spin_id`, spins older than
   30 s dropped, queue of one (newest replaces the waiting spin), "Slot machine
   widget" toggle (default on). Smoke checks `slots_*` (feat/slots-overlay).
-  Follow-ups: an optional quiet sound (no asset yet), a settings/dashboard
-  page for the slots options (bet, payout, unit name live in nivek), and an
-  optional channel-point reward that buys currency.
+- Slots juice (feat/slots-juice): widget 1.2x larger (`SLOTS_SCALE_UP`), spin
+  sound on every run and a jackpot jingle on a win only (`local_res/slots/`,
+  original synthesized files from Kevin; no sound on a loss), and on a win a
+  pulsing gold back-light plus CPUParticles2D sparkles (procedural, no assets).
+  Follow-ups: an optional slots sound toggle/volume in settings, other jackpot
+  tiers (e.g. a bigger effect for 7-7-7), a settings/dashboard page for the
+  slots options (bet, payout, unit name live in nivek), and an optional
+  channel-point reward that buys currency.
 
 Known issues:
 
