@@ -59,8 +59,8 @@ Keep credentials and tokens out of commits and builds. The OAuth resource files
 
 ## nivek relay (optional)
 
-The relay delivers cheers, power-ups and Twitch Extension interactions over a
-websocket and replays missed events. To enable it:
+The relay delivers cheers, power-ups, Twitch Extension interactions and slot
+machine spins over a websocket and replays missed events. To enable it:
 
 ```bash
 cp nivek_relay.env.example nivek_relay.env   # gitignored; paste the device token

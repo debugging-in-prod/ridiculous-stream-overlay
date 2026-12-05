@@ -21,7 +21,7 @@ How events reach `RSCustom`:
   `RSTwitcher.connected_to_twitch`. They go through the twitcher addon's
   `TwitchCommand`.
 - The nivek relay (`classes/RSNivekRelay.gd:_handle_event`) emits `cheered`,
-  `power_up_redeemed` and `extension_interaction`.
+  `power_up_redeemed`, `extension_interaction` and `slots_spun`.
 - The floating menu calls handlers in `instances/btn_floating_menu.gd`.
 
 ### Kevin channel extras (`kevin_channel_extras`, off by default)
@@ -50,7 +50,8 @@ Gated when off:
 Still on for everyone: the rewards `beans`, `Give advice`, `Get advice`,
 `Force raid a random streamer`, `Change Stream Title`, `Granades!`, `fart`,
 `Cheer!`;
-all chat commands; follows, raids, cheers, subs; the floating menu.
+all chat commands; follows, raids, cheers, subs; the slot machine widget
+(relay `slots`); the floating menu.
 
 **How Kevin turns it back on** (either way works; the value is stored in
 `settings.tres` in the user data dir and persists):
@@ -194,7 +195,8 @@ Websocket to `NIVEK_RELAY_URL` (default
 | `power_up` `jumpscare` **[extras]** | `on_power_up` → `jumpscare_woman` | Scream starts, then after 0.05 s the scary face covers the screen (CanvasLayer 128). Both cut after 1 s. Re-trigger while showing is ignored. | yes, `relay_power_up_jumpscare` | Linux: the audio device is primed at boot (`_prime_jumpscare`) to avoid a ~200 ms first-sound lag. Windows: same code. |
 | `extension` `test_beans` **[extras]** | `RSCustom.on_extension_interaction` | 69 fake beans | yes, `relay_extension_test_beans` | same |
 | `extension` `jumpscare_woman` **[extras]** | `on_extension_interaction` → `jumpscare_woman` | As above | yes, `relay_extension_jumpscare_woman` | same |
-| `redemption`, legacy `command` | `_handle_event` | Ignored. The cursor still advances. | yes, `relay_ready_and_cursor` | same |
+| `slots` | `_handle_event` → `slots_spun` → `RSCustom.on_slots_spun` → `slots_spin` | Slot machine widget in the top-right corner showing a spin nivek has already decided and paid (nivek PR #287). See "Slot machine widget" in §4. Invalid, duplicate (`spin_id`), stale (> 30 s) spins and spins while the widget is off are dropped and logged. The cursor always advances. | yes, `slots_win`, `slots_lose`, `slots_dedupe`, `slots_stale`, `slots_queue`, `slots_disabled`, `slots_malformed`, `slots_cursor` | same |
+| `redemption`, legacy `command`, any unknown kind | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor` | same |
 | `ready` | `_on_message` | `is_ready()` becomes true. The config window shows "Connected." when the token comes from settings. | yes, `relay_ready_and_cursor` | same |
 | Connection, replay, reconnect | `start`, `_on_open`, `_on_closed`, `restart` | hello sent, events replayed after `user://nivek_relay_cursor.txt`, auto-reconnect | no: network | same |
 
@@ -213,6 +215,7 @@ Websocket to `NIVEK_RELAY_URL` (default
 |---|---|---|---|---|
 | Alert bar overlay | `instances/alert_overlay.gd:instantiate_new_bar`, `alert_bar.gd` | Shaking pink text with a countdown bar. Runs its action when the time is up unless closed. | yes (via `reward_shut_down_stream_alert`) | same |
 | Follow / raid / sub alert | `RSCustom.show_event_alert(kind, text, color)` | A `CanvasLayer` named `EventAlert` (layer 100, below the jumpscare's 128; group `rs_event_alert`; meta `event_kind`) holding the Label `lb_event_alert`: 64 px outlined text centred across the top. It fades in over 0.3 s, holds 3 s, fades out over 0.3 s and frees itself. Alerts that overlap stack 90 px apart in at most 4 slots (`EVENT_ALERT_MAX_SLOTS`). A further alert, e.g. during a gift-sub bomb, replaces the oldest live one in its slot, so nothing goes off-screen. Overlong text is trimmed with an ellipsis. The label ignores the mouse and isn't in the `UI` group, so it stays click-through. Plays `sfx/discord` through `RS.play_sfx`, but only when no other alert is live, so a burst plays the sound once. | yes, `event_alerts` (node spawned, kind and text, freed, suppressed when disabled) and `event_alerts_gift_bomb` (15 subs at once: ≤ 4 live, all inside the viewport, sfx once); no pixel checks | same |
+| Slot machine widget (relay kind `slots`) | `RSCustom.on_slots_spun` → `slots_spin` → `_slots_start` | A `CanvasLayer` named `SlotsLayer` (layer 102: above the event alerts' 100 and Cheer!'s 101, below the jumpscare's 128; group `rs_slots`; metas `slots_result`, `slots_symbols`, `slots_spin_id`) holding a small dark rounded panel (`Slots`, 200x90 px with a 24 px margin, anchored top-right; shrunk to fit a smaller viewport). It slides and fades in from the right edge (0.3 s). Three reels scroll random symbols and stop left to right at 1.0, 1.4 and 1.8 s on the real symbols. Symbols are drawn with primitives and the fallback font (cherry, lemon, bell, star, red 7, BAR), so there are no emoji or image assets. Loss: the reels dim, the panel shows the player's name and `-<bet> <unit>`, holds 1 s and fades out (~3.5 s). Win: the gold border pulses three times while the reels flash, the panel shows `<name> won!` and `+<payout> <unit>`, holds 2 s and fades out (~5 s). Names and unit are stripped of control/bidi characters and cut to 24 chars. No sound. Click-through: every Control ignores the mouse and none is in `UI`. The layer frees itself at the end of its tween. Dropped without animation (counters on `RS.custom`): invalid payloads (`slots_invalid`), a `spin_id` already seen (last 256 remembered, `slots_duplicates`), `created_at` more than 30 s old (`SLOTS_MAX_AGE_S`, `slots_stale`; future timestamps and missing/unparseable ones play), and spins while the toggle is off (`slots_suppressed`, still remembered for dedupe). Queue of one: a spin during a run waits; a newer spin replaces the waiting one (`slots_dropped`, logged), so the corner shows the latest result rather than a backlog. nivek has already settled every spin, so a drop only loses the animation. Gated by the "Slot machine widget" toggle (default on), not by Kevin channel extras. | yes, `slots_win`, `slots_lose` (layer, metas, click-through, top-right placement, result text, freed), `slots_dedupe`, `slots_stale`, `slots_queue`, `slots_disabled`, `slots_malformed`, `slots_cursor`; no pixel checks | same |
 | Vetting notifications | `RSVetting.custom_rewards_vetting` → `pnl_notifications.append_vetting_reward` | Unknown or flagged users' reward requests wait for streamer approval | no: needs a human decision | same |
 | Auto shoutout | `RSShoutoutMng.add_shoutout` / `_process` | Queued `/shoutout` with a cooldown | no: Twitch | same |
 | Summary panel | `instances/pnl_summary.gd` | End-of-stream list of chatters, cheerers, subs, raiders | toggle only (`menu_panel_toggles`) | same |
@@ -234,6 +237,7 @@ Shown at boot (config mode). Closing it enters overlay mode
 | Chat notifications toggle | `_on_ck_chat_notifications_toggled` | Turns the notification burst on/off | yes, `config_window` + `chat_notification` | same |
 | Names on screen toggle | `_on_ck_names_on_screen_toggled` | Turns names on/off for follows, raids, cheers, `!n` and the names button. Doesn't affect the follow/raid/sub alerts. | yes, `config_window` + `names_disabled_by_config` | same |
 | Follow / raid / sub alerts toggle (`ck_event_alerts`) | `_on_ck_event_alerts_toggled` → `RSSettings.event_alerts_enabled` (default on) | Turns the follow/raid/sub banner and its sound on/off | yes, `config_window` + `event_alerts` | same |
+| Slot machine widget toggle (`ck_slots_widget`) | `_on_ck_slots_widget_toggled` → `RSSettings.slots_widget_enabled` (default on) | Shows or hides the slots widget for relay `slots` spins. Off only hides the animation; spins are still settled by nivek, deduped and the cursor advances. | yes, `slots_disabled` | same |
 | Kevin channel extras toggle | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Toggle Debug View | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
 | Config ↔ overlay mode | `RSMain.enter_config_mode` / `enter_overlay_mode`, `RSDisplay.start` / `exit_overlay` | Config: overlay invisible and fully click-through, config window visible. Overlay: transparent, always-on-top, click-through except UI. | state switch yes, `overlay_config_switch`. The visual result is manual (checklist below). | Wayland (patched engine): layer-shell surface, input regions. Wayland (stock engine): ordinary window for OBS capture (`RSDisplay.set_capture_window`). Windows: `always_on_top` plus the `rs_clickthrough` DLL (`WS_EX_TRANSPARENT`). |
@@ -293,3 +297,13 @@ behind it (a browser, a video).
      of step, and drop away when the applause ends. Fully on screen and
      centered; clicks still pass through them. Redeeming twice quickly plays
      two runs back to back, never two groups at once.
+   - [ ] Slot machine widget (needs the relay and nivek's slots, PR #287): a
+     losing spin shows a small dark panel in the top-right corner, 24 px from
+     the edges, that slides in, spins three reels that stop left to right on
+     the symbols from chat, dims and fades out after ~3.5 s. A winning spin
+     pulses a gold border, shows `<name> won!` and `+200 <unit>`, and is gone
+     after ~5 s. Each symbol is recognisable (cherry, lemon, bell, star, red 7,
+     BAR) on both Windows and Linux. Clicks pass through the panel. Two spins in
+     quick succession play one after the other, never two panels at once.
+     After the overlay was closed for a while, old spins don't replay on
+     startup.

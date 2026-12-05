@@ -321,6 +321,42 @@ process tree (`taskkill /T /F`).
   a third dropped (`RS.custom.cheer_dropped`). The queued run must start after
   the first, never with two layers live at once, and both must free their layer.
   Only nodes are checked, no pixels.
+- The slots checks feed nivek relay `slots` frames (the nivek PR #287 payload,
+  with a fresh `created_at`) into `RSNivekRelay._on_message`, like
+  `relay_ready_and_cursor`, so there is no network and the cursor file is the
+  one in the throwaway data dir. Runs are shortened with
+  `RS.custom.slots_seconds_scale = 0.2` (a win ~1 s, a loss ~0.7 s), and every
+  check waits until no `rs_slots` layer is left before it reports.
+  - `slots_win` / `slots_lose`: one spin starts one run (`RS.custom.slots_runs`):
+    a `CanvasLayer` in group `rs_slots` (`RSCustom.SLOTS_GROUP`) on
+    `RSCustom.SLOTS_LAYER` (102, below the jumpscare), metas `slots_result`,
+    `slots_symbols` (the 3 symbols sent) and `slots_spin_id`, every Control
+    ignoring the mouse and none in `UI`. After the reels stop the panel is
+    inside the viewport, anchored to the top-right margin, and shows
+    `RsoSmokeUser won!` / `+200 coins` or `RsoSmokeUser` / `-10 coins`. The
+    layer frees itself and the cursor equals the frame's seq.
+  - `slots_dedupe`: the same `spin_id` twice plays once
+    (`slots_duplicates` + 1); a third copy after the run is still ignored; the
+    remembered set stays within `RSCustom.SLOTS_SEEN_CAP`.
+  - `slots_stale`: a spin created 120 s ago spawns nothing (`slots_stale`) and
+    still advances the persisted cursor. A spin 20 s in the future and one
+    without `created_at` both play. Also checks `RSCustom.slots_parse_time` /
+    `slots_age_seconds` on fixed strings (fractional seconds, `+01:00`, an
+    invalid date, junk).
+  - `slots_queue`: a second spin during a run is queued, a third replaces it
+    (`slots_dropped` + 1); the third then plays after the first, never two
+    layers at once, two runs in total.
+  - `slots_disabled`: default on (setting and checkbox); with
+    `_on_ck_slots_widget_toggled(false)` a spin spawns nothing
+    (`slots_suppressed`) but advances the cursor, and after turning it back on
+    the same `spin_id` is still deduped.
+  - `slots_malformed`: 11 payloads that break the contract (2 or 4 symbols, bad
+    `result`, unknown or non-string symbol, win without three of a kind, loss
+    with three of a kind, no `spin_id`, no or string `symbols`, `{}`) plus a
+    non-object `data` spawn nothing, raise no error, count in `slots_invalid`
+    and advance the cursor.
+  - `slots_cursor`: the persisted cursor follows a played `slots` event and then
+    an unknown event kind.
 
 Not covered, and why: see the "Headless" column in [FEATURES.md](FEATURES.md).
 In short: anything that needs OBS, Twitch chat/API, a browser or external
@@ -341,9 +377,10 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   with the extras off. `_run` then sets `RS.settings.kevin_channel_extras = true` (in memory
   only) before `relay_extension_test_beans`. Every later check, including the
   jumpscare, `reward_smoke_chirp`, `reward_beer_nye` and
-  `reward_shut_down_stream_alert`, runs with the extras on.
+  `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
+  also run with the extras on; the widget doesn't depend on them.
 
-All 31 checks are expected to pass.
+All 39 checks are expected to pass.
 
 ## Turning failures into GitHub issues
 

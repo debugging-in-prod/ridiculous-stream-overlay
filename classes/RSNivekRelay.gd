@@ -1,11 +1,15 @@
 extends Node
 class_name RSNivekRelay
 
-## Consumes the nivek overlay relay over a websocket and re-emits cheer events as
-## the same RSTwitchEventData signal the rest of the app already listens to
-## (see RSTwitcher.cheered). Cheers-only for now: redemption frames are received
-## so the cursor advances, but NOT emitted here -- redemptions stay on the direct
-## Twitch EventSub path (RSTwitcher). See ~/code/nivek cmd/core-api overlay relay.
+## Consumes the nivek overlay relay over a websocket and re-emits its events:
+## cheers as the same RSTwitchEventData signal the rest of the app already
+## listens to (see RSTwitcher.cheered), power-ups and Extension interactions as
+## RSTwitchEventData too, and slot machine spins (kind "slots") as the raw
+## payload Dictionary (slots_spun). Redemption frames are received so the cursor
+## advances, but NOT emitted here -- redemptions stay on the direct Twitch
+## EventSub path (RSTwitcher). Unknown kinds are logged and skipped. Every event
+## advances the cursor, whatever its kind. See ~/code/nivek cmd/core-api overlay
+## relay.
 ##
 ## Why route cheers through nivek instead of straight from Twitch: durable replay.
 ## The server keeps a per-broadcaster ordered log; we persist the highest seq we
@@ -23,6 +27,14 @@ signal power_up_redeemed(data: RSTwitchEventData)
 ## the panel). nivek-only, like power-ups; consumers dispatch on product_sku.
 signal extension_interaction(data: RSTwitchEventData)
 
+## A slot machine spin a chatter made through nivek. nivek decides the outcome
+## and settles the bet before it sends the event; the overlay only animates it.
+## `data` is the raw payload {spin_id, user_id, user_login, user_name, result,
+## symbols, bet, payout, new_balance, unit_name, created_at}. Relay-only.
+## Field checks, dedupe by spin_id and the staleness cut-off are done by the
+## consumer (RSCustom.on_slots_spun), so the smoke test can drive them directly.
+signal slots_spun(data: Dictionary)
+
 ## Emitted whenever the connection state changes (opened, closed, caught up).
 ## The config window listens so it can show whether the device token works.
 signal status_changed
@@ -39,6 +51,7 @@ const _KIND_CHEER := "cheer"
 const _KIND_REDEMPTION := "redemption"
 const _KIND_POWER_UP := "power_up"
 const _KIND_EXTENSION := "extension"
+const _KIND_SLOTS := "slots"
 
 # Persisted delivery cursor: the highest per-user seq we have handled. Kept in a
 # tiny standalone file rather than settings.tres so a per-cheer write never races
@@ -247,13 +260,22 @@ func _handle_event(event: Variant) -> void:
 			# RSTwitchEventData via the "extension.bits" parser case.
 			if typeof(payload) == TYPE_DICTIONARY:
 				extension_interaction.emit(RSTwitchEventData.create_from_event_body("extension.bits", payload))
+		_KIND_SLOTS:
+			# Passed on as-is: RSCustom.on_slots_spun validates the fields, drops
+			# duplicates (spin_id) and stale spins. Either way the cursor below
+			# advances, so a dropped spin is never replayed.
+			if typeof(payload) == TYPE_DICTIONARY:
+				slots_spun.emit(payload)
+			else:
+				_log.w("nivek relay: slots event without an object payload (seq %d), ignored" % seq)
 		_:
 			# Includes legacy "command" frames from the old chat-through-nivek
 			# design: logged and dropped, but the cursor below still advances.
 			_log.w("nivek relay: unknown event kind '%s' (seq %d)" % [kind, seq])
 
 	# Advance the cursor for EVERY event we consume -- including the redemption
-	# frames we ignore -- so a reconnect never replays them. Persist after handling
+	# frames we ignore, unknown kinds, and slots spins that are invalid, duplicate,
+	# stale or hidden -- so a reconnect never replays them. Persist after handling
 	# so a crash mid-emit re-delivers rather than skips.
 	if seq > _last_seq:
 		_last_seq = seq

@@ -9,6 +9,7 @@ class_name RSWinConfig
 @onready var ck_chat_notifications: CheckButton = %ck_chat_notifications
 @onready var ck_names_on_screen: CheckButton = %ck_names_on_screen
 @onready var ck_event_alerts: CheckButton = %ck_event_alerts
+@onready var ck_slots_widget: CheckButton = %ck_slots_widget
 @onready var ck_kevin_channel_extras: CheckButton = %ck_kevin_channel_extras
 
 
@@ -23,6 +24,7 @@ func start() -> void:
 	ck_chat_notifications.set_pressed_no_signal(RS.settings.chat_notifications_enabled)
 	ck_names_on_screen.set_pressed_no_signal(RS.settings.names_on_screen_enabled)
 	ck_event_alerts.set_pressed_no_signal(RS.settings.event_alerts_enabled)
+	ck_slots_widget.set_pressed_no_signal(RS.settings.slots_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	ln_device_token.text = RS.settings.nivek_device_token
 	if RS.nivek_relay:
@@ -130,6 +132,11 @@ func _on_ck_names_on_screen_toggled(toggled_on: bool) -> void:
 
 func _on_ck_event_alerts_toggled(toggled_on: bool) -> void:
 	RS.settings.event_alerts_enabled = toggled_on
+
+
+## Slot machine widget for nivek "slots" spins (RSSettings.slots_widget_enabled).
+func _on_ck_slots_widget_toggled(toggled_on: bool) -> void:
+	RS.settings.slots_widget_enabled = toggled_on
 
 
 ## Kevin's channel-specific triggers (see RSSettings.kevin_channel_extras).

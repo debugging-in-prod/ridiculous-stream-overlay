@@ -66,6 +66,38 @@ const CHEER_BOUNCE_MAX := 44.0
 const CHEER_BOUNCE_PERIOD_MIN := 0.38
 const CHEER_BOUNCE_PERIOD_MAX := 0.62
 
+# Slot machine widget (see on_slots_spun / slots_spin): a small panel in the
+# top-right corner whose three procedurally drawn reels spin and stop on the
+# result of a nivek relay "slots" event. nivek decides and pays the spin; the
+# overlay only shows it. Generic (not behind kevin_channel_extras); gated by
+# RS.settings.slots_widget_enabled.
+const SLOTS_GROUP := &"rs_slots"
+# Above the follow/raid/sub alerts (100) and the cheerleaders (101), below
+# JumpscareLayer (128). The widget sits in the top-right corner, clear of both.
+const SLOTS_LAYER := 102
+const SLOTS_SIZE := Vector2(200.0, 90.0) # panel size at scale 1 (1080p)
+const SLOTS_MARGIN := 24.0 # gap to the top and right edges at scale 1
+const SLOTS_REEL_SIZE := Vector2(52.0, 46.0)
+const SLOTS_REEL_GAP := 8.0
+const SLOTS_SYMBOLS := ["cherry", "lemon", "bell", "star", "seven", "bar"]
+# Spins whose created_at is older than this are dropped (logged), e.g. a
+# backlog replayed after the overlay was off. Future timestamps (clock skew)
+# are never dropped.
+const SLOTS_MAX_AGE_S := 30.0
+const SLOTS_SEEN_CAP := 256 # spin_ids remembered for dedupe; oldest dropped first
+const SLOTS_TEXT_MAX := 24 # user_name / unit_name are cut to this many chars
+# Timeline, in seconds from the start of a run (scaled by slots_seconds_scale).
+const SLOTS_IN := 0.3 # slide + fade in from the right edge
+const SLOTS_REEL_STOPS := [1.0, 1.4, 1.8] # reels stop left to right
+const SLOTS_REVEAL := 1.85 # result text shown
+const SLOTS_LOSE_DIM := 0.2
+const SLOTS_LOSE_HOLD := 1.0
+const SLOTS_WIN_FLASH := 0.75 # gold border pulse + reel flash, three times
+const SLOTS_WIN_HOLD := 2.0
+const SLOTS_OUT := 0.4
+const SLOTS_SPIN_RATE := 14.0 # symbols scrolled per second of reel run
+const SLOTS_GOLD := Color("ffd23f")
+
 @export var video_player: VideoStreamPlayer
 @export var jumpscare_image: TextureRect
 @export var jumpscare_sfx: AudioStreamPlayer
@@ -87,6 +119,23 @@ var _cheer_textures: Array[Texture2D] = []
 var _cheer_x: Array[float] = []
 var _cheer_sfx: AudioStream
 
+## Slots counters (read by tests/smoke_all.gd): runs started; pending spins
+## replaced by a newer one before they could play; and spins that never reached
+## the queue because they were a duplicate spin_id, stale, invalid, or arrived
+## while the widget was turned off.
+var slots_runs := 0
+var slots_dropped := 0
+var slots_duplicates := 0
+var slots_stale := 0
+var slots_invalid := 0
+var slots_suppressed := 0
+## Tests only: every slots duration is multiplied by this (> 0).
+var slots_seconds_scale := 1.0
+var _slots_layer: CanvasLayer
+var _slots_pending: Dictionary = {}
+var _slots_seen: Dictionary = {} # spin_id -> true, in insertion order
+static var _slots_time_re: RegEx
+
 func start():
 	_log.i("Started")
 	RS.twitcher.received_chat_message.connect(on_chat)
@@ -101,6 +150,8 @@ func start():
 		RS.nivek_relay.power_up_redeemed.connect(on_power_up)
 		# Twitch Extension Bits interactions -- relay-only, like power-ups.
 		RS.nivek_relay.extension_interaction.connect(on_extension_interaction)
+		# Slot machine spins -- relay-only, generic (not Kevin-specific).
+		RS.nivek_relay.slots_spun.connect(on_slots_spun)
 	RS.twitcher.connected_to_twitch.connect(add_commands)
 	RS.twitcher.first_session_message.connect(on_first_session_message)
 	# Warm the jumpscare assets + audio device off the hot path (unawaited).
@@ -1164,6 +1215,487 @@ func _cheer_load_sfx(path: String) -> AudioStream:
 				return mp3
 	_log.e("Cheer: could not load %s" % path)
 	return null
+#endregion
+
+
+#region Slots (nivek relay kind "slots")
+func is_slots_running() -> bool:
+	return is_instance_valid(_slots_layer) and not _slots_layer.is_queued_for_deletion()
+
+
+func is_slots_queued() -> bool:
+	return not _slots_pending.is_empty()
+
+
+## spin_id of the spin waiting for the current run to finish, or "".
+func slots_pending_spin_id() -> String:
+	return str(_slots_pending.get("spin_id", ""))
+
+
+## Length of one run in seconds (before slots_seconds_scale).
+func slots_run_seconds(win: bool) -> float:
+	if win:
+		return SLOTS_REVEAL + SLOTS_WIN_FLASH + SLOTS_WIN_HOLD + SLOTS_OUT
+	return SLOTS_REVEAL + SLOTS_LOSE_DIM + SLOTS_LOSE_HOLD + SLOTS_OUT
+
+
+## Relay kind "slots" (RSNivekRelay.slots_spun). nivek has already decided and
+## paid the spin, so this only decides whether to animate it:
+##   1. invalid payload (see slots_parse) -> dropped, slots_invalid;
+##   2. spin_id seen before (replay, duplicate frame) -> dropped, slots_duplicates.
+##      The last SLOTS_SEEN_CAP spin_ids are remembered, oldest forgotten first;
+##   3. created_at older than SLOTS_MAX_AGE_S -> dropped, slots_stale;
+##   4. widget turned off (RS.settings.slots_widget_enabled) -> slots_suppressed;
+##   5. otherwise slots_spin().
+## Dedupe lives here rather than in the relay so it also covers spins that are
+## stale or hidden, and so the smoke test can drive it with synthetic frames.
+## The relay's cursor advances in every case.
+func on_slots_spun(payload: Dictionary) -> void:
+	var data := slots_parse(payload)
+	if data.is_empty():
+		slots_invalid += 1
+		return
+	var spin_id: String = data["spin_id"]
+	if _slots_seen.has(spin_id):
+		slots_duplicates += 1
+		_log.i("Slots: spin %s already seen, ignored" % spin_id)
+		return
+	_slots_seen[spin_id] = true
+	while _slots_seen.size() > SLOTS_SEEN_CAP:
+		_slots_seen.erase(_slots_seen.keys()[0])
+	var age := slots_age_seconds(str(data["created_at"]))
+	if age > SLOTS_MAX_AGE_S:
+		slots_stale += 1
+		_log.w("Slots: spin %s is %.0f s old (max %.0f s), not shown" % [spin_id, age, SLOTS_MAX_AGE_S])
+		return
+	if not RS.settings.slots_widget_enabled:
+		slots_suppressed += 1
+		_log.i("Slots: widget turned off, spin %s not shown" % spin_id)
+		return
+	slots_spin(data)
+
+
+## Checks a raw relay payload against the nivek contract and returns a clean
+## copy ({spin_id, result, symbols: PackedStringArray, user_id, user_login,
+## user_name, unit_name, bet, payout, new_balance, created_at}), or {} (logged)
+## when it is unusable: no spin_id, result not "win"/"lose", symbols not exactly
+## three known ids, or symbols that contradict the result (a win is three of a
+## kind, a loss never is). Missing optional fields become "" or 0.
+static func slots_parse(payload: Dictionary) -> Dictionary:
+	var spin_id := _slots_str(payload, "spin_id")
+	if spin_id.is_empty():
+		_log.w("Slots: payload without spin_id, ignored")
+		return {}
+	var result := _slots_str(payload, "result")
+	if result != "win" and result != "lose":
+		_log.w("Slots: spin %s has result '%s' (want win/lose), ignored" % [spin_id, result.left(16)])
+		return {}
+	var raw: Variant = payload.get("symbols")
+	var raw_list: Array = raw if raw is Array else []
+	if raw_list.size() != 3:
+		_log.w("Slots: spin %s does not have exactly 3 symbols, ignored" % spin_id)
+		return {}
+	var symbols := PackedStringArray()
+	for v: Variant in raw_list:
+		var id := ""
+		if v is String:
+			id = v
+		if not SLOTS_SYMBOLS.has(id):
+			_log.w("Slots: spin %s has an unknown symbol, ignored" % spin_id)
+			return {}
+		symbols.append(id)
+	var three: bool = symbols[0] == symbols[1] and symbols[1] == symbols[2]
+	if three != (result == "win"):
+		_log.w("Slots: spin %s symbols %s do not match result '%s', ignored" % [spin_id, ",".join(symbols), result])
+		return {}
+	return {
+		"spin_id": spin_id,
+		"result": result,
+		"symbols": symbols,
+		"user_id": _slots_str(payload, "user_id"),
+		"user_login": _slots_str(payload, "user_login"),
+		"user_name": _slots_str(payload, "user_name"),
+		"unit_name": _slots_str(payload, "unit_name"),
+		"bet": _slots_int(payload, "bet"),
+		"payout": _slots_int(payload, "payout"),
+		"new_balance": _slots_int(payload, "new_balance"),
+		"created_at": _slots_str(payload, "created_at"),
+	}
+
+
+static func _slots_str(d: Dictionary, key: String) -> String:
+	var v: Variant = d.get(key)
+	if v is String:
+		var text: String = v
+		return text.strip_edges()
+	if v is int or v is float:
+		return str(int(v))
+	return ""
+
+
+## JSON numbers arrive as floats; anything non-numeric counts as 0.
+static func _slots_int(d: Dictionary, key: String) -> int:
+	var v: Variant = d.get(key)
+	if v is int or v is float:
+		return int(v)
+	if v is String:
+		var text: String = v
+		if text.is_valid_int():
+			return text.to_int()
+	return 0
+
+
+## Seconds since created_at (negative when it lies in the future, i.e. clock
+## skew; never dropped for that). A missing or unparseable value counts as
+## fresh (0.0) and is logged.
+static func slots_age_seconds(created_at: String) -> float:
+	var t := slots_parse_time(created_at)
+	if t < 0.0:
+		_log.w("Slots: created_at '%s' is missing or not RFC 3339, treating the spin as fresh" % created_at.left(40))
+		return 0.0
+	return Time.get_unix_time_from_system() - t
+
+
+## Unix time of an RFC 3339 timestamp such as "2026-12-05T20:15:00Z" (optional
+## fractional seconds; "Z", "+hh:mm" or no offset, the last read as UTC), or
+## -1.0 if it can't be parsed. The string is matched and range-checked first,
+## and only a canonical "YYYY-MM-DDTHH:MM:SS" goes to
+## Time.get_unix_time_from_datetime_string, which raises an engine error on bad
+## input instead of returning a value we could check.
+static func slots_parse_time(s: String) -> float:
+	if _slots_time_re == null:
+		_slots_time_re = RegEx.create_from_string(
+			"^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2}):([0-9]{2}):([0-9]{2})([.][0-9]+)?([Zz]|[+-][0-9]{2}:?[0-9]{2})?$")
+	var m := _slots_time_re.search(s.strip_edges())
+	if m == null:
+		return -1.0
+	var year := m.get_string(1).to_int()
+	var month := m.get_string(2).to_int()
+	var day := m.get_string(3).to_int()
+	var hour := m.get_string(4).to_int()
+	var minute := m.get_string(5).to_int()
+	var second := m.get_string(6).to_int()
+	if year < 1970 or month < 1 or month > 12 or hour > 23 or minute > 59 or second > 59:
+		return -1.0
+	var month_days: Array[int] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+	var max_day: int = month_days[month - 1]
+	if month == 2 and ((year % 4 == 0 and year % 100 != 0) or year % 400 == 0):
+		max_day = 29
+	if day < 1 or day > max_day:
+		return -1.0
+	var canonical := "%04d-%02d-%02dT%02d:%02d:%02d" % [year, month, day, hour, minute, second]
+	var unix := float(Time.get_unix_time_from_datetime_string(canonical))
+	var frac := m.get_string(7)
+	if not frac.is_empty():
+		unix += ("0" + frac).to_float()
+	var tz := m.get_string(8)
+	if tz.length() > 1: # "+hh:mm" / "-hhmm"; "Z" or none is already UTC
+		var digits := tz.substr(1).replace(":", "")
+		var offset := digits.substr(0, 2).to_int() * 3600 + digits.substr(2, 2).to_int() * 60
+		var direction := 1 if tz.begins_with("+") else -1
+		unix -= float(direction * offset)
+	return unix
+
+
+## Drops control and bidi-override characters, trims, and cuts to max_len
+## characters with an ellipsis. Used for user_name and unit_name.
+static func slots_clean_text(s: String, max_len: int = SLOTS_TEXT_MAX) -> String:
+	var out := ""
+	for ch: String in s:
+		var u: int = ch.unicode_at(0)
+		if u < 32 or u == 127 or (u >= 0x80 and u <= 0x9f) \
+				or (u >= 0x200b and u <= 0x200f) or (u >= 0x202a and u <= 0x202e) \
+				or (u >= 0x2066 and u <= 0x2069):
+			continue
+		out += ch
+	out = out.strip_edges()
+	if out.length() > max_len:
+		out = out.left(max_len - 1).strip_edges() + "…"
+	return out
+
+
+## Animates one parsed spin (see slots_parse). Queue of one: a spin that
+## arrives while another is playing waits for it; if one is already waiting, the
+## newer spin replaces it (slots_dropped), so the corner shows the latest result
+## rather than working through a backlog. Only the animation is lost, never coins.
+func slots_spin(data: Dictionary) -> void:
+	if is_slots_running():
+		if is_slots_queued():
+			slots_dropped += 1
+			_log.i("Slots: spin %s replaced in the queue by spin %s" % [slots_pending_spin_id(), data["spin_id"]])
+		else:
+			_log.i("Slots: spin %s queued after the current one" % data["spin_id"])
+		_slots_pending = data
+		return
+	if is_slots_queued():
+		# The running layer was freed from outside before it finished, so its
+		# pending spin was never started. The newer spin wins, as above.
+		slots_dropped += 1
+		_slots_pending = {}
+	_slots_start(data)
+
+
+## One run: a CanvasLayer (group SLOTS_GROUP, layer SLOTS_LAYER, metas
+## slots_result / slots_symbols / slots_spin_id) holding the panel. Every tween
+## belongs to a node under the layer, so freeing the layer (or the whole scene)
+## stops everything; the last tween step frees the layer and starts the pending
+## spin. All Controls ignore the mouse and none joins "UI", so it's click-through.
+func _slots_start(data: Dictionary) -> void:
+	slots_runs += 1
+	var k := slots_seconds_scale if slots_seconds_scale > 0.0 else 1.0
+	var spin_id: String = data["spin_id"]
+	var result: String = data["result"]
+	var win := result == "win"
+	var symbols: PackedStringArray = data["symbols"]
+	var who := slots_clean_text(str(data["user_name"]))
+	if who.is_empty():
+		who = slots_clean_text(str(data["user_login"]))
+	if who.is_empty():
+		who = "Someone"
+	var unit := slots_clean_text(str(data["unit_name"]))
+	if unit.is_empty():
+		unit = "coins"
+	var bet: int = data["bet"]
+	var payout: int = data["payout"]
+
+	var layer := CanvasLayer.new()
+	layer.name = "SlotsLayer"
+	layer.layer = SLOTS_LAYER
+	layer.add_to_group(SLOTS_GROUP)
+	layer.set_meta("slots_result", result)
+	layer.set_meta("slots_symbols", symbols)
+	layer.set_meta("slots_spin_id", spin_id)
+	add_child(layer)
+	_slots_layer = layer
+
+	# Fixed size at 1080p and up; shrunk (margin included) to fit a smaller viewport.
+	var vp := get_viewport().get_visible_rect().size
+	var fit := 1.0
+	if vp.x > 0.0:
+		fit = minf(fit, vp.x / (SLOTS_SIZE.x + 2.0 * SLOTS_MARGIN))
+	if vp.y > 0.0:
+		fit = minf(fit, vp.y / (SLOTS_SIZE.y + 2.0 * SLOTS_MARGIN))
+	var x_shown := vp.x - (SLOTS_SIZE.x + SLOTS_MARGIN) * fit
+	var x_hidden := vp.x + 4.0
+
+	var root := Panel.new()
+	root.name = "Slots"
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.size = SLOTS_SIZE
+	root.scale = Vector2(fit, fit)
+	root.position = Vector2(x_hidden, SLOTS_MARGIN * fit)
+	root.modulate.a = 0.0
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.05, 0.08, 0.78)
+	style.set_corner_radius_all(10)
+	style.set_border_width_all(2)
+	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
+	root.add_theme_stylebox_override("panel", style)
+	layer.add_child(root)
+
+	# Gold border over the panel, invisible until a win pulses it (added below).
+	var glow := Panel.new()
+	glow.name = "glow"
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	glow.size = SLOTS_SIZE
+	glow.modulate.a = 0.0
+	var glow_style := StyleBoxFlat.new()
+	glow_style.draw_center = false
+	glow_style.set_corner_radius_all(10)
+	glow_style.set_border_width_all(3)
+	glow_style.border_color = SLOTS_GOLD
+	glow.add_theme_stylebox_override("panel", glow_style)
+
+	var reels := Control.new()
+	reels.name = "reels"
+	reels.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var reels_w := 3.0 * SLOTS_REEL_SIZE.x + 2.0 * SLOTS_REEL_GAP
+	reels.position = Vector2((SLOTS_SIZE.x - reels_w) / 2.0, 23.0)
+	reels.size = Vector2(reels_w, SLOTS_REEL_SIZE.y)
+	root.add_child(reels)
+	for i in 3:
+		var reel := SlotsReel.new()
+		reel.name = "reel_%d" % (i + 1)
+		reel.position = Vector2(i * (SLOTS_REEL_SIZE.x + SLOTS_REEL_GAP), 0.0)
+		reel.size = SLOTS_REEL_SIZE
+		var stop_s: float = SLOTS_REEL_STOPS[i]
+		var n := maxi(3, int(stop_s * SLOTS_SPIN_RATE))
+		reel.strip = _slots_strip(n, symbols[i])
+		reels.add_child(reel)
+		# Fast at first, easing out onto strip[n], the real symbol.
+		var spin := reel.create_tween()
+		spin.tween_property(reel, "scroll", float(n), stop_s * k) \
+			.set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+
+	var lb_name := _slots_label("lb_slots_name", who, 13, Color.WHITE)
+	lb_name.position = Vector2(8.0, 3.0)
+	lb_name.size = Vector2(SLOTS_SIZE.x - 16.0, 20.0)
+	root.add_child(lb_name)
+	var lb_amount := _slots_label("lb_slots_amount", "", 13, Color.WHITE)
+	lb_amount.position = Vector2(8.0, 23.0 + SLOTS_REEL_SIZE.y)
+	lb_amount.size = Vector2(SLOTS_SIZE.x - 16.0, 20.0)
+	lb_amount.modulate.a = 0.0
+	root.add_child(lb_amount)
+	root.add_child(glow) # last, so the gold border draws over everything
+
+	var tw := layer.create_tween()
+	tw.tween_property(root, "position:x", x_shown, SLOTS_IN * k) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(root, "modulate:a", 1.0, SLOTS_IN * k)
+	tw.tween_interval((SLOTS_REVEAL - SLOTS_IN) * k)
+	if win:
+		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, "%s won!" % who,
+			"+%d %s" % [payout, unit], SLOTS_GOLD))
+		# Three pulses: gold border up + reels brighten, then both back.
+		var step := SLOTS_WIN_FLASH / 6.0 * k
+		for p in 3:
+			tw.tween_property(glow, "modulate:a", 1.0, step)
+			tw.parallel().tween_property(reels, "modulate", Color(1.5, 1.4, 0.9), step)
+			if p == 0:
+				tw.parallel().tween_property(lb_amount, "modulate:a", 1.0, step)
+			tw.tween_property(glow, "modulate:a", 0.35, step)
+			tw.parallel().tween_property(reels, "modulate", Color.WHITE, step)
+		tw.tween_interval(SLOTS_WIN_HOLD * k)
+	else:
+		var lost := "-%d %s" % [bet, unit] if bet > 0 else ""
+		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, who, lost, Color(0.78, 0.78, 0.82)))
+		tw.tween_property(reels, "modulate", Color(0.55, 0.55, 0.6), SLOTS_LOSE_DIM * k)
+		tw.parallel().tween_property(lb_amount, "modulate:a", 0.85, SLOTS_LOSE_DIM * k)
+		tw.tween_interval(SLOTS_LOSE_HOLD * k)
+	tw.tween_property(root, "modulate:a", 0.0, SLOTS_OUT * k)
+	tw.tween_callback(_slots_finish.bind(layer))
+	_log.i("Slots: run %d, spin %s: %s %s (bet %d, payout %d)" % [
+		slots_runs, spin_id, who, result, bet, payout])
+
+
+func _slots_reveal(lb_name: Label, lb_amount: Label, name_text: String, amount_text: String, color: Color) -> void:
+	lb_name.text = name_text
+	lb_amount.text = amount_text
+	lb_amount.add_theme_color_override("font_color", color)
+
+
+## Last step of a run's timeline: free the layer and start the pending spin.
+func _slots_finish(layer: CanvasLayer) -> void:
+	if is_instance_valid(layer):
+		layer.queue_free()
+	if _slots_layer == layer:
+		_slots_layer = null
+	if is_slots_queued():
+		var next: Dictionary = _slots_pending
+		_slots_pending = {}
+		_slots_start(next)
+
+
+## n + 2 random symbols with the real one at index n, where the reel stops.
+func _slots_strip(n: int, last: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	for _j in n + 2:
+		out.append(str(SLOTS_SYMBOLS.pick_random()))
+	out[n] = last
+	return out
+
+
+## Small centred label, outlined like the event alerts, click-through.
+func _slots_label(node_name: String, text: String, font_size: int, color: Color) -> Label:
+	var lb := Label.new()
+	lb.name = node_name
+	lb.text = text
+	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lb.clip_text = true
+	lb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	lb.add_theme_font_size_override("font_size", font_size)
+	lb.add_theme_color_override("font_color", color)
+	lb.add_theme_color_override("font_outline_color", Color.BLACK)
+	lb.add_theme_constant_override("outline_size", 4)
+	return lb
+
+
+## One reel of the slots widget: a clipped dark cell that scrolls a strip of
+## symbols downwards (`scroll` counts symbols; strip[i] is centred when
+## scroll == i). Symbols are drawn from primitives and the fallback font, so
+## nothing depends on emoji fonts or image files (same on Windows and Linux).
+class SlotsReel extends Control:
+	var strip := PackedStringArray()
+	var scroll := 0.0:
+		set(v):
+			scroll = v
+			queue_redraw()
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		clip_contents = true
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.0, 0.0, 0.0, 0.5))
+		if strip.is_empty():
+			return
+		var i := int(floorf(scroll))
+		var f := scroll - float(i)
+		var c := size / 2.0
+		var s := minf(size.x, size.y) * 0.85
+		# The centred symbol moves down as scroll grows; the next comes from above.
+		_draw_symbol(strip[posmod(i, strip.size())], c + Vector2(0.0, f * size.y), s)
+		_draw_symbol(strip[posmod(i + 1, strip.size())], c + Vector2(0.0, (f - 1.0) * size.y), s)
+
+	func _draw_symbol(id: String, c: Vector2, s: float) -> void:
+		match id:
+			"cherry":
+				var stem := Color("3aa34a")
+				var top := c + Vector2(0.1, -0.4) * s
+				var w := maxf(1.0, s * 0.05)
+				draw_line(c + Vector2(-0.18, 0.1) * s, top, stem, w, true)
+				draw_line(c + Vector2(0.18, 0.14) * s, top, stem, w, true)
+				draw_circle(c + Vector2(-0.18, 0.2) * s, s * 0.17, Color("e0262f"))
+				draw_circle(c + Vector2(0.18, 0.24) * s, s * 0.17, Color("c41d29"))
+			"lemon":
+				var lemon_pts := PackedVector2Array()
+				for j in 20:
+					var a := TAU * float(j) / 20.0
+					lemon_pts.append(c + Vector2(cos(a) * 0.36, sin(a) * 0.25) * s)
+				draw_colored_polygon(lemon_pts, Color("f5d90a"))
+				draw_circle(c + Vector2(-0.37, 0.0) * s, s * 0.06, Color("e0c000"))
+				draw_circle(c + Vector2(0.37, 0.0) * s, s * 0.06, Color("e0c000"))
+			"bell":
+				# Dome (half circle) plus a flared skirt: a simple, non-crossing outline.
+				var gold := Color("f2b51d")
+				var dome := c + Vector2(0.0, -0.08) * s
+				var bell_pts := PackedVector2Array()
+				for j in 9:
+					var a := PI + PI * float(j) / 8.0
+					bell_pts.append(dome + Vector2(cos(a), sin(a)) * 0.22 * s)
+				bell_pts.append(c + Vector2(0.25, 0.14) * s)
+				bell_pts.append(c + Vector2(0.38, 0.28) * s)
+				bell_pts.append(c + Vector2(-0.38, 0.28) * s)
+				bell_pts.append(c + Vector2(-0.25, 0.14) * s)
+				draw_colored_polygon(bell_pts, gold)
+				draw_circle(c + Vector2(0.0, -0.32) * s, s * 0.05, gold)
+				draw_circle(c + Vector2(0.0, 0.33) * s, s * 0.07, Color("b8860b"))
+			"star":
+				var star_pts := PackedVector2Array()
+				for j in 10:
+					var a := -PI / 2.0 + PI * float(j) / 5.0
+					var radius := 0.44 if j % 2 == 0 else 0.19
+					star_pts.append(c + Vector2(cos(a), sin(a)) * radius * s)
+				draw_colored_polygon(star_pts, Color("ffc928"))
+			"seven":
+				_draw_text("7", c, s * 0.95, Color("e3242b"))
+			"bar":
+				var bar_rect := Rect2(c - Vector2(0.42, 0.2) * s, Vector2(0.84, 0.4) * s)
+				draw_rect(bar_rect, Color("1b1b24"))
+				draw_rect(bar_rect, Color("e8e8e8"), false, maxf(1.0, s * 0.04))
+				_draw_text("BAR", c, s * 0.3, Color.WHITE)
+
+	func _draw_text(text: String, c: Vector2, px: float, color: Color) -> void:
+		var font: Font = ThemeDB.fallback_font
+		if font == null:
+			return
+		var fs := maxi(1, int(px))
+		var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var base := Vector2(c.x - w / 2.0, c.y + (font.get_ascent(fs) - font.get_descent(fs)) / 2.0)
+		draw_string_outline(font, base, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, maxi(1, int(fs * 0.12)), Color(0.0, 0.0, 0.0, 0.8))
+		draw_string(font, base, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, color)
 #endregion
 
 

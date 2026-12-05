@@ -62,6 +62,14 @@ Shipped (merged to `main`):
 - Generic `Cheer!` channel-point reward: applause plus five bouncing
   cheerleaders at the bottom, one queued run at most (smoke check
   `reward_cheer`; feat/cheer-interaction).
+- Slot machine widget for nivek relay kind `slots` (nivek PR #287 decides and
+  pays the spins; the overlay only animates them): a small top-right panel
+  with three procedurally drawn reels, deduped by `spin_id`, spins older than
+  30 s dropped, queue of one (newest replaces the waiting spin), "Slot machine
+  widget" toggle (default on). Smoke checks `slots_*` (feat/slots-overlay).
+  Follow-ups: an optional quiet sound (no asset yet), a settings/dashboard
+  page for the slots options (bet, payout, unit name live in nivek), and an
+  optional channel-point reward that buys currency.
 
 Known issues:
 
@@ -101,6 +109,8 @@ viewer clicks a redeem in the Twitch Extension (panel under the stream)
   which keeps hosting cheap.
 - Current extension redeems: jumpscare and beans (both behind
   `kevin_channel_extras` today).
+- Slots: a chatter's spin is decided and paid in nivek, which pushes a `slots`
+  event through the relay; the overlay only shows the result.
 
 ## 4. Milestones
 
