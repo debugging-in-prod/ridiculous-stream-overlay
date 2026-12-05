@@ -93,7 +93,7 @@ tooltip_text = "Show a text alert with a sound for follows, raids and subs."
 button_pressed = true
 text = "Follow / raid / sub alerts"
 
-[node name="ck_slots_widget" type="CheckButton" parent="pnl_config/mrg/vb"]
+[node name="ck_slots_widget" type="CheckButton" parent="pnl_config/mrg/vb" unique_id=1918374652]
 unique_name_in_owner = true
 layout_mode = 2
 tooltip_text = "Show the slot machine widget in the top-right corner for spins from the nivek relay. Off only hides the animation; spins are settled by nivek either way."
