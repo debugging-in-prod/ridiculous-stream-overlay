@@ -244,6 +244,7 @@ func _run() -> void:
 	await _test_menu_beans()
 	await _test_reward_beans()
 	await _test_fake_beans()
+	await _test_reward_cheer()
 	# From here on the Kevin-specific triggers are under test (extension SKUs,
 	# power-ups, Beer Nye!, smoke chirp, Shut down stream), so turn the extras on.
 	RS.settings.kevin_channel_extras = true
@@ -449,6 +450,72 @@ func _test_fake_beans() -> void:
 	RS.custom.spawn_fake_beans("", null, PackedStringArray(["5"])) # chat !b 5
 	var ok: bool = await _until(func(): return _bodies() >= before + 5, 3.0)
 	_report("cmd_fake_beans", ok, "!b 5: bodies %d -> %d" % [before, _bodies()])
+
+
+## Live cheer layers (RSCustom.cheer): group RSCustom.CHEER_GROUP, not queued
+## for deletion.
+func _cheer_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(RSCustom.CHEER_GROUP):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+## Generic "Cheer!" reward (runs with kevin_channel_extras off). One redemption
+## must start one run: a CanvasLayer below the jumpscare with five textured
+## sprites and the applause playing. A second redemption while it runs is
+## queued, a third is dropped, the queued run starts only after the first is
+## gone (never two layers at once), and everything is freed at the end. Runs are
+## shortened with RSCustom.cheer_seconds_override so the check stays quick; the
+## real lifetime (applause length, ~5.04 s) is checked separately.
+func _test_reward_cheer() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var title_ok: bool = RSCustom.CHEER_REWARD_TITLE == "Cheer!" and c.cheer_reward_title() == "Cheer!"
+	var audio_s: float = c.cheer_audio_seconds()
+	var length_ok: bool = absf(audio_s - 5.04) < 0.25
+	var plays_before: int = c.cheer_plays
+	var dropped_before: int = c.cheer_dropped
+	c.cheer_seconds_override = 1.0
+
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Cheer!"))
+	var started: bool = await _until(func(): return c.cheer_plays == plays_before + 1 and _cheer_layers().size() == 1, 2.0)
+	var layer: CanvasLayer = _cheer_layers()[0] as CanvasLayer if started else null
+	var sprites: int = 0
+	var layer_ok := false
+	var sfx_ok := false
+	if layer:
+		for s in layer.find_children("*", "Sprite2D", true, false):
+			if (s as Sprite2D).texture != null:
+				sprites += 1
+		layer_ok = layer.layer == RSCustom.CHEER_LAYER and layer.layer < 128 and not layer.is_in_group("UI")
+		var p: AudioStreamPlayer = layer.get_node_or_null("sfx_cheer") as AudioStreamPlayer
+		sfx_ok = p != null and p.stream != null and p.playing
+
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Cheer!"))
+	var queued: bool = await _until(func(): return c.is_cheer_queued(), 1.0)
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Cheer!"))
+	var dropped: bool = await _until(func(): return c.cheer_dropped == dropped_before + 1, 1.0)
+	var not_stacked: bool = _cheer_layers().size() == 1 and c.cheer_plays == plays_before + 1
+
+	var max_layers := [0]
+	var second_started := func() -> bool:
+		max_layers[0] = maxi(max_layers[0], _cheer_layers().size())
+		return c.cheer_plays == plays_before + 2
+	var all_done := func() -> bool:
+		max_layers[0] = maxi(max_layers[0], _cheer_layers().size())
+		return not c.is_cheer_running() and _cheer_layers().is_empty()
+	var run_s: float = c.cheer_seconds_override + RSCustom.CHEER_DROP + RSCustom.CHEER_STAGGER + 2.0
+	var second: bool = await _until(second_started, run_s)
+	var finished: bool = await _until(all_done, run_s)
+	c.cheer_seconds_override = 0.0
+	var total_runs: int = c.cheer_plays - plays_before
+
+	var ok: bool = title_ok and length_ok and started and sprites == 5 and layer_ok and sfx_ok \
+		and queued and dropped and not_stacked and second and finished and max_layers[0] <= 1 and total_runs == 2
+	_report("reward_cheer", ok, "title_default=%s applause=%.2fs started=%s sprites=%d layer_ok=%s sfx_playing=%s queued=%s third_dropped=%s not_stacked=%s queued_ran=%s freed=%s max_layers=%d runs=%d" % [
+		title_ok, audio_s, started, sprites, layer_ok, sfx_ok, queued, dropped, not_stacked, second, finished, max_layers[0], total_runs])
 
 
 func _test_relay_extension_beans() -> void:

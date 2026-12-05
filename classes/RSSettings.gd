@@ -97,6 +97,10 @@ const RS_SFX_FOLDER = "sfx/"
 # only runs the generic effects. Turn on with "Kevin channel extras" in the
 # config window, or `kevin_channel_extras = true` in settings.tres.
 @export var kevin_channel_extras := false
+## Channel-point reward title that plays the cheerleader effect (RSCustom.cheer).
+## Must match the Twitch reward title exactly. Empty means the default,
+## RSCustom.CHEER_REWARD_TITLE ("Cheer!"). Change it in settings.tres.
+@export var cheer_reward_title := "Cheer!"
 
 @export var auto_connect : bool = false
 @export var max_messages_in_chat : int = 100
