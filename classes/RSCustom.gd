@@ -106,9 +106,12 @@ const SLOTS_DIR := "res://local_res/slots/"
 const SLOTS_SFX_SPIN := SLOTS_DIR + "spin.ogg"
 const SLOTS_SFX_WIN := SLOTS_DIR + "win.ogg"
 const SLOTS_SYMBOLS := ["cherry", "lemon", "bell", "star", "seven", "bar"]
-# Spins whose created_at is older than this are dropped (logged), e.g. a
-# backlog replayed after the overlay was off. Future timestamps (clock skew)
-# are never dropped.
+# Age cut-off for spins (see slots_stale_reason): a live spin is only dropped
+# when the relay logged it more than this after created_at (both nivek server
+# times); a replayed spin (backlog before the relay's "ready", e.g. after a
+# restart) is dropped when it is this much older than the newest event of the
+# connection, or than the local clock, or has no timestamp. Future timestamps
+# (clock skew) are never dropped.
 const SLOTS_MAX_AGE_S := 30.0
 const SLOTS_SEEN_CAP := 256 # spin_ids remembered for dedupe; oldest dropped first
 const SLOTS_TEXT_MAX := 24 # user_name / unit_name are cut to this many chars
@@ -1279,13 +1282,16 @@ func slots_run_seconds(win: bool) -> float:
 ##   1. invalid payload (see slots_parse) -> dropped, slots_invalid;
 ##   2. spin_id seen before (replay, duplicate frame) -> dropped, slots_duplicates.
 ##      The last SLOTS_SEEN_CAP spin_ids are remembered, oldest forgotten first;
-##   3. created_at older than SLOTS_MAX_AGE_S -> dropped, slots_stale;
+##   3. too old (slots_stale_reason with `ctx`) -> dropped, slots_stale;
 ##   4. widget turned off (RS.settings.slots_widget_enabled) -> slots_suppressed;
 ##   5. otherwise slots_spin().
+## `ctx` is the relay context (see RSNivekRelay.slots_spun): {replay: bool,
+## ts: float, newest_ts: float}. The default {} means a live event without a
+## server timestamp, which is always fresh, so direct callers (tests) play.
 ## Dedupe lives here rather than in the relay so it also covers spins that are
 ## stale or hidden, and so the smoke test can drive it with synthetic frames.
 ## The relay's cursor advances in every case.
-func on_slots_spun(payload: Dictionary) -> void:
+func on_slots_spun(payload: Dictionary, ctx: Dictionary = {}) -> void:
 	var data := slots_parse(payload)
 	if data.is_empty():
 		slots_invalid += 1
@@ -1298,10 +1304,10 @@ func on_slots_spun(payload: Dictionary) -> void:
 	_slots_seen[spin_id] = true
 	while _slots_seen.size() > SLOTS_SEEN_CAP:
 		_slots_seen.erase(_slots_seen.keys()[0])
-	var age := slots_age_seconds(str(data["created_at"]))
-	if age > SLOTS_MAX_AGE_S:
+	var stale := slots_stale_reason(str(data["created_at"]), ctx, Time.get_unix_time_from_system())
+	if not stale.is_empty():
 		slots_stale += 1
-		_log.w("Slots: spin %s is %.0f s old (max %.0f s), not shown" % [spin_id, age, SLOTS_MAX_AGE_S])
+		_log.w("Slots: spin %s %s (max %.0f s), not shown" % [spin_id, stale, SLOTS_MAX_AGE_S])
 		return
 	if not RS.settings.slots_widget_enabled:
 		slots_suppressed += 1
@@ -1380,15 +1386,36 @@ static func _slots_int(d: Dictionary, key: String) -> int:
 	return 0
 
 
-## Seconds since created_at (negative when it lies in the future, i.e. clock
-## skew; never dropped for that). A missing or unparseable value counts as
-## fresh (0.0) and is logged.
-static func slots_age_seconds(created_at: String) -> float:
-	var t := slots_parse_time(created_at)
+## Why a spin is too old to animate, or "" to play it. `ctx` comes from the
+## relay (RSNivekRelay.slots_spun): replay (bool, delivered while catching up,
+## before "ready"), ts (float, unix time of the relay event's server timestamp,
+## -1.0 if absent) and newest_ts (float, newest event ts seen on the connection
+## so far, this one included, -1.0 if none). `now` is the local clock.
+##   - Any spin: dropped if the relay logged it more than SLOTS_MAX_AGE_S after
+##     its created_at. Both are nivek server times, so the PC clock can't skew it.
+##   - Live spin (after "ready"): otherwise fresh. The local clock is NOT used,
+##     so a PC clock running fast or slow can't drop or keep it.
+##   - Replayed spin: dropped if it has no usable timestamp (ts, else
+##     created_at), or is more than SLOTS_MAX_AGE_S older than newest_ts (server
+##     to server), or than `now`. The local clock is the last resort for a
+##     backlog with nothing newer in it (e.g. one old spin after a restart).
+## Timestamps in the future (clock skew) are never a reason to drop.
+static func slots_stale_reason(created_at: String, ctx: Dictionary, now: float) -> String:
+	var created := slots_parse_time(created_at)
+	var ts := float(ctx.get("ts", -1.0))
+	if created >= 0.0 and ts >= 0.0 and ts - created > SLOTS_MAX_AGE_S:
+		return "was relayed %.0f s after it was created" % (ts - created)
+	if ctx.get("replay", false) != true:
+		return ""
+	var t := ts if ts >= 0.0 else created
 	if t < 0.0:
-		_log.w("Slots: created_at '%s' is missing or not RFC 3339, treating the spin as fresh" % created_at.left(40))
-		return 0.0
-	return Time.get_unix_time_from_system() - t
+		return "was replayed without a usable ts or created_at"
+	var newest := float(ctx.get("newest_ts", -1.0))
+	if newest >= 0.0 and newest - t > SLOTS_MAX_AGE_S:
+		return "was replayed %.0f s older than the newest relay event" % (newest - t)
+	if now - t > SLOTS_MAX_AGE_S:
+		return "was replayed %.0f s old by the local clock" % (now - t)
+	return ""
 
 
 ## Unix time of an RFC 3339 timestamp such as "2026-12-05T20:15:00Z" (optional
