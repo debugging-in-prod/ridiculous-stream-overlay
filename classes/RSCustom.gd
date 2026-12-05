@@ -80,7 +80,7 @@ const SLOTS_LAYER := 102
 # symbols, glow, sparkles). The fit-to-viewport shrink in _slots_start comes on top.
 const SLOTS_SCALE_UP := 1.2
 const SLOTS_SIZE := Vector2(200.0, 90.0) * SLOTS_SCALE_UP # panel size at fit 1 (1080p)
-const SLOTS_MARGIN := 24.0 * SLOTS_SCALE_UP # gap to the top and right edges at fit 1
+const SLOTS_MARGIN := 24.0 * SLOTS_SCALE_UP # minimum gap to the top and right edges at fit 1 (see slots_inset)
 const SLOTS_REEL_SIZE := Vector2(52.0, 46.0) * SLOTS_SCALE_UP # symbols scale with the reel
 const SLOTS_REEL_GAP := 8.0 * SLOTS_SCALE_UP
 const SLOTS_REELS_Y := 23.0 * SLOTS_SCALE_UP # top of the reels, below the name row
@@ -106,9 +106,12 @@ const SLOTS_DIR := "res://local_res/slots/"
 const SLOTS_SFX_SPIN := SLOTS_DIR + "spin.ogg"
 const SLOTS_SFX_WIN := SLOTS_DIR + "win.ogg"
 const SLOTS_SYMBOLS := ["cherry", "lemon", "bell", "star", "seven", "bar"]
-# Spins whose created_at is older than this are dropped (logged), e.g. a
-# backlog replayed after the overlay was off. Future timestamps (clock skew)
-# are never dropped.
+# Age cut-off for spins (see slots_stale_reason): a live spin is only dropped
+# when the relay logged it more than this after created_at (both nivek server
+# times); a replayed spin (backlog before the relay's "ready", e.g. after a
+# restart) is dropped when it is this much older than the newest event of the
+# connection, or than the local clock, or has no timestamp. Future timestamps
+# (clock skew) are never dropped.
 const SLOTS_MAX_AGE_S := 30.0
 const SLOTS_SEEN_CAP := 256 # spin_ids remembered for dedupe; oldest dropped first
 const SLOTS_TEXT_MAX := 24 # user_name / unit_name are cut to this many chars
@@ -1279,13 +1282,16 @@ func slots_run_seconds(win: bool) -> float:
 ##   1. invalid payload (see slots_parse) -> dropped, slots_invalid;
 ##   2. spin_id seen before (replay, duplicate frame) -> dropped, slots_duplicates.
 ##      The last SLOTS_SEEN_CAP spin_ids are remembered, oldest forgotten first;
-##   3. created_at older than SLOTS_MAX_AGE_S -> dropped, slots_stale;
+##   3. too old (slots_stale_reason with `ctx`) -> dropped, slots_stale;
 ##   4. widget turned off (RS.settings.slots_widget_enabled) -> slots_suppressed;
 ##   5. otherwise slots_spin().
+## `ctx` is the relay context (see RSNivekRelay.slots_spun): {replay: bool,
+## ts: float, newest_ts: float}. The default {} means a live event without a
+## server timestamp, which is always fresh, so direct callers (tests) play.
 ## Dedupe lives here rather than in the relay so it also covers spins that are
 ## stale or hidden, and so the smoke test can drive it with synthetic frames.
 ## The relay's cursor advances in every case.
-func on_slots_spun(payload: Dictionary) -> void:
+func on_slots_spun(payload: Dictionary, ctx: Dictionary = {}) -> void:
 	var data := slots_parse(payload)
 	if data.is_empty():
 		slots_invalid += 1
@@ -1298,10 +1304,10 @@ func on_slots_spun(payload: Dictionary) -> void:
 	_slots_seen[spin_id] = true
 	while _slots_seen.size() > SLOTS_SEEN_CAP:
 		_slots_seen.erase(_slots_seen.keys()[0])
-	var age := slots_age_seconds(str(data["created_at"]))
-	if age > SLOTS_MAX_AGE_S:
+	var stale := slots_stale_reason(str(data["created_at"]), ctx, Time.get_unix_time_from_system())
+	if not stale.is_empty():
 		slots_stale += 1
-		_log.w("Slots: spin %s is %.0f s old (max %.0f s), not shown" % [spin_id, age, SLOTS_MAX_AGE_S])
+		_log.w("Slots: spin %s %s (max %.0f s), not shown" % [spin_id, stale, SLOTS_MAX_AGE_S])
 		return
 	if not RS.settings.slots_widget_enabled:
 		slots_suppressed += 1
@@ -1380,15 +1386,37 @@ static func _slots_int(d: Dictionary, key: String) -> int:
 	return 0
 
 
-## Seconds since created_at (negative when it lies in the future, i.e. clock
-## skew; never dropped for that). A missing or unparseable value counts as
-## fresh (0.0) and is logged.
-static func slots_age_seconds(created_at: String) -> float:
-	var t := slots_parse_time(created_at)
+## Why a spin is too old to animate, or "" to play it. `ctx` comes from the
+## relay (RSNivekRelay.slots_spun): replay (bool, delivered while catching up,
+## before "ready"), ts (float, unix time of the relay event's server timestamp,
+## -1.0 if absent) and newest_ts (float, newest server ts seen on the
+## connection, -1.0 if none; for a replay, the newest of the whole backlog,
+## since the relay holds replayed spins until "ready"). `now` is the local clock.
+##   - Any spin: dropped if the relay logged it more than SLOTS_MAX_AGE_S after
+##     its created_at. Both are nivek server times, so the PC clock can't skew it.
+##   - Live spin (after "ready"): otherwise fresh. The local clock is NOT used,
+##     so a PC clock running fast or slow can't drop or keep it.
+##   - Replayed spin: dropped if it has no usable timestamp (ts, else
+##     created_at), or is more than SLOTS_MAX_AGE_S older than newest_ts (server
+##     to server), or than `now`. The local clock is the last resort for a
+##     backlog with nothing newer in it (e.g. one old spin after a restart).
+## Timestamps in the future (clock skew) are never a reason to drop.
+static func slots_stale_reason(created_at: String, ctx: Dictionary, now: float) -> String:
+	var created := slots_parse_time(created_at)
+	var ts := float(ctx.get("ts", -1.0))
+	if created >= 0.0 and ts >= 0.0 and ts - created > SLOTS_MAX_AGE_S:
+		return "was relayed %.0f s after it was created" % (ts - created)
+	if ctx.get("replay", false) != true:
+		return ""
+	var t := ts if ts >= 0.0 else created
 	if t < 0.0:
-		_log.w("Slots: created_at '%s' is missing or not RFC 3339, treating the spin as fresh" % created_at.left(40))
-		return 0.0
-	return Time.get_unix_time_from_system() - t
+		return "was replayed without a usable ts or created_at"
+	var newest := float(ctx.get("newest_ts", -1.0))
+	if newest >= 0.0 and newest - t > SLOTS_MAX_AGE_S:
+		return "was replayed %.0f s older than the newest relay event" % (newest - t)
+	if now - t > SLOTS_MAX_AGE_S:
+		return "was replayed %.0f s old by the local clock" % (now - t)
+	return ""
 
 
 ## Unix time of an RFC 3339 timestamp such as "2026-12-05T20:15:00Z" (optional
@@ -1506,14 +1534,13 @@ func _slots_start(data: Dictionary) -> void:
 	add_child(layer)
 	_slots_layer = layer
 
-	# Fixed size at 1080p and up; shrunk (margin included) to fit a smaller viewport.
+	# Fixed size at 1080p and up; shrunk (inset included) to fit a smaller
+	# viewport. Same place for wins and losses (see slots_layout).
 	var vp := get_viewport().get_visible_rect().size
-	var fit := 1.0
-	if vp.x > 0.0:
-		fit = minf(fit, vp.x / (SLOTS_SIZE.x + 2.0 * SLOTS_MARGIN))
-	if vp.y > 0.0:
-		fit = minf(fit, vp.y / (SLOTS_SIZE.y + 2.0 * SLOTS_MARGIN))
-	var x_shown := vp.x - (SLOTS_SIZE.x + SLOTS_MARGIN) * fit
+	var layout := slots_layout(vp)
+	var fit: float = layout["fit"]
+	var shown: Rect2 = layout["panel"]
+	var x_shown := shown.position.x
 	var x_hidden := vp.x + 4.0
 
 	var root := Panel.new()
@@ -1521,7 +1548,7 @@ func _slots_start(data: Dictionary) -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.size = SLOTS_SIZE
 	root.scale = Vector2(fit, fit)
-	root.position = Vector2(x_hidden, SLOTS_MARGIN * fit)
+	root.position = Vector2(x_hidden, shown.position.y)
 	root.modulate.a = 0.0
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.05, 0.05, 0.08, 0.78)
@@ -1611,7 +1638,7 @@ func _slots_start(data: Dictionary) -> void:
 	tw.tween_interval((SLOTS_REVEAL - SLOTS_IN) * k)
 	if win:
 		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, "%s won!" % who,
-			"+%d %s" % [payout, unit], SLOTS_GOLD))
+			slots_net_text(payout - bet, unit), SLOTS_GOLD))
 		tw.tween_callback(_slots_win_fx.bind(sfx_spin, sfx_win, sparkles))
 		# Three pulses: gold border, back-light and reels up, then back down.
 		var step := SLOTS_WIN_FLASH / 6.0 * k
@@ -1644,6 +1671,46 @@ func _slots_start(data: Dictionary) -> void:
 	tw.tween_callback(_slots_finish.bind(layer))
 	_log.i("Slots: run %d, spin %s: %s %s (bet %d, payout %d)" % [
 		slots_runs, spin_id, who, result, bet, payout])
+
+
+## Win flourish text for the net gain (payout - bet; payload `payout` is gross):
+## "+190 coins", "+0 coins", or "-5 coins" should a payout ever be below the bet.
+static func slots_net_text(net: int, unit: String) -> String:
+	if net < 0:
+		return "-%d %s" % [-net, unit]
+	return "+%d %s" % [net, unit]
+
+
+## How far the win back-light (SLOTS_GLOW_SPREAD times the panel, centred on
+## it) reaches past each edge of the panel, at fit 1: (72, 32.4) px with the
+## defaults.
+static func slots_glow_overflow() -> Vector2:
+	return SLOTS_SIZE * (SLOTS_GLOW_SPREAD - 1.0) / 2.0
+
+
+## Gap between the panel and the top / right edges at fit 1: SLOTS_MARGIN, or
+## more where the back-light reaches further, so the glow never clips at the
+## screen edge. (72, 32.4) px with the defaults. Wins and losses use the same
+## inset, so the panel sits in the same place either way.
+static func slots_inset() -> Vector2:
+	var over := slots_glow_overflow()
+	return Vector2(maxf(SLOTS_MARGIN, over.x), maxf(SLOTS_MARGIN, over.y))
+
+
+## Layout for a viewport of size `vp`: {fit: float, panel: Rect2 (on screen,
+## after the slide-in), glow: Rect2 (the win back-light)}. fit is 1 at 1080p
+## and shrinks so the panel plus the inset on both sides fits; both rects then
+## stay inside the viewport.
+static func slots_layout(vp: Vector2) -> Dictionary:
+	var inset := slots_inset()
+	var fit := 1.0
+	if vp.x > 0.0:
+		fit = minf(fit, vp.x / (SLOTS_SIZE.x + 2.0 * inset.x))
+	if vp.y > 0.0:
+		fit = minf(fit, vp.y / (SLOTS_SIZE.y + 2.0 * inset.y))
+	var panel := Rect2(Vector2(vp.x - (SLOTS_SIZE.x + inset.x) * fit, inset.y * fit), SLOTS_SIZE * fit)
+	var glow := Rect2(panel.position - slots_glow_overflow() * fit, SLOTS_SIZE * SLOTS_GLOW_SPREAD * fit)
+	return {"fit": fit, "panel": panel, "glow": glow}
 
 
 func _slots_reveal(lb_name: Label, lb_amount: Label, name_text: String, amount_text: String, color: Color) -> void:
@@ -1772,7 +1839,8 @@ static func _slots_radial(px: int, offsets: PackedFloat32Array, colors: PackedCo
 
 ## Win back-light "slots_glow": a warm radial glow SLOTS_GLOW_SPREAD times the
 ## panel size, centred on it and drawn behind it (show_behind_parent). Starts
-## transparent; the win timeline pulses it. Clips at the screen edge.
+## transparent; the win timeline pulses it. The panel is placed with
+## slots_inset() so the whole glow stays on screen.
 func _slots_backlight() -> TextureRect:
 	var c := SLOTS_GLOW_COLOR
 	var rect := TextureRect.new()
@@ -1785,7 +1853,7 @@ func _slots_backlight() -> TextureRect:
 	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	rect.stretch_mode = TextureRect.STRETCH_SCALE
 	rect.size = SLOTS_SIZE * SLOTS_GLOW_SPREAD
-	rect.position = (SLOTS_SIZE - rect.size) / 2.0
+	rect.position = -slots_glow_overflow()
 	rect.material = _slots_add_material()
 	rect.modulate.a = 0.0
 	return rect

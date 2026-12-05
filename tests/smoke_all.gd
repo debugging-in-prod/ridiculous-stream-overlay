@@ -185,9 +185,14 @@ func _settle(timeout_s: float = 4.0) -> void:
 		last = now
 
 
-func _relay_frame(kind: String, data: Dictionary) -> int:
+## Feeds one relay event frame; `ts` (the server timestamp on the event, an
+## RFC 3339 string) is only sent when given.
+func _relay_frame(kind: String, data: Dictionary, ts: String = "") -> int:
 	_seq += 1
-	var frame := {"type": "event", "event": {"seq": _seq, "kind": kind, "data": data}}
+	var ev := {"seq": _seq, "kind": kind, "data": data}
+	if not ts.is_empty():
+		ev["ts"] = ts
+	var frame := {"type": "event", "event": ev}
 	RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
 	return _seq
 
@@ -613,16 +618,43 @@ func _slots_playing_sfx() -> int:
 	return n
 
 
+## RSCustom.slots_layout at fit 1 (1080p, 1440p, 4K) and at smaller sizes that
+## shrink the widget: panel and win back-light both inside the viewport, and at
+## 1080p fit is exactly 1 with the panel at the expected inset (72, 32.4).
+## Pure maths, so it covers sizes the headless window can't have.
+func _slots_layout_on_screen() -> bool:
+	var sizes: Array[Vector2] = [Vector2(1920, 1080), Vector2(2560, 1440), Vector2(3840, 2160),
+		Vector2(1280, 720), Vector2(640, 360), Vector2(300, 150), Vector2(150, 400)]
+	for vp in sizes:
+		var lay := RSCustom.slots_layout(vp)
+		var screen := Rect2(Vector2.ZERO, vp).grow(0.01)
+		var panel: Rect2 = lay["panel"]
+		var glow: Rect2 = lay["glow"]
+		if not screen.encloses(panel) or not screen.encloses(glow) or not glow.encloses(panel):
+			return false
+	var hd := RSCustom.slots_layout(Vector2(1920, 1080))
+	var hd_panel: Rect2 = hd["panel"]
+	var hd_glow: Rect2 = hd["glow"]
+	var hd_fit: float = hd["fit"]
+	return is_equal_approx(hd_fit, 1.0) \
+		and absf(hd_panel.end.x - (1920.0 - 72.0)) < 0.01 and absf(hd_panel.position.y - 32.4) < 0.01 \
+		and absf(hd_glow.end.x - 1920.0) < 0.01 and absf(hd_glow.position.y) < 0.01
+
+
 ## One win or one loss: a CanvasLayer in group rs_slots on RSCustom.SLOTS_LAYER
 ## (below the jumpscare), metas slots_result / slots_symbols (3) / slots_spin_id,
 ## every Control ignoring the mouse and none in "UI", the panel inside the
-## viewport and anchored top-right, the result text after the reels stop, the
-## layer freed at the end, and the relay cursor at the frame's seq.
+## viewport and anchored top-right at the glow-safe inset (RSCustom.slots_inset,
+## (72, 32.4) at fit 1), the result text after the reels stop (a win shows the
+## net gain, payout - bet: "+190 coins"), the layer freed at the end, and the
+## relay cursor at the frame's seq.
 ## Size: the panel is the 1.2x base size (RSCustom.SLOTS_SCALE_UP) times the
 ## fit-to-viewport scale. Sound (counters only, no audio driver needed): one
 ## spin.ogg per run; win.ogg once on a win, never on a loss. A win also has a
-## back-light "slots_glow" behind the panel and "slots_sparkles" (CPUParticles2D)
-## emitting after the reveal; a loss has neither. Nothing is left afterwards.
+## back-light "slots_glow" behind the panel, wholly inside the viewport (also
+## checked from the layout maths at fit 1 and smaller sizes), and
+## "slots_sparkles" (CPUParticles2D) emitting after the reveal; a loss has
+## neither. Nothing is left afterwards.
 func _test_slots_result(feature: String, result: String, symbols: Array) -> void:
 	_begin()
 	var c: RSCustom = RS.custom
@@ -669,16 +701,23 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 		if root:
 			var vp := get_viewport().get_visible_rect().size
 			var r := Rect2(root.position, root.size * root.scale)
-			var margin := RSCustom.SLOTS_MARGIN * root.scale.x
-			placed = Rect2(Vector2.ZERO, vp).encloses(r) and absf(r.end.x - (vp.x - margin)) < 1.0 \
-				and absf(r.position.y - margin) < 1.0
-			where = "%s in %s" % [r, vp]
 			# 1.2x base size (200x90, margin 24), then shrunk to fit the viewport.
+			# The inset to the top/right edges is the margin or, where it reaches
+			# further, the win back-light's overflow (1.6x the panel, centred):
+			# (72, 32.4) at fit 1. Same inset on a loss, so the panel doesn't jump.
 			var base := Vector2(200.0, 90.0) * 1.2
 			var base_margin := 24.0 * 1.2
-			var fit := minf(1.0, minf(vp.x / (base.x + 2.0 * base_margin), vp.y / (base.y + 2.0 * base_margin)))
+			var glow_over := base * (1.6 - 1.0) / 2.0
+			var inset := Vector2(maxf(base_margin, glow_over.x), maxf(base_margin, glow_over.y))
+			var fit := minf(1.0, minf(vp.x / (base.x + 2.0 * inset.x), vp.y / (base.y + 2.0 * inset.y)))
+			placed = Rect2(Vector2.ZERO, vp).encloses(r) and absf(r.end.x - (vp.x - inset.x * fit)) < 1.0 \
+				and absf(r.position.y - inset.y * fit) < 1.0
+			where = "%s in %s" % [r, vp]
 			size_ok = is_equal_approx(RSCustom.SLOTS_SCALE_UP, 1.2) \
 				and RSCustom.SLOTS_SIZE.is_equal_approx(base) and is_equal_approx(RSCustom.SLOTS_MARGIN, base_margin) \
+				and is_equal_approx(RSCustom.SLOTS_GLOW_SPREAD, 1.6) \
+				and RSCustom.slots_inset().is_equal_approx(inset) \
+				and inset.is_equal_approx(Vector2(72.0, 32.4)) \
 				and root.size.is_equal_approx(base) and absf(root.scale.x - fit) < 0.001 \
 				and r.size.distance_to(base * fit) < 0.5
 			var lb_name := root.get_node_or_null("lb_slots_name") as Label
@@ -686,7 +725,8 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 			if lb_name and lb_amount:
 				texts = "'%s'/'%s'" % [lb_name.text, lb_amount.text]
 				if win:
-					text_ok = lb_name.text == "RsoSmokeUser won!" and lb_amount.text == "+200 coins"
+					# Net gain: payout 200 - bet 10 (payload payout stays gross).
+					text_ok = lb_name.text == "RsoSmokeUser won!" and lb_amount.text == "+190 coins"
 				else:
 					text_ok = lb_name.text == "RsoSmokeUser" and lb_amount.text == "-10 coins"
 			# Win effects, checked just past the reveal (still inside the flash).
@@ -696,12 +736,21 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 				var glow_ok: bool = glow != null and glow.get_parent() == root and glow.show_behind_parent \
 					and glow.texture != null and glow.mouse_filter == Control.MOUSE_FILTER_IGNORE \
 					and glow.modulate.a > 0.0 and Rect2(glow.position, glow.size).encloses(Rect2(Vector2.ZERO, root.size))
+				# The whole back-light is on screen (it used to clip at the top
+				# and right): here at the headless size, and from the layout
+				# maths at fit 1 (1080p, 4K) and at shrunk sizes.
+				var glow_rect := Rect2()
+				if glow:
+					glow_rect = Rect2(root.position + glow.position * root.scale, glow.size * root.scale)
+				var glow_on_screen: bool = glow != null and Rect2(Vector2.ZERO, vp).grow(0.01).encloses(glow_rect)
+				var layout_ok := _slots_layout_on_screen()
 				var sparkles_ok: bool = sparkles != null and sparkles.emitting and sparkles.amount > 0 \
 					and sparkles.texture != null
 				var win_p := layer.get_node_or_null("sfx_slots_win") as AudioStreamPlayer
 				var win_audio_ok: bool = win_p != null and win_p.stream != null
-				fx_ok = glow_ok and sparkles_ok and win_audio_ok
-				fx = "glow=%s sparkles=%s win_stream=%s" % [glow_ok, sparkles_ok, win_audio_ok]
+				fx_ok = glow_ok and glow_on_screen and layout_ok and sparkles_ok and win_audio_ok
+				fx = "glow=%s glow_on_screen=%s (%s) layout_fit1=%s sparkles=%s win_stream=%s" % [
+					glow_ok, glow_on_screen, glow_rect, layout_ok, sparkles_ok, win_audio_ok]
 			else:
 				fx_ok = glow == null and sparkles == null and layer.get_node_or_null("sfx_slots_win") == null
 				fx = "none_on_loss=%s" % fx_ok
@@ -752,43 +801,118 @@ func _test_slots_dedupe() -> void:
 		c._slots_seen.size(), RSCustom.SLOTS_SEEN_CAP])
 
 
-## A spin created 120 s ago is dropped (nothing spawned) but advances the cursor.
-## A spin 20 s in the future (clock skew) and one without created_at still play.
-## Also checks the timestamp parser on fixed strings (nothing spawned).
+## Staleness (RSCustom.slots_stale_reason), live vs replay. The PC clock must
+## not decide whether a live spin plays:
+##   live (after "ready"):
+##     - created_at and ts 120 s behind the local clock (PC clock fast) plays;
+##     - created_at 20 s in the future plays; no created_at plays;
+##     - relayed (server ts) 120 s after its created_at is dropped;
+##   replay (before "ready"; held by the relay until ready):
+##     - a spin 120 s older than the newest ts of the backlog is dropped even
+##       though the local clock calls it fresh (it is in the local future);
+##     - a spin without any timestamp is dropped; one 120 s old is dropped;
+##     - a fresh replayed spin plays.
+## Dropped spins spawn nothing and every frame advances the cursor. Also checks
+## slots_stale_reason, the timestamp parser and RSNivekRelay.frame_ts on fixed
+## values (no clock involved).
 func _test_slots_stale() -> void:
 	_begin()
 	var c: RSCustom = RS.custom
+	var relay: RSNivekRelay = RS.nivek_relay
 	var idle_before: bool = await _slots_idle()
 	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	var run_s: float = c.slots_run_seconds(false) * SLOTS_TEST_SCALE + 2.0
 	var runs_before: int = c.slots_runs
 	var stale_before: int = c.slots_stale
-	var seq := _relay_frame("slots", _slots_body("lose", ["cherry", "lemon", "bell"], _slots_time(-120)))
-	var dropped: bool = c.slots_stale == stale_before + 1 and c.slots_runs == runs_before and _slots_layers().is_empty()
-	var cursor_ok: bool = RS.nivek_relay._last_seq == seq and _slots_cursor_file() == str(seq)
+	var ready_msg := JSON.stringify({"type": "ready"}).to_utf8_buffer()
 
-	_relay_frame("slots", _slots_body("lose", ["bar", "seven", "bar"], _slots_time(20)))
-	var no_time := _slots_body("lose", ["star", "bell", "star"])
+	# --- live ---
+	relay._ready_seen = true
+	relay._newest_ts = -1.0
+	var skew_t := _slots_time(-120)
+	_relay_frame("slots", _slots_body("lose", ["cherry", "lemon", "bell"], skew_t), skew_t)
+	var skew_played: bool = c.slots_runs == runs_before + 1 and c.slots_stale == stale_before
+	var future_body := _slots_body("lose", ["bar", "seven", "cherry"], _slots_time(20))
+	_relay_frame("slots", future_body)
+	var future_queued: bool = c.is_slots_queued() and c.slots_pending_spin_id() == str(future_body["spin_id"])
+	var freed_two: bool = await _slots_idle(2.0 * run_s)
+	var no_time := _slots_body("lose", ["star", "bell", "bar"])
 	no_time.erase("created_at")
 	_relay_frame("slots", no_time)
-	var fresh_played: bool = c.slots_runs == runs_before + 1 and c.is_slots_queued()
-	var freed: bool = await _slots_idle(2.0 * c.slots_run_seconds(false) * SLOTS_TEST_SCALE + 2.0)
-	var both_ran: bool = c.slots_runs == runs_before + 2 and c.slots_stale == stale_before + 1
+	var missing_played: bool = c.slots_runs == runs_before + 3 and c.slots_stale == stale_before
+	var freed_one: bool = await _slots_idle(run_s)
+	var freed_live: bool = freed_two and freed_one
+	var seq_late := _relay_frame("slots", _slots_body("lose", ["seven", "star", "cherry"], _slots_time(-120)), _slots_time(0))
+	var late_dropped: bool = c.slots_stale == stale_before + 1 and c.slots_runs == runs_before + 3 \
+		and _slots_layers().is_empty()
+	var cursor_live: bool = relay._last_seq == seq_late and _slots_cursor_file() == str(seq_late)
+	var live_ok: bool = skew_played and future_queued and missing_played and late_dropped and cursor_live and freed_live
 
-	var frac_age := RSCustom.slots_age_seconds(_slots_time(-5).trim_suffix("Z") + ".250Z")
+	# --- replay 1: an older spin, then a newer backlog event (as after a restart) ---
+	relay._ready_seen = false
+	relay._newest_ts = -1.0
+	var old_t := _slots_time(480) # local future: the PC clock alone would play it
+	_relay_frame("slots", _slots_body("lose", ["lemon", "cherry", "seven"], old_t), old_t)
+	var seq_newer := _relay_frame("redemption", {"user_login": SMOKE_USER}, _slots_time(600))
+	var held: bool = relay._replayed_slots.size() == 1 and c.slots_runs == runs_before + 3 \
+		and c.slots_stale == stale_before + 1 and _slots_layers().is_empty()
+	var cursor_replay: bool = relay._last_seq == seq_newer and _slots_cursor_file() == str(seq_newer)
+	relay._on_message(ready_msg)
+	var server_dropped: bool = relay._replayed_slots.is_empty() and c.slots_stale == stale_before + 2 \
+		and c.slots_runs == runs_before + 3 and _slots_layers().is_empty()
+	var replay1_ok: bool = held and cursor_replay and server_dropped
+
+	# --- replay 2: 120 s old, no timestamp at all, fresh ---
+	relay._ready_seen = false
+	relay._newest_ts = -1.0
+	var stale_t := _slots_time(-120)
+	_relay_frame("slots", _slots_body("lose", ["bell", "lemon", "bar"], stale_t), stale_t)
+	var untimed := _slots_body("lose", ["cherry", "bar", "lemon"])
+	untimed.erase("created_at")
+	_relay_frame("slots", untimed)
+	var fresh_t := _slots_time(0)
+	var seq_fresh := _relay_frame("slots", _slots_body("lose", ["seven", "bell", "star"], fresh_t), fresh_t)
+	var held_three: bool = relay._replayed_slots.size() == 3 and c.slots_runs == runs_before + 3 \
+		and _slots_layers().is_empty() and relay._last_seq == seq_fresh
+	relay._on_message(ready_msg)
+	var replay_mix: bool = c.slots_stale == stale_before + 4 and c.slots_runs == runs_before + 4
+	var freed_replay: bool = await _slots_idle(run_s)
+	var replay2_ok: bool = held_three and replay_mix and freed_replay and _slots_cursor_file() == str(seq_fresh)
+	relay._ready_seen = true
+	relay._newest_ts = -1.0
+
+	# --- fixed values ---
 	var ref := float(Time.get_unix_time_from_datetime_string("2026-12-05T20:15:00"))
-	var parse_ok: bool = frac_age > 4.0 and frac_age < 7.0 \
-		and RSCustom.slots_parse_time("2026-12-05T20:15:00Z") == ref \
+	var parse_ok: bool = RSCustom.slots_parse_time("2026-12-05T20:15:00Z") == ref \
 		and is_equal_approx(RSCustom.slots_parse_time("2026-12-05T20:15:00.5Z"), ref + 0.5) \
+		and is_equal_approx(RSCustom.slots_parse_time("2026-12-05T20:14:55.250Z"), ref - 4.75) \
 		and RSCustom.slots_parse_time("2026-12-05T21:15:00+01:00") == ref \
-		and RSCustom.slots_age_seconds(_slots_time(20)) < 0.0 \
 		and RSCustom.slots_parse_time("not a date") < 0.0 \
 		and RSCustom.slots_parse_time("") < 0.0 \
 		and RSCustom.slots_parse_time("2026-02-30T00:00:00Z") < 0.0 \
-		and RSCustom.slots_age_seconds("garbage") == 0.0
+		and RSNivekRelay.frame_ts({"ts": "2026-12-05T20:15:00Z"}) == ref \
+		and RSNivekRelay.frame_ts({"ts": ref}) == ref \
+		and is_equal_approx(RSNivekRelay.frame_ts({"ts": ref * 1000.0}), ref) \
+		and RSNivekRelay.frame_ts({}) < 0.0 \
+		and RSNivekRelay.frame_ts({"ts": "soon"}) < 0.0
+	var before := "2026-12-05T20:13:00Z" # ref - 120
+	var ahead := "2026-12-05T20:15:20Z" # ref + 20
+	var reason_ok: bool = RSCustom.slots_stale_reason(before, {}, ref) == "" \
+		and RSCustom.slots_stale_reason(before, {"replay": false, "ts": ref - 120.0, "newest_ts": ref}, ref + 3600.0) == "" \
+		and RSCustom.slots_stale_reason(ahead, {}, ref) == "" \
+		and RSCustom.slots_stale_reason("", {"ts": ref}, ref) == "" \
+		and RSCustom.slots_stale_reason(before, {"ts": ref}, ref) != "" \
+		and RSCustom.slots_stale_reason(before, {"replay": true, "ts": ref - 120.0, "newest_ts": ref}, ref - 600.0) != "" \
+		and RSCustom.slots_stale_reason(before, {"replay": true, "ts": ref - 120.0, "newest_ts": ref - 120.0}, ref) != "" \
+		and RSCustom.slots_stale_reason("", {"replay": true, "ts": -1.0, "newest_ts": ref}, ref) != "" \
+		and RSCustom.slots_stale_reason("2026-12-05T20:15:00Z", {"replay": true, "ts": ref, "newest_ts": ref + 5.0}, ref + 5.0) == "" \
+		and RSCustom.slots_stale_reason(ahead, {"replay": true, "ts": ref + 20.0, "newest_ts": ref + 20.0}, ref) == ""
 	c.slots_seconds_scale = 1.0
-	_report("slots_stale", idle_before and dropped and cursor_ok and fresh_played and freed and both_ran and parse_ok,
-		"stale_dropped=%s cursor=%s future_and_missing_play=%s/%s freed=%s parse=%s frac_age=%.2f" % [
-		dropped, cursor_ok, fresh_played, both_ran, freed, parse_ok, frac_age])
+	_report("slots_stale", idle_before and live_ok and replay1_ok and replay2_ok and parse_ok and reason_ok,
+		"live: skew_plays=%s future_plays=%s missing_plays=%s relayed_late_dropped=%s cursor=%s freed=%s | replay: held=%s cursor=%s server_ts_dropped=%s | replay2: held=%s old+untimed_dropped_fresh_played=%s freed=%s | parse=%s reasons=%s stale=%d runs=%d" % [
+		skew_played, future_queued, missing_played, late_dropped, cursor_live, freed_live, held, cursor_replay,
+		server_dropped, held_three, replay_mix, freed_replay, parse_ok, reason_ok,
+		c.slots_stale - stale_before, c.slots_runs - runs_before])
 
 
 ## Queue of one: a second spin during a run waits; a third replaces the waiting

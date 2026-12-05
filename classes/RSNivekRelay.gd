@@ -31,9 +31,17 @@ signal extension_interaction(data: RSTwitchEventData)
 ## and settles the bet before it sends the event; the overlay only animates it.
 ## `data` is the raw payload {spin_id, user_id, user_login, user_name, result,
 ## symbols, bet, payout, new_balance, unit_name, created_at}. Relay-only.
+## `ctx` says how it arrived, for the staleness check: {replay: bool (delivered
+## before "ready", i.e. backlog after our cursor), ts: float (unix time of the
+## event's server timestamp `ts`, -1.0 if absent), newest_ts: float (newest
+## server ts seen on this connection, -1.0 if none)}. Live spins are emitted on
+## arrival (newest_ts includes this event); replayed spins are held and emitted
+## once the backlog is over (ready, or the socket closing), so their newest_ts
+## covers the whole replay.
 ## Field checks, dedupe by spin_id and the staleness cut-off are done by the
-## consumer (RSCustom.on_slots_spun), so the smoke test can drive them directly.
-signal slots_spun(data: Dictionary)
+## consumer (RSCustom.on_slots_spun / slots_stale_reason), so the smoke test can
+## drive them directly.
+signal slots_spun(data: Dictionary, ctx: Dictionary)
 
 ## Emitted whenever the connection state changes (opened, closed, caught up).
 ## The config window listens so it can show whether the device token works.
@@ -61,6 +69,15 @@ const _CURSOR_PATH := "user://nivek_relay_cursor.txt"
 var _ws: WebsocketClient
 var _last_seq: int = 0
 var _ready_seen: bool = false
+# Unix time of the newest server `ts` seen on the current connection (events,
+# or the ready frame if it carries one); -1.0 until one arrives. Reset on every
+# (re)connect. Lets the slots check judge a replayed spin by server time.
+var _newest_ts: float = -1.0
+# Slots spins replayed before "ready": [{data: Dictionary, ts: float}]. Held
+# until the backlog is over (ready, or the socket closing first) so each one is
+# judged against the newest ts of the WHOLE replay, not just the events before
+# it. Their seq is already in the cursor; only the animation waits.
+var _replayed_slots: Array[Dictionary] = []
 
 
 ## True when the relay is configured. When false, RSMain.cheer_source() falls
@@ -100,7 +117,9 @@ func restart() -> void:
 		remove_child(_ws)
 		_ws.queue_free()
 		_ws = null
+	_flush_replayed_slots()
 	_ready_seen = false
+	_newest_ts = -1.0
 	status_changed.emit()
 	start()
 
@@ -191,6 +210,7 @@ func _on_open() -> void:
 	# The token authenticates in the first frame (not a header): the server keeps
 	# it out of proxy/request logs. `since` asks for everything after our cursor.
 	_ready_seen = false
+	_newest_ts = -1.0
 	var hello := {
 		"type": _MSG_HELLO,
 		"token": _token(),
@@ -208,6 +228,9 @@ func _on_closed() -> void:
 	# WebsocketClient reconnects on its own with backoff; _on_open re-sends hello
 	# from the (advanced) cursor, so this is informational.
 	_log.i("nivek relay connection closed; will reconnect")
+	# Closed mid-replay: their seqs are already in the cursor, so judge the held
+	# spins now with what this connection saw rather than lose them silently.
+	_flush_replayed_slots()
 	status_changed.emit()
 
 
@@ -222,7 +245,9 @@ func _on_message(bytes: PackedByteArray) -> void:
 	match str(frame.get("type", "")):
 		_MSG_READY:
 			_ready_seen = true
+			_newest_ts = maxf(_newest_ts, frame_ts(frame))
 			_log.i("nivek relay caught up (ready) at seq %d" % _last_seq)
+			_flush_replayed_slots()
 			status_changed.emit()
 		_MSG_EVENT:
 			_handle_event(frame.get("event", {}))
@@ -238,6 +263,10 @@ func _handle_event(event: Variant) -> void:
 	var seq := int(ev.get("seq", 0))
 	var kind := str(ev.get("kind", ""))
 	var payload: Variant = ev.get("data", {})
+	# Backlog replayed after our cursor arrives before "ready"; live events after.
+	var replay := not _ready_seen
+	var ts := frame_ts(ev)
+	_newest_ts = maxf(_newest_ts, ts)
 
 	match kind:
 		_KIND_CHEER:
@@ -261,13 +290,17 @@ func _handle_event(event: Variant) -> void:
 			if typeof(payload) == TYPE_DICTIONARY:
 				extension_interaction.emit(RSTwitchEventData.create_from_event_body("extension.bits", payload))
 		_KIND_SLOTS:
-			# Passed on as-is: RSCustom.on_slots_spun validates the fields, drops
-			# duplicates (spin_id) and stale spins. Either way the cursor below
-			# advances, so a dropped spin is never replayed.
-			if typeof(payload) == TYPE_DICTIONARY:
-				slots_spun.emit(payload)
-			else:
+			# Passed on as-is with how it arrived (see slots_spun):
+			# RSCustom.on_slots_spun validates the fields, drops duplicates
+			# (spin_id) and stale spins. A live spin goes out now; a replayed one
+			# is held until the backlog is over (_flush_replayed_slots). Either
+			# way the cursor below advances, so a dropped spin is never replayed.
+			if typeof(payload) != TYPE_DICTIONARY:
 				_log.w("nivek relay: slots event without an object payload (seq %d), ignored" % seq)
+			elif replay:
+				_replayed_slots.append({"data": payload, "ts": ts})
+			else:
+				slots_spun.emit(payload, {"replay": false, "ts": ts, "newest_ts": _newest_ts})
 		_:
 			# Includes legacy "command" frames from the old chat-through-nivek
 			# design: logged and dropped, but the cursor below still advances.
@@ -280,6 +313,35 @@ func _handle_event(event: Variant) -> void:
 	if seq > _last_seq:
 		_last_seq = seq
 		_persist_cursor()
+
+
+## Emits the slots spins held during a replay, in order, as replay events judged
+## against the newest ts of the whole backlog (and of the ready frame, if it
+## has one). RSCustom's queue of one then shows the latest fresh one, if any.
+func _flush_replayed_slots() -> void:
+	if _replayed_slots.is_empty():
+		return
+	var held := _replayed_slots
+	_replayed_slots = []
+	for entry: Dictionary in held:
+		var data: Dictionary = entry["data"]
+		slots_spun.emit(data, {"replay": true, "ts": entry["ts"], "newest_ts": _newest_ts})
+
+
+## Unix time of a frame's or event's server timestamp `ts`: an RFC 3339 string
+## (parsed like slots created_at) or a number of seconds, or milliseconds, since
+## the epoch. -1.0 when absent or unusable.
+static func frame_ts(d: Dictionary) -> float:
+	var v: Variant = d.get("ts")
+	if v is String:
+		var text: String = v
+		return RSCustom.slots_parse_time(text)
+	if v is int or v is float:
+		var n := float(v)
+		if n > 1.0e11: # milliseconds (1e11 s is the year 5138)
+			n /= 1000.0
+		return n if n > 0.0 else -1.0
+	return -1.0
 
 
 func _load_cursor() -> int:

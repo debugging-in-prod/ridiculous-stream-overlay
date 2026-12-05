@@ -140,6 +140,10 @@ variables inside it too, as `tests/run_smoke.sh` does.
   `rs_main.tscn` then fails to load ("referenced non-existent resource"). The
   wrappers run `--headless --import` automatically when `.godot/imported` is
   missing. To do it by hand: `<godot> --headless --path <repo> --import`.
+  The `.import` sidecars (including `local_res/cheer/` and `local_res/slots/`)
+  and the test scripts' `.gd.uid` files are committed, so an import or a test
+  run should leave `git status` clean; if it adds new sidecars, commit them
+  as generated (they hold `res://` paths only).
 
 ## Running on Linux
 
@@ -332,15 +336,19 @@ process tree (`taskkill /T /F`).
     `RSCustom.SLOTS_LAYER` (102, below the jumpscare), metas `slots_result`,
     `slots_symbols` (the 3 symbols sent) and `slots_spin_id`, every Control
     ignoring the mouse and none in `UI`. After the reels stop the panel is
-    inside the viewport, anchored to the top-right margin, and shows
-    `RsoSmokeUser won!` / `+200 coins` or `RsoSmokeUser` / `-10 coins`. Size:
-    `RSCustom.SLOTS_SCALE_UP` is 1.2, the panel is 240x108 (200x90 x 1.2) with
-    a 28.8 px margin, times the fit-to-viewport scale (tiny in the headless
-    window). Sound, by counters only (no audio driver needed):
+    inside the viewport, anchored top-right at `RSCustom.slots_inset()` (the
+    28.8 px margin or the win glow's overflow, whichever is larger: (72, 32.4)
+    at fit 1), and shows `RsoSmokeUser won!` / `+190 coins` (net: payout 200
+    minus bet 10) or `RsoSmokeUser` / `-10 coins`. Size:
+    `RSCustom.SLOTS_SCALE_UP` is 1.2, the panel is 240x108 (200x90 x 1.2),
+    times the fit-to-viewport scale (tiny in the headless window). Sound, by counters only (no audio driver needed):
     `slots_spin_sfx_plays` + 1 on both, `slots_win_sfx_plays` + 1 on a win and
     unchanged on a loss, and the `sfx_slots_spin` player has a stream (i.e.
     `local_res/slots/spin.ogg` loaded; on a win `sfx_slots_win` too). A win
-    has `slots_glow` (behind the panel, larger than it, visible) and an
+    has `slots_glow` (behind the panel, larger than it, visible, and wholly
+    inside the viewport; `RSCustom.slots_layout` is also checked at 1920x1080
+    where fit is 1 and the glow touches the top and right edges exactly, at
+    1440p/4K and at sizes that shrink the widget) and an
     emitting CPUParticles2D `slots_sparkles` just after the reveal; a loss has
     neither and no win player. The layer frees itself, and one frame later no
     `rs_slots` node, glow, sparkles or slots player is left anywhere in the
@@ -348,11 +356,19 @@ process tree (`taskkill /T /F`).
   - `slots_dedupe`: the same `spin_id` twice plays once
     (`slots_duplicates` + 1); a third copy after the run is still ignored; the
     remembered set stays within `RSCustom.SLOTS_SEEN_CAP`.
-  - `slots_stale`: a spin created 120 s ago spawns nothing (`slots_stale`) and
-    still advances the persisted cursor. A spin 20 s in the future and one
-    without `created_at` both play. Also checks `RSCustom.slots_parse_time` /
-    `slots_age_seconds` on fixed strings (fractional seconds, `+01:00`, an
-    invalid date, junk).
+  - `slots_stale`: live vs replayed spins (`RSCustom.slots_stale_reason`).
+    Live (relay `ready`): a spin whose `created_at` and event `ts` are 120 s
+    behind the local clock (a PC clock running fast) still plays, as do one
+    20 s in the future and one without `created_at`; a spin whose event `ts`
+    is 120 s after its `created_at` is dropped. Replay (the test sets
+    `RS.nivek_relay._ready_seen = false`, then sends `ready`): replayed spins
+    are held until `ready`; a spin 120 s older than a later backlog event is
+    dropped although it lies in the local future (server time only), a 120 s
+    old spin and one without any timestamp are dropped, and a fresh one plays.
+    Dropped spins spawn nothing and the persisted cursor still advances. Also
+    checks `slots_stale_reason`, `RSCustom.slots_parse_time` and
+    `RSNivekRelay.frame_ts` on fixed values (fractional seconds, `+01:00`,
+    seconds vs milliseconds, an invalid date, junk).
   - `slots_queue`: a second spin during a run is queued, a third replaces it
     (`slots_dropped` + 1); the third then plays after the first, never two
     layers at once, two runs in total. Sound: two spin plays, one win play
