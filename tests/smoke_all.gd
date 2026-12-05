@@ -620,8 +620,8 @@ func _slots_playing_sfx() -> int:
 
 ## RSCustom.slots_layout at fit 1 (1080p, 1440p, 4K) and at smaller sizes that
 ## shrink the widget: panel and win back-light both inside the viewport, and at
-## 1080p fit is exactly 1 with the panel at the expected inset (72, 32.4).
-## Pure maths, so it covers sizes the headless window can't have.
+## 1080p fit is exactly 1 with the panel (480x216) at the expected inset
+## (144, 64.8). Pure maths, so it covers sizes the headless window can't have.
 func _slots_layout_on_screen() -> bool:
 	var sizes: Array[Vector2] = [Vector2(1920, 1080), Vector2(2560, 1440), Vector2(3840, 2160),
 		Vector2(1280, 720), Vector2(640, 360), Vector2(300, 150), Vector2(150, 400)]
@@ -636,8 +636,8 @@ func _slots_layout_on_screen() -> bool:
 	var hd_panel: Rect2 = hd["panel"]
 	var hd_glow: Rect2 = hd["glow"]
 	var hd_fit: float = hd["fit"]
-	return is_equal_approx(hd_fit, 1.0) \
-		and absf(hd_panel.end.x - (1920.0 - 72.0)) < 0.01 and absf(hd_panel.position.y - 32.4) < 0.01 \
+	return is_equal_approx(hd_fit, 1.0) and hd_panel.size.distance_to(Vector2(480.0, 216.0)) < 0.01 \
+		and absf(hd_panel.end.x - (1920.0 - 144.0)) < 0.01 and absf(hd_panel.position.y - 64.8) < 0.01 \
 		and absf(hd_glow.end.x - 1920.0) < 0.01 and absf(hd_glow.position.y) < 0.01
 
 
@@ -645,12 +645,13 @@ func _slots_layout_on_screen() -> bool:
 ## (below the jumpscare), metas slots_result / slots_symbols (3) / slots_spin_id,
 ## every Control ignoring the mouse and none in "UI", the panel inside the
 ## viewport and anchored top-right at the glow-safe inset (RSCustom.slots_inset,
-## (72, 32.4) at fit 1), the result text after the reels stop (a win shows the
+## (144, 64.8) at fit 1), the result text after the reels stop (a win shows the
 ## net gain, payout - bet: "+190 coins"), the layer freed at the end, and the
 ## relay cursor at the frame's seq.
-## Size: the panel is the 1.2x base size (RSCustom.SLOTS_SCALE_UP) times the
+## Size: the panel is the 2.4x base size (RSCustom.SLOTS_SCALE_UP) times the
 ## fit-to-viewport scale. Sound (counters only, no audio driver needed): one
-## spin.ogg per run; win.ogg once on a win, never on a loss. A win also has a
+## spin.ogg per run; win.ogg once on a win, never on a loss; both players at
+## RSCustom.SLOTS_SFX_VOLUME_DB (40% amplitude, about -8 dB). A win also has a
 ## back-light "slots_glow" behind the panel, wholly inside the viewport (also
 ## checked from the layout maths at fit 1 and smaller sizes), and
 ## "slots_sparkles" (CPUParticles2D) emitting after the reveal; a loss has
@@ -677,6 +678,7 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 	var texts := "-"
 	var size_ok := false
 	var spin_audio_ok := false
+	var vol_ok := false
 	var fx_ok := false
 	var fx := "-"
 	if layer:
@@ -684,6 +686,9 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 		# The stream must have loaded (local_res/slots/spin.ogg present); whether
 		# it is audibly playing is not checked (headless dummy driver).
 		spin_audio_ok = spin_p != null and spin_p.stream != null
+		# 60% quieter: 40% amplitude, 20*log10(0.4) = -7.96 dB.
+		vol_ok = absf(RSCustom.SLOTS_SFX_VOLUME_DB - linear_to_db(0.4)) < 0.01 \
+			and spin_p != null and is_equal_approx(spin_p.volume_db, RSCustom.SLOTS_SFX_VOLUME_DB)
 		var syms: Variant = layer.get_meta("slots_symbols", null)
 		var sym_list: PackedStringArray = syms if syms is PackedStringArray else PackedStringArray()
 		meta_ok = str(layer.get_meta("slots_result", "")) == result \
@@ -701,23 +706,23 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 		if root:
 			var vp := get_viewport().get_visible_rect().size
 			var r := Rect2(root.position, root.size * root.scale)
-			# 1.2x base size (200x90, margin 24), then shrunk to fit the viewport.
+			# 2.4x base size (200x90, margin 24), then shrunk to fit the viewport.
 			# The inset to the top/right edges is the margin or, where it reaches
 			# further, the win back-light's overflow (1.6x the panel, centred):
-			# (72, 32.4) at fit 1. Same inset on a loss, so the panel doesn't jump.
-			var base := Vector2(200.0, 90.0) * 1.2
-			var base_margin := 24.0 * 1.2
+			# (144, 64.8) at fit 1. Same inset on a loss, so the panel doesn't jump.
+			var base := Vector2(200.0, 90.0) * 2.4
+			var base_margin := 24.0 * 2.4
 			var glow_over := base * (1.6 - 1.0) / 2.0
 			var inset := Vector2(maxf(base_margin, glow_over.x), maxf(base_margin, glow_over.y))
 			var fit := minf(1.0, minf(vp.x / (base.x + 2.0 * inset.x), vp.y / (base.y + 2.0 * inset.y)))
 			placed = Rect2(Vector2.ZERO, vp).encloses(r) and absf(r.end.x - (vp.x - inset.x * fit)) < 1.0 \
 				and absf(r.position.y - inset.y * fit) < 1.0
 			where = "%s in %s" % [r, vp]
-			size_ok = is_equal_approx(RSCustom.SLOTS_SCALE_UP, 1.2) \
+			size_ok = is_equal_approx(RSCustom.SLOTS_SCALE_UP, 2.4) \
 				and RSCustom.SLOTS_SIZE.is_equal_approx(base) and is_equal_approx(RSCustom.SLOTS_MARGIN, base_margin) \
 				and is_equal_approx(RSCustom.SLOTS_GLOW_SPREAD, 1.6) \
 				and RSCustom.slots_inset().is_equal_approx(inset) \
-				and inset.is_equal_approx(Vector2(72.0, 32.4)) \
+				and inset.is_equal_approx(Vector2(144.0, 64.8)) \
 				and root.size.is_equal_approx(base) and absf(root.scale.x - fit) < 0.001 \
 				and r.size.distance_to(base * fit) < 0.5
 			var lb_name := root.get_node_or_null("lb_slots_name") as Label
@@ -748,6 +753,7 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 					and sparkles.texture != null
 				var win_p := layer.get_node_or_null("sfx_slots_win") as AudioStreamPlayer
 				var win_audio_ok: bool = win_p != null and win_p.stream != null
+				vol_ok = vol_ok and win_p != null and is_equal_approx(win_p.volume_db, RSCustom.SLOTS_SFX_VOLUME_DB)
 				fx_ok = glow_ok and glow_on_screen and layout_ok and sparkles_ok and win_audio_ok
 				fx = "glow=%s glow_on_screen=%s (%s) layout_fit1=%s sparkles=%s win_stream=%s" % [
 					glow_ok, glow_on_screen, glow_rect, layout_ok, sparkles_ok, win_audio_ok]
@@ -765,13 +771,13 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 		+ get_tree().root.find_children("sfx_slots_*", "AudioStreamPlayer", true, false).size()
 	var spin_sfx: int = c.slots_spin_sfx_plays - spin_sfx_before
 	var win_sfx: int = c.slots_win_sfx_plays - win_sfx_before
-	var sfx_ok: bool = spin_audio_ok and spin_sfx == 1 and win_sfx == (1 if win else 0)
+	var sfx_ok: bool = spin_audio_ok and vol_ok and spin_sfx == 1 and win_sfx == (1 if win else 0)
 	var cursor_ok: bool = RS.nivek_relay._last_seq == seq
 	var ok: bool = idle_before and started and meta_ok and layer_ok and click_ok and placed and size_ok and text_ok \
 		and sfx_ok and fx_ok and freed and leftovers == 0 and cursor_ok
-	_report(feature, ok, "started=%s meta=%s layer_ok=%s click_through=%s top_right=%s (%s) size_1.2x=%s text=%s %s sfx=%s (spin %d, win %d, stream %s) fx=%s (%s) freed=%s leftovers=%d cursor=%s" % [
+	_report(feature, ok, "started=%s meta=%s layer_ok=%s click_through=%s top_right=%s (%s) size_2.4x=%s text=%s %s sfx=%s (spin %d, win %d, stream %s, volume_-8dB %s) fx=%s (%s) freed=%s leftovers=%d cursor=%s" % [
 		started, meta_ok, layer_ok, click_ok, placed, where, size_ok, text_ok, texts, sfx_ok, spin_sfx, win_sfx,
-		spin_audio_ok, fx_ok, fx, freed, leftovers, cursor_ok])
+		spin_audio_ok, vol_ok, fx_ok, fx, freed, leftovers, cursor_ok])
 
 
 ## The same spin_id twice (a replayed frame) plays once; a third copy after the

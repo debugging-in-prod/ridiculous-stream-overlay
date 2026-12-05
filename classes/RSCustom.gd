@@ -78,7 +78,7 @@ const SLOTS_LAYER := 102
 # Every size of the widget is a base value times SLOTS_SCALE_UP, so this one
 # number grows or shrinks the whole thing (sizes, gaps, offsets, fonts, outlines,
 # symbols, glow, sparkles). The fit-to-viewport shrink in _slots_start comes on top.
-const SLOTS_SCALE_UP := 1.2
+const SLOTS_SCALE_UP := 2.4
 const SLOTS_SIZE := Vector2(200.0, 90.0) * SLOTS_SCALE_UP # panel size at fit 1 (1080p)
 const SLOTS_MARGIN := 24.0 * SLOTS_SCALE_UP # minimum gap to the top and right edges at fit 1 (see slots_inset)
 const SLOTS_REEL_SIZE := Vector2(52.0, 46.0) * SLOTS_SCALE_UP # symbols scale with the reel
@@ -105,6 +105,9 @@ const SLOTS_SPARKLE_LIFETIME := 0.9 # seconds, not scaled by slots_seconds_scale
 const SLOTS_DIR := "res://local_res/slots/"
 const SLOTS_SFX_SPIN := SLOTS_DIR + "spin.ogg"
 const SLOTS_SFX_WIN := SLOTS_DIR + "win.ogg"
+# Volume of the spin and win players: 40% amplitude, 20*log10(0.4), about
+# -8 dB. Only the slots players; Cheer!, alerts and the buses are untouched.
+const SLOTS_SFX_VOLUME_DB := -7.9588
 const SLOTS_SYMBOLS := ["cherry", "lemon", "bell", "star", "seven", "bar"]
 # Age cut-off for spins (see slots_stale_reason): a live spin is only dropped
 # when the relay logged it more than this after created_at (both nivek server
@@ -1682,7 +1685,7 @@ static func slots_net_text(net: int, unit: String) -> String:
 
 
 ## How far the win back-light (SLOTS_GLOW_SPREAD times the panel, centred on
-## it) reaches past each edge of the panel, at fit 1: (72, 32.4) px with the
+## it) reaches past each edge of the panel, at fit 1: (144, 64.8) px with the
 ## defaults.
 static func slots_glow_overflow() -> Vector2:
 	return SLOTS_SIZE * (SLOTS_GLOW_SPREAD - 1.0) / 2.0
@@ -1690,7 +1693,7 @@ static func slots_glow_overflow() -> Vector2:
 
 ## Gap between the panel and the top / right edges at fit 1: SLOTS_MARGIN, or
 ## more where the back-light reaches further, so the glow never clips at the
-## screen edge. (72, 32.4) px with the defaults. Wins and losses use the same
+## screen edge. (144, 64.8) px with the defaults. Wins and losses use the same
 ## inset, so the panel sits in the same place either way.
 static func slots_inset() -> Vector2:
 	var over := slots_glow_overflow()
@@ -1807,11 +1810,13 @@ func _slots_load_ogg(path: String) -> AudioStream:
 	return null
 
 
-## A stopped player for `stream` (may be null: then it never plays).
+## A stopped player for `stream` (may be null: then it never plays), at
+## SLOTS_SFX_VOLUME_DB.
 func _slots_player(node_name: String, stream: AudioStream) -> AudioStreamPlayer:
 	var player := AudioStreamPlayer.new()
 	player.name = node_name
 	player.stream = stream
+	player.volume_db = SLOTS_SFX_VOLUME_DB
 	return player
 
 
