@@ -75,10 +75,36 @@ const SLOTS_GROUP := &"rs_slots"
 # Above the follow/raid/sub alerts (100) and the cheerleaders (101), below
 # JumpscareLayer (128). The widget sits in the top-right corner, clear of both.
 const SLOTS_LAYER := 102
-const SLOTS_SIZE := Vector2(200.0, 90.0) # panel size at scale 1 (1080p)
-const SLOTS_MARGIN := 24.0 # gap to the top and right edges at scale 1
-const SLOTS_REEL_SIZE := Vector2(52.0, 46.0)
-const SLOTS_REEL_GAP := 8.0
+# Every size of the widget is a base value times SLOTS_SCALE_UP, so this one
+# number grows or shrinks the whole thing (sizes, gaps, offsets, fonts, outlines,
+# symbols, glow, sparkles). The fit-to-viewport shrink in _slots_start comes on top.
+const SLOTS_SCALE_UP := 1.2
+const SLOTS_SIZE := Vector2(200.0, 90.0) * SLOTS_SCALE_UP # panel size at fit 1 (1080p)
+const SLOTS_MARGIN := 24.0 * SLOTS_SCALE_UP # gap to the top and right edges at fit 1
+const SLOTS_REEL_SIZE := Vector2(52.0, 46.0) * SLOTS_SCALE_UP # symbols scale with the reel
+const SLOTS_REEL_GAP := 8.0 * SLOTS_SCALE_UP
+const SLOTS_REELS_Y := 23.0 * SLOTS_SCALE_UP # top of the reels, below the name row
+const SLOTS_TEXT_PAD := 8.0 * SLOTS_SCALE_UP # left/right inset of both labels
+const SLOTS_NAME_Y := 3.0 * SLOTS_SCALE_UP
+const SLOTS_LABEL_H := 20.0 * SLOTS_SCALE_UP
+# Pixel sizes before SLOTS_SCALE_UP, rounded by _slots_px.
+const SLOTS_FONT_PX := 13.0
+const SLOTS_OUTLINE_PX := 4.0
+const SLOTS_CORNER_PX := 10.0
+const SLOTS_BORDER_PX := 2.0
+const SLOTS_GOLD_BORDER_PX := 3.0
+# Win only: a warm radial back-light behind the panel (SLOTS_GLOW_SPREAD times
+# the panel size, centred on it) and CPUParticles2D sparkles over it.
+const SLOTS_GLOW_SPREAD := 1.6
+const SLOTS_GLOW_COLOR := Color("ffbf3a")
+const SLOTS_SPARKLE_AMOUNT := 40
+const SLOTS_SPARKLE_LIFETIME := 0.9 # seconds, not scaled by slots_seconds_scale
+# Sounds (original, synthesized; see docs/FEATURES.md). spin.ogg has the three
+# reel-stop clunks baked in at SLOTS_REEL_STOPS; win.ogg plays at the reveal of
+# a win. A loss gets no sound beyond the spin.
+const SLOTS_DIR := "res://local_res/slots/"
+const SLOTS_SFX_SPIN := SLOTS_DIR + "spin.ogg"
+const SLOTS_SFX_WIN := SLOTS_DIR + "win.ogg"
 const SLOTS_SYMBOLS := ["cherry", "lemon", "bell", "star", "seven", "bar"]
 # Spins whose created_at is older than this are dropped (logged), e.g. a
 # backlog replayed after the overlay was off. Future timestamps (clock skew)
@@ -129,9 +155,16 @@ var slots_duplicates := 0
 var slots_stale := 0
 var slots_invalid := 0
 var slots_suppressed := 0
+## Times a run requested spin.ogg (every run) and win.ogg (wins only); counted
+## even when the file could not be loaded (read by tests/smoke_all.gd).
+var slots_spin_sfx_plays := 0
+var slots_win_sfx_plays := 0
 ## Tests only: every slots duration is multiplied by this (> 0).
 var slots_seconds_scale := 1.0
 var _slots_layer: CanvasLayer
+var _slots_sfx_loaded := false
+var _slots_spin_sfx: AudioStream
+var _slots_win_sfx: AudioStream
 var _slots_pending: Dictionary = {}
 var _slots_seen: Dictionary = {} # spin_id -> true, in insertion order
 static var _slots_time_re: RegEx
@@ -158,6 +191,8 @@ func start():
 	_prime_jumpscare()
 	# Load the cheer sprites + applause once at boot, not on the first redemption.
 	_cheer_load_assets.call_deferred()
+	# Same for the slots spin / win sounds.
+	_slots_load_sfx.call_deferred()
 
 func add_commands() -> void:
 	_cmd("add_me", RS.user_mng._on_user_request_add, "Adds you to the known users of the Ridiculous Stream.")
@@ -1440,8 +1475,11 @@ func slots_spin(data: Dictionary) -> void:
 ## belongs to a node under the layer, so freeing the layer (or the whole scene)
 ## stops everything; the last tween step frees the layer and starts the pending
 ## spin. All Controls ignore the mouse and none joins "UI", so it's click-through.
+## Sounds (sfx_slots_spin, sfx_slots_win) and the win-only back-light and
+## sparkles (slots_glow, slots_sparkles) live under the same layer.
 func _slots_start(data: Dictionary) -> void:
 	slots_runs += 1
+	_slots_load_sfx()
 	var k := slots_seconds_scale if slots_seconds_scale > 0.0 else 1.0
 	var spin_id: String = data["spin_id"]
 	var result: String = data["result"]
@@ -1487,11 +1525,21 @@ func _slots_start(data: Dictionary) -> void:
 	root.modulate.a = 0.0
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.05, 0.05, 0.08, 0.78)
-	style.set_corner_radius_all(10)
-	style.set_border_width_all(2)
+	style.set_corner_radius_all(_slots_px(SLOTS_CORNER_PX))
+	style.set_border_width_all(_slots_px(SLOTS_BORDER_PX))
 	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
 	root.add_theme_stylebox_override("panel", style)
 	layer.add_child(root)
+
+	# Win only: back-light (drawn behind the panel) and sparkles (over it), both
+	# children of the panel so they slide, scale and fade with it. Invisible /
+	# not emitting until the reveal (_slots_win_fx).
+	var backlight: TextureRect = null
+	var sparkles: CPUParticles2D = null
+	if win:
+		backlight = _slots_backlight()
+		root.add_child(backlight)
+		sparkles = _slots_sparkles()
 
 	# Gold border over the panel, invisible until a win pulses it (added below).
 	var glow := Panel.new()
@@ -1501,8 +1549,8 @@ func _slots_start(data: Dictionary) -> void:
 	glow.modulate.a = 0.0
 	var glow_style := StyleBoxFlat.new()
 	glow_style.draw_center = false
-	glow_style.set_corner_radius_all(10)
-	glow_style.set_border_width_all(3)
+	glow_style.set_corner_radius_all(_slots_px(SLOTS_CORNER_PX))
+	glow_style.set_border_width_all(_slots_px(SLOTS_GOLD_BORDER_PX))
 	glow_style.border_color = SLOTS_GOLD
 	glow.add_theme_stylebox_override("panel", glow_style)
 
@@ -1510,7 +1558,7 @@ func _slots_start(data: Dictionary) -> void:
 	reels.name = "reels"
 	reels.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var reels_w := 3.0 * SLOTS_REEL_SIZE.x + 2.0 * SLOTS_REEL_GAP
-	reels.position = Vector2((SLOTS_SIZE.x - reels_w) / 2.0, 23.0)
+	reels.position = Vector2((SLOTS_SIZE.x - reels_w) / 2.0, SLOTS_REELS_Y)
 	reels.size = Vector2(reels_w, SLOTS_REEL_SIZE.y)
 	root.add_child(reels)
 	for i in 3:
@@ -1527,16 +1575,34 @@ func _slots_start(data: Dictionary) -> void:
 		spin.tween_property(reel, "scroll", float(n), stop_s * k) \
 			.set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
 
-	var lb_name := _slots_label("lb_slots_name", who, 13, Color.WHITE)
-	lb_name.position = Vector2(8.0, 3.0)
-	lb_name.size = Vector2(SLOTS_SIZE.x - 16.0, 20.0)
+	var text_w := SLOTS_SIZE.x - 2.0 * SLOTS_TEXT_PAD
+	var lb_name := _slots_label("lb_slots_name", who, _slots_px(SLOTS_FONT_PX), Color.WHITE)
+	lb_name.position = Vector2(SLOTS_TEXT_PAD, SLOTS_NAME_Y)
+	lb_name.size = Vector2(text_w, SLOTS_LABEL_H)
 	root.add_child(lb_name)
-	var lb_amount := _slots_label("lb_slots_amount", "", 13, Color.WHITE)
-	lb_amount.position = Vector2(8.0, 23.0 + SLOTS_REEL_SIZE.y)
-	lb_amount.size = Vector2(SLOTS_SIZE.x - 16.0, 20.0)
+	var lb_amount := _slots_label("lb_slots_amount", "", _slots_px(SLOTS_FONT_PX), Color.WHITE)
+	lb_amount.position = Vector2(SLOTS_TEXT_PAD, SLOTS_REELS_Y + SLOTS_REEL_SIZE.y)
+	lb_amount.size = Vector2(text_w, SLOTS_LABEL_H)
 	lb_amount.modulate.a = 0.0
 	root.add_child(lb_amount)
-	root.add_child(glow) # last, so the gold border draws over everything
+	root.add_child(glow) # so the gold border draws over the reels and text
+	if sparkles:
+		root.add_child(sparkles) # over everything
+
+	# One player per sound, owned by the layer: _slots_finish stops them and
+	# freeing the layer (end of run, or from outside) stops and frees them too.
+	# Default bus at 0 dB, like the Cheer! applause (no volume setting exists).
+	var sfx_spin := _slots_player("sfx_slots_spin", _slots_spin_sfx)
+	layer.add_child(sfx_spin)
+	var sfx_win: AudioStreamPlayer = null
+	if win:
+		sfx_win = _slots_player("sfx_slots_win", _slots_win_sfx)
+		layer.add_child(sfx_win)
+	# The reels start now; the clunks baked into spin.ogg match SLOTS_REEL_STOPS
+	# at k = 1 (the sound is not stretched when tests shorten the timeline).
+	slots_spin_sfx_plays += 1
+	if sfx_spin.stream:
+		sfx_spin.play()
 
 	var tw := layer.create_tween()
 	tw.tween_property(root, "position:x", x_shown, SLOTS_IN * k) \
@@ -1546,16 +1612,28 @@ func _slots_start(data: Dictionary) -> void:
 	if win:
 		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, "%s won!" % who,
 			"+%d %s" % [payout, unit], SLOTS_GOLD))
-		# Three pulses: gold border up + reels brighten, then both back.
+		tw.tween_callback(_slots_win_fx.bind(sfx_spin, sfx_win, sparkles))
+		# Three pulses: gold border, back-light and reels up, then back down.
 		var step := SLOTS_WIN_FLASH / 6.0 * k
 		for p in 3:
 			tw.tween_property(glow, "modulate:a", 1.0, step)
 			tw.parallel().tween_property(reels, "modulate", Color(1.5, 1.4, 0.9), step)
+			tw.parallel().tween_property(backlight, "modulate:a", 1.0, step)
 			if p == 0:
 				tw.parallel().tween_property(lb_amount, "modulate:a", 1.0, step)
 			tw.tween_property(glow, "modulate:a", 0.35, step)
 			tw.parallel().tween_property(reels, "modulate", Color.WHITE, step)
-		tw.tween_interval(SLOTS_WIN_HOLD * k)
+			tw.parallel().tween_property(backlight, "modulate:a", 0.6, step)
+		# Hold: the back-light breathes twice (same total length as before).
+		var breath := SLOTS_WIN_HOLD / 4.0 * k
+		for _b in 2:
+			tw.tween_property(backlight, "modulate:a", 0.9, breath) \
+				.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			tw.tween_property(backlight, "modulate:a", 0.6, breath) \
+				.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		# No new sparkles during the fade-out; live ones fade with the panel and
+		# are freed with the layer.
+		tw.tween_callback(sparkles.set.bind(&"emitting", false))
 	else:
 		var lost := "-%d %s" % [bet, unit] if bet > 0 else ""
 		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, who, lost, Color(0.78, 0.78, 0.82)))
@@ -1574,9 +1652,24 @@ func _slots_reveal(lb_name: Label, lb_amount: Label, name_text: String, amount_t
 	lb_amount.add_theme_color_override("font_color", color)
 
 
+## Win reveal (tween callback, after _slots_reveal): the reel-stop clunks are
+## over by now and only the whir's decay is left, so the spin sound is cut to
+## keep the jingle clean; then the jingle, and the sparkles start.
+func _slots_win_fx(sfx_spin: AudioStreamPlayer, sfx_win: AudioStreamPlayer, sparkles: CPUParticles2D) -> void:
+	sfx_spin.stop()
+	slots_win_sfx_plays += 1
+	if sfx_win.stream:
+		sfx_win.play()
+	sparkles.emitting = true
+
+
 ## Last step of a run's timeline: free the layer and start the pending spin.
+## The layer's sounds are stopped first, so a queued run never starts its spin
+## over the tail of the previous one.
 func _slots_finish(layer: CanvasLayer) -> void:
 	if is_instance_valid(layer):
+		for n: Node in layer.find_children("*", "AudioStreamPlayer", false, false):
+			(n as AudioStreamPlayer).stop()
 		layer.queue_free()
 	if _slots_layer == layer:
 		_slots_layer = null
@@ -1608,8 +1701,135 @@ func _slots_label(node_name: String, text: String, font_size: int, color: Color)
 	lb.add_theme_font_size_override("font_size", font_size)
 	lb.add_theme_color_override("font_color", color)
 	lb.add_theme_color_override("font_outline_color", Color.BLACK)
-	lb.add_theme_constant_override("outline_size", 4)
+	lb.add_theme_constant_override("outline_size", _slots_px(SLOTS_OUTLINE_PX))
 	return lb
+
+
+## A base pixel size times SLOTS_SCALE_UP, rounded (at least 1).
+static func _slots_px(base: float) -> int:
+	return maxi(1, roundi(base * SLOTS_SCALE_UP))
+
+
+## Loads spin.ogg / win.ogg once; a missing one is retried on the next run.
+## A sound that can't be loaded is logged and the run plays without it.
+func _slots_load_sfx() -> void:
+	if _slots_sfx_loaded:
+		return
+	if _slots_spin_sfx == null:
+		_slots_spin_sfx = _slots_load_ogg(SLOTS_SFX_SPIN)
+	if _slots_win_sfx == null:
+		_slots_win_sfx = _slots_load_ogg(SLOTS_SFX_WIN)
+	_slots_sfx_loaded = _slots_spin_sfx != null and _slots_win_sfx != null
+
+
+## Same fallback as _cheer_load_sfx: the imported stream when Godot has imported
+## the file, otherwise (a checkout whose .godot cache predates it) the Ogg file
+## is decoded directly.
+func _slots_load_ogg(path: String) -> AudioStream:
+	if ResourceLoader.exists(path):
+		var snd := ResourceLoader.load(path) as AudioStream
+		if snd:
+			return snd
+	if FileAccess.file_exists(path):
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if not bytes.is_empty():
+			var ogg := AudioStreamOggVorbis.load_from_buffer(bytes)
+			if ogg and ogg.get_length() > 0.0:
+				return ogg
+	_log.w("Slots: could not load %s, playing without it" % path)
+	return null
+
+
+## A stopped player for `stream` (may be null: then it never plays).
+func _slots_player(node_name: String, stream: AudioStream) -> AudioStreamPlayer:
+	var player := AudioStreamPlayer.new()
+	player.name = node_name
+	player.stream = stream
+	return player
+
+
+## Additive blending for the back-light and the sparkles.
+static func _slots_add_material() -> CanvasItemMaterial:
+	var mat := CanvasItemMaterial.new()
+	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	return mat
+
+
+## Procedural radial gradient (GradientTexture2D, FILL_RADIAL), `px` square.
+static func _slots_radial(px: int, offsets: PackedFloat32Array, colors: PackedColorArray) -> GradientTexture2D:
+	var grad := Gradient.new()
+	grad.offsets = offsets
+	grad.colors = colors
+	var tex := GradientTexture2D.new()
+	tex.gradient = grad
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.5)
+	tex.fill_to = Vector2(1.0, 0.5) # radius = half the texture
+	tex.width = px
+	tex.height = px
+	return tex
+
+
+## Win back-light "slots_glow": a warm radial glow SLOTS_GLOW_SPREAD times the
+## panel size, centred on it and drawn behind it (show_behind_parent). Starts
+## transparent; the win timeline pulses it. Clips at the screen edge.
+func _slots_backlight() -> TextureRect:
+	var c := SLOTS_GLOW_COLOR
+	var rect := TextureRect.new()
+	rect.name = "slots_glow"
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rect.show_behind_parent = true
+	rect.texture = _slots_radial(128,
+		PackedFloat32Array([0.0, 0.55, 1.0]),
+		PackedColorArray([Color(c, 0.85), Color(c, 0.45), Color(c, 0.0)]))
+	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rect.stretch_mode = TextureRect.STRETCH_SCALE
+	rect.size = SLOTS_SIZE * SLOTS_GLOW_SPREAD
+	rect.position = (SLOTS_SIZE - rect.size) / 2.0
+	rect.material = _slots_add_material()
+	rect.modulate.a = 0.0
+	return rect
+
+
+## Win sparkles "slots_sparkles": gold and white dots from a rectangle the size
+## of the panel, drifting outwards and floating up. Not emitting until the
+## reveal; local coordinates, so they follow the panel's position, fit scale and
+## fade. Freed with the layer.
+func _slots_sparkles() -> CPUParticles2D:
+	var p := CPUParticles2D.new()
+	p.name = "slots_sparkles"
+	p.emitting = false
+	p.amount = SLOTS_SPARKLE_AMOUNT
+	p.lifetime = SLOTS_SPARKLE_LIFETIME
+	p.lifetime_randomness = 0.3
+	p.one_shot = false
+	p.local_coords = true
+	p.texture = _slots_radial(16,
+		PackedFloat32Array([0.0, 0.3, 1.0]),
+		PackedColorArray([Color.WHITE, Color(1.0, 1.0, 1.0, 0.7), Color(1.0, 1.0, 1.0, 0.0)]))
+	p.material = _slots_add_material()
+	p.position = SLOTS_SIZE / 2.0
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	p.emission_rect_extents = SLOTS_SIZE / 2.0
+	p.direction = Vector2(0.0, -1.0)
+	p.spread = 180.0
+	p.gravity = Vector2(0.0, -20.0 * SLOTS_SCALE_UP) # float up gently
+	p.initial_velocity_min = 15.0 * SLOTS_SCALE_UP
+	p.initial_velocity_max = 45.0 * SLOTS_SCALE_UP
+	p.damping_min = 10.0 * SLOTS_SCALE_UP
+	p.damping_max = 20.0 * SLOTS_SCALE_UP
+	p.scale_amount_min = 0.35 * SLOTS_SCALE_UP
+	p.scale_amount_max = 0.8 * SLOTS_SCALE_UP
+	# Each sparkle picks a colour between gold and white, then fades in and out.
+	var tint := Gradient.new()
+	tint.offsets = PackedFloat32Array([0.0, 1.0])
+	tint.colors = PackedColorArray([SLOTS_GOLD, Color.WHITE])
+	p.color_initial_ramp = tint
+	var fade := Gradient.new()
+	fade.offsets = PackedFloat32Array([0.0, 0.15, 0.6, 1.0])
+	fade.colors = PackedColorArray([Color(1.0, 1.0, 1.0, 0.0), Color.WHITE, Color.WHITE, Color(1.0, 1.0, 1.0, 0.0)])
+	p.color_ramp = fade
+	return p
 
 
 ## One reel of the slots widget: a clipped dark cell that scrolls a strip of
