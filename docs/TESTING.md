@@ -337,17 +337,19 @@ process tree (`taskkill /T /F`).
     `slots_symbols` (the 3 symbols sent) and `slots_spin_id`, every Control
     ignoring the mouse and none in `UI`. After the reels stop the panel is
     inside the viewport, anchored top-right at `RSCustom.slots_inset()` (the
-    28.8 px margin or the win glow's overflow, whichever is larger: (72, 32.4)
+    57.6 px margin or the win glow's overflow, whichever is larger: (144, 64.8)
     at fit 1), and shows `RsoSmokeUser won!` / `+190 coins` (net: payout 200
     minus bet 10) or `RsoSmokeUser` / `-10 coins`. Size:
-    `RSCustom.SLOTS_SCALE_UP` is 1.2, the panel is 240x108 (200x90 x 1.2),
+    `RSCustom.SLOTS_SCALE_UP` is 2.4, the panel is 480x216 (200x90 x 2.4),
     times the fit-to-viewport scale (tiny in the headless window). Sound, by counters only (no audio driver needed):
     `slots_spin_sfx_plays` + 1 on both, `slots_win_sfx_plays` + 1 on a win and
     unchanged on a loss, and the `sfx_slots_spin` player has a stream (i.e.
-    `local_res/slots/spin.ogg` loaded; on a win `sfx_slots_win` too). A win
+    `local_res/slots/spin.ogg` loaded; on a win `sfx_slots_win` too). Both
+    players have `volume_db` = `RSCustom.SLOTS_SFX_VOLUME_DB`, which must be
+    `linear_to_db(0.4)` (40% amplitude, about -8 dB). A win
     has `slots_glow` (behind the panel, larger than it, visible, and wholly
     inside the viewport; `RSCustom.slots_layout` is also checked at 1920x1080
-    where fit is 1 and the glow touches the top and right edges exactly, at
+    where fit is 1, the panel is 480x216 and the glow touches the top and right edges exactly, at
     1440p/4K and at sizes that shrink the widget) and an
     emitting CPUParticles2D `slots_sparkles` just after the reveal; a loss has
     neither and no win player. The layer frees itself, and one frame later no

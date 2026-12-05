@@ -71,6 +71,9 @@ Shipped (merged to `main`):
   sound on every run and a jackpot jingle on a win only (`local_res/slots/`,
   original synthesized files from Kevin; no sound on a loss), and on a win a
   pulsing gold back-light plus CPUParticles2D sparkles (procedural, no assets).
+  Later (feat/slots-bigger-quieter, Kevin's request): twice that size
+  (`SLOTS_SCALE_UP` 2.4, 480x216 at 1080p) and 60% quieter (spin and win at
+  40% amplitude, `SLOTS_SFX_VOLUME_DB` about -8 dB).
   Follow-ups: an optional slots sound toggle/volume in settings, other jackpot
   tiers (e.g. a bigger effect for 7-7-7), a settings/dashboard page for the
   slots options (bet, payout, unit name live in nivek), and an optional
