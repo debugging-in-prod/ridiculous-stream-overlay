@@ -1637,7 +1637,7 @@ func _slots_start(data: Dictionary) -> void:
 	tw.tween_interval((SLOTS_REVEAL - SLOTS_IN) * k)
 	if win:
 		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, "%s won!" % who,
-			"+%d %s" % [payout, unit], SLOTS_GOLD))
+			slots_net_text(payout - bet, unit), SLOTS_GOLD))
 		tw.tween_callback(_slots_win_fx.bind(sfx_spin, sfx_win, sparkles))
 		# Three pulses: gold border, back-light and reels up, then back down.
 		var step := SLOTS_WIN_FLASH / 6.0 * k
@@ -1670,6 +1670,14 @@ func _slots_start(data: Dictionary) -> void:
 	tw.tween_callback(_slots_finish.bind(layer))
 	_log.i("Slots: run %d, spin %s: %s %s (bet %d, payout %d)" % [
 		slots_runs, spin_id, who, result, bet, payout])
+
+
+## Win flourish text for the net gain (payout - bet; payload `payout` is gross):
+## "+190 coins", "+0 coins", or "-5 coins" should a payout ever be below the bet.
+static func slots_net_text(net: int, unit: String) -> String:
+	if net < 0:
+		return "-%d %s" % [-net, unit]
+	return "+%d %s" % [net, unit]
 
 
 ## How far the win back-light (SLOTS_GLOW_SPREAD times the panel, centred on
