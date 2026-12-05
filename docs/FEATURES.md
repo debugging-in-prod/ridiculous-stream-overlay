@@ -48,7 +48,8 @@ Gated when off:
   `test_beans`, `jumpscare_woman`.
 
 Still on for everyone: the rewards `beans`, `Give advice`, `Get advice`,
-`Force raid a random streamer`, `Change Stream Title`, `Granades!`, `fart`;
+`Force raid a random streamer`, `Change Stream Title`, `Granades!`, `fart`,
+`Cheer!`;
 all chat commands; follows, raids, cheers, subs; the floating menu.
 
 **How Kevin turns it back on** (either way works; the value is stored in
@@ -125,6 +126,7 @@ Twitch API call.
 | `Beer Nye!` **[extras]** | `beer_nye_the_science_guy` | Shows and plays `res://local_res/beer-nye.ogv`, hidden again when it finishes | yes, `reward_beer_nye` | same |
 | `smoke chirp` **[extras]** | `play_smoke_chirp_sound` | Plays `local_res/smoke-detector-chirp.ogg` | yes, `sfx_commands` (`reward_smoke_chirp`) | same |
 | `fart` | `play_fart` | Plays a random file from `local_res/farts/` | yes, `sfx_commands` (`reward_fart`) | same |
+| `Cheer!` (configurable: `cheer_reward_title` in `settings.tres`; empty or unset means the default `Cheer!`, `RSCustom.CHEER_REWARD_TITLE`) | `RSCustom.cheer` | Plays `local_res/cheer/applause.mp3` and shows five cheerleaders (`local_res/cheer/cheer_girl_*.png`, x from `layout.json`) on CanvasLayer 101 at the bottom of the screen. They rise from below the edge, bounce independently (random height, period, phase) and drop away when the applause ends (~5 s, from the stream length). The group is centered and scaled down to fit narrow screens. Click-through. A redemption during a run is queued (one at most) and plays afterwards; further ones are dropped and logged. | yes, `reward_cheer` | same |
 | any other title | none | Ignored silently | n/a | |
 
 ### 2b. Other EventSub notifications
@@ -287,3 +289,7 @@ behind it (a browser, a video).
      Closing it restores the overlay with the same transparency and click-through.
 7. **Audio/visual sync** (needs the relay, or a local trigger)
    - [ ] The jumpscare image and scream start together, and both stop after ~1 s.
+   - [ ] `Cheer!` reward: the five cheerleaders rise at the bottom, bounce out
+     of step, and drop away when the applause ends. Fully on screen and
+     centered; clicks still pass through them. Redeeming twice quickly plays
+     two runs back to back, never two groups at once.

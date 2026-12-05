@@ -308,6 +308,19 @@ process tree (`taskkill /T /F`).
   64x64 headless viewport), and that the
   sfx was requested exactly once (`RS.custom.event_alert_sfx_plays`). Then it
   waits for the alerts to free themselves.
+- `reward_cheer` fires EventSub `channel.channel_points_custom_reward_redemption.add`
+  bodies titled `Cheer!` into `RSTwitcher.on_event`, with Kevin channel extras
+  off (it is a generic reward). It checks the default title
+  (`RSCustom.CHEER_REWARD_TITLE` / `RS.settings.cheer_reward_title`) and that the
+  applause is ~5.04 s long (that length drives a real run). Runs are then
+  shortened to 1 s with `RS.custom.cheer_seconds_override`. The first redemption
+  must start one run (`RS.custom.cheer_plays`): a `CanvasLayer` in group
+  `rs_cheer` (`RSCustom.CHEER_GROUP`) on `RSCustom.CHEER_LAYER`, below the
+  jumpscare (128), not in the `UI` group, with five textured `Sprite2D`s and its
+  `sfx_cheer` player playing. A second redemption during the run must be queued,
+  a third dropped (`RS.custom.cheer_dropped`). The queued run must start after
+  the first, never with two layers live at once, and both must free their layer.
+  Only nodes are checked, no pixels.
 
 Not covered, and why: see the "Headless" column in [FEATURES.md](FEATURES.md).
 In short: anything that needs OBS, Twitch chat/API, a browser or external
@@ -324,13 +337,13 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `jumpscare_woman` SKUs. It checks that nothing spawns, shows, plays or
   queues an alert. It also checks that the generic `fart` reward still plays.
   The `kiwi` trigger is deliberately not fired (it would open a browser).
-- `menu_beans`, `reward_beans` and `cmd_fake_beans` also run with the extras
-  off. `_run` then sets `RS.settings.kevin_channel_extras = true` (in memory
+- `menu_beans`, `reward_beans`, `cmd_fake_beans` and `reward_cheer` also run
+  with the extras off. `_run` then sets `RS.settings.kevin_channel_extras = true` (in memory
   only) before `relay_extension_test_beans`. Every later check, including the
   jumpscare, `reward_smoke_chirp`, `reward_beer_nye` and
   `reward_shut_down_stream_alert`, runs with the extras on.
 
-All 30 checks are expected to pass.
+All 31 checks are expected to pass.
 
 ## Turning failures into GitHub issues
 

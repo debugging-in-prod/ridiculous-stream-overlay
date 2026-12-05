@@ -59,6 +59,9 @@ Shipped (merged to `main`):
 - Kevin's channel-specific triggers gated by `RSSettings.kevin_channel_extras`
   (default off) and the "Kevin channel extras" checkbox (PR #18).
 - `README.md` rewritten for the GDScript fork (this PR).
+- Generic `Cheer!` channel-point reward: applause plus five bouncing
+  cheerleaders at the bottom, one queued run at most (smoke check
+  `reward_cheer`; feat/cheer-interaction).
 
 Known issues:
 
