@@ -333,8 +333,18 @@ process tree (`taskkill /T /F`).
     `slots_symbols` (the 3 symbols sent) and `slots_spin_id`, every Control
     ignoring the mouse and none in `UI`. After the reels stop the panel is
     inside the viewport, anchored to the top-right margin, and shows
-    `RsoSmokeUser won!` / `+200 coins` or `RsoSmokeUser` / `-10 coins`. The
-    layer frees itself and the cursor equals the frame's seq.
+    `RsoSmokeUser won!` / `+200 coins` or `RsoSmokeUser` / `-10 coins`. Size:
+    `RSCustom.SLOTS_SCALE_UP` is 1.2, the panel is 240x108 (200x90 x 1.2) with
+    a 28.8 px margin, times the fit-to-viewport scale (tiny in the headless
+    window). Sound, by counters only (no audio driver needed):
+    `slots_spin_sfx_plays` + 1 on both, `slots_win_sfx_plays` + 1 on a win and
+    unchanged on a loss, and the `sfx_slots_spin` player has a stream (i.e.
+    `local_res/slots/spin.ogg` loaded; on a win `sfx_slots_win` too). A win
+    has `slots_glow` (behind the panel, larger than it, visible) and an
+    emitting CPUParticles2D `slots_sparkles` just after the reveal; a loss has
+    neither and no win player. The layer frees itself, and one frame later no
+    `rs_slots` node, glow, sparkles or slots player is left anywhere in the
+    tree. The cursor equals the frame's seq.
   - `slots_dedupe`: the same `spin_id` twice plays once
     (`slots_duplicates` + 1); a third copy after the run is still ignored; the
     remembered set stays within `RSCustom.SLOTS_SEEN_CAP`.
@@ -345,11 +355,14 @@ process tree (`taskkill /T /F`).
     invalid date, junk).
   - `slots_queue`: a second spin during a run is queued, a third replaces it
     (`slots_dropped` + 1); the third then plays after the first, never two
-    layers at once, two runs in total.
+    layers at once, two runs in total. Sound: two spin plays, one win play
+    (the first run wins), and never more than one slots `AudioStreamPlayer`
+    playing at a time (the finished run's players are stopped).
   - `slots_disabled`: default on (setting and checkbox); with
     `_on_ck_slots_widget_toggled(false)` a spin spawns nothing
-    (`slots_suppressed`) but advances the cursor, and after turning it back on
-    the same `spin_id` is still deduped.
+    (`slots_suppressed`): no sound counter moves, no glow or sparkles. It still
+    advances the cursor, and after turning it back on the same `spin_id` is
+    still deduped.
   - `slots_malformed`: 11 payloads that break the contract (2 or 4 symbols, bad
     `result`, unknown or non-string symbol, win without three of a kind, loss
     with three of a kind, no `spin_id`, no or string `symbols`, `{}`) plus a
