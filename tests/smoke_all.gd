@@ -28,6 +28,9 @@ const BOOT_TIMEOUT_S := 15.0
 const SMOKE_USER_ID := 990000001
 const SMOKE_USER := "rso_smoke_user"
 const LB_RIGIDBODY_SCRIPT := preload("res://instances/objects/lb_rigidbody.gd")
+# Slots runs are shortened to this fraction (RSCustom.slots_seconds_scale):
+# a win then lasts ~1 s, a loss ~0.7 s.
+const SLOTS_TEST_SCALE := 0.2
 
 
 ## Collects errors raised while a feature runs. Called from any thread.
@@ -67,6 +70,7 @@ var _logger := SmokeLogger.new()
 var _failures: int = 0
 var _count: int = 0
 var _seq: int = 1000
+var _slots_n: int = 0
 var _t0: int
 
 
@@ -250,6 +254,15 @@ func _run() -> void:
 	RS.settings.kevin_channel_extras = true
 	await _test_relay_extension_beans()
 	await _test_relay_cursor()
+	# Slot machine widget (relay kind "slots"); generic, extras on or off.
+	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
+	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
+	await _test_slots_dedupe()
+	await _test_slots_stale()
+	await _test_slots_queue()
+	await _test_slots_disabled()
+	await _test_slots_malformed()
+	await _test_slots_cursor()
 	var zero_g_started: bool = await _test_zero_g_start()
 	await _test_shake()
 	await _test_menu_laser()
@@ -538,6 +551,319 @@ func _test_relay_cursor() -> void:
 	var persisted := f.get_as_text().strip_edges() if f else "<missing>"
 	_report("relay_ready_and_cursor", ready_ok and persisted == str(seq),
 		"ready=%s cursor_file=%s expected=%d" % [ready_ok, persisted, seq])
+
+
+# ------------------------- slot machine widget --------------------------------
+# All slots checks feed relay frames through RSNivekRelay._on_message (no
+# network), like relay_ready_and_cursor. The cursor file lives in the throwaway
+# data dir. Each check waits until no slots layer is left before it reports.
+
+## Live slots layers: group RSCustom.SLOTS_GROUP, not queued for deletion.
+func _slots_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(RSCustom.SLOTS_GROUP):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+## RFC 3339 UTC timestamp `offset_s` seconds from now, e.g. "2026-12-05T20:15:00Z".
+func _slots_time(offset_s: int = 0) -> String:
+	return Time.get_datetime_string_from_unix_time(int(Time.get_unix_time_from_system()) + offset_s, false) + "Z"
+
+
+## A payload shaped like nivek's (PR #287) with a new spin_id and, unless given,
+## a fresh created_at.
+func _slots_body(result: String, symbols: Array, created_at: String = "") -> Dictionary:
+	_slots_n += 1
+	return {
+		"spin_id": "smoke-spin-%d" % _slots_n,
+		"user_id": str(SMOKE_USER_ID),
+		"user_login": SMOKE_USER,
+		"user_name": "RsoSmokeUser",
+		"result": result,
+		"symbols": symbols,
+		"bet": 10,
+		"payout": 200 if result == "win" else 0,
+		"new_balance": 500,
+		"unit_name": "coins",
+		"created_at": created_at if not created_at.is_empty() else _slots_time(),
+	}
+
+
+## Waits until no slots run is playing or queued and no slots layer is left.
+func _slots_idle(timeout_s: float = 8.0) -> bool:
+	var c: RSCustom = RS.custom
+	return await _until(func(): return not c.is_slots_running() and not c.is_slots_queued() and _slots_layers().is_empty(), timeout_s)
+
+
+func _slots_cursor_file() -> String:
+	var f := FileAccess.open(RSNivekRelay._CURSOR_PATH, FileAccess.READ)
+	return f.get_as_text().strip_edges() if f else "<missing>"
+
+
+## One win or one loss: a CanvasLayer in group rs_slots on RSCustom.SLOTS_LAYER
+## (below the jumpscare), metas slots_result / slots_symbols (3) / slots_spin_id,
+## every Control ignoring the mouse and none in "UI", the panel inside the
+## viewport and anchored top-right, the result text after the reels stop, the
+## layer freed at the end, and the relay cursor at the frame's seq.
+func _test_slots_result(feature: String, result: String, symbols: Array) -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var idle_before: bool = await _slots_idle()
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	var runs_before: int = c.slots_runs
+	var body := _slots_body(result, symbols)
+	var seq := _relay_frame("slots", body)
+	var started: bool = await _until(func(): return c.slots_runs == runs_before + 1 and _slots_layers().size() == 1, 1.0)
+	var layer: CanvasLayer = _slots_layers()[0] as CanvasLayer if started else null
+	var meta_ok := false
+	var layer_ok := false
+	var click_ok := false
+	var placed := false
+	var text_ok := false
+	var where := "-"
+	var texts := "-"
+	if layer:
+		var syms: Variant = layer.get_meta("slots_symbols", null)
+		var sym_list: PackedStringArray = syms if syms is PackedStringArray else PackedStringArray()
+		meta_ok = str(layer.get_meta("slots_result", "")) == result \
+			and str(layer.get_meta("slots_spin_id", "")) == str(body["spin_id"]) \
+			and sym_list.size() == 3 and Array(sym_list) == symbols
+		layer_ok = layer.layer == RSCustom.SLOTS_LAYER and layer.layer < 128 and not layer.is_in_group("UI")
+		click_ok = true
+		for n in layer.find_children("*", "Control", true, false):
+			var ctl := n as Control
+			if ctl.mouse_filter != Control.MOUSE_FILTER_IGNORE or ctl.is_in_group("UI"):
+				click_ok = false
+		# Just past the reveal: slid in, reels stopped, result text set.
+		await _wait((RSCustom.SLOTS_REVEAL + 0.15) * SLOTS_TEST_SCALE + 0.05)
+		var root: Control = layer.get_node_or_null("Slots") as Control if is_instance_valid(layer) else null
+		if root:
+			var vp := get_viewport().get_visible_rect().size
+			var r := Rect2(root.position, root.size * root.scale)
+			var margin := RSCustom.SLOTS_MARGIN * root.scale.x
+			placed = Rect2(Vector2.ZERO, vp).encloses(r) and absf(r.end.x - (vp.x - margin)) < 1.0 \
+				and absf(r.position.y - margin) < 1.0
+			where = "%s in %s" % [r, vp]
+			var lb_name := root.get_node_or_null("lb_slots_name") as Label
+			var lb_amount := root.get_node_or_null("lb_slots_amount") as Label
+			if lb_name and lb_amount:
+				texts = "'%s'/'%s'" % [lb_name.text, lb_amount.text]
+				if result == "win":
+					text_ok = lb_name.text == "RsoSmokeUser won!" and lb_amount.text == "+200 coins"
+				else:
+					text_ok = lb_name.text == "RsoSmokeUser" and lb_amount.text == "-10 coins"
+	var run_s: float = c.slots_run_seconds(result == "win") * SLOTS_TEST_SCALE + 2.0
+	var freed: bool = await _slots_idle(run_s)
+	c.slots_seconds_scale = 1.0
+	var cursor_ok: bool = RS.nivek_relay._last_seq == seq
+	var ok: bool = idle_before and started and meta_ok and layer_ok and click_ok and placed and text_ok and freed and cursor_ok
+	_report(feature, ok, "started=%s meta=%s layer_ok=%s click_through=%s top_right=%s (%s) text=%s %s freed=%s cursor=%s" % [
+		started, meta_ok, layer_ok, click_ok, placed, where, text_ok, texts, freed, cursor_ok])
+
+
+## The same spin_id twice (a replayed frame) plays once; a third copy after the
+## run has finished is still ignored. Both frames advance the cursor.
+func _test_slots_dedupe() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var idle_before: bool = await _slots_idle()
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	var runs_before: int = c.slots_runs
+	var dup_before: int = c.slots_duplicates
+	var body := _slots_body("lose", ["lemon", "lemon", "star"])
+	_relay_frame("slots", body)
+	var seq := _relay_frame("slots", body)
+	var one_run: bool = c.slots_runs == runs_before + 1 and c.slots_duplicates == dup_before + 1 \
+		and _slots_layers().size() == 1 and not c.is_slots_queued()
+	var cursor_ok: bool = RS.nivek_relay._last_seq == seq
+	var freed: bool = await _slots_idle(c.slots_run_seconds(false) * SLOTS_TEST_SCALE + 2.0)
+	_relay_frame("slots", body)
+	var late_ignored: bool = c.slots_runs == runs_before + 1 and c.slots_duplicates == dup_before + 2 \
+		and _slots_layers().is_empty()
+	var bounded: bool = c._slots_seen.size() <= RSCustom.SLOTS_SEEN_CAP
+	c.slots_seconds_scale = 1.0
+	_report("slots_dedupe", idle_before and one_run and cursor_ok and freed and late_ignored and bounded,
+		"one_run=%s runs=%d duplicates=%d cursor=%s freed=%s late_replay_ignored=%s seen=%d (cap %d)" % [
+		one_run, c.slots_runs - runs_before, c.slots_duplicates - dup_before, cursor_ok, freed, late_ignored,
+		c._slots_seen.size(), RSCustom.SLOTS_SEEN_CAP])
+
+
+## A spin created 120 s ago is dropped (nothing spawned) but advances the cursor.
+## A spin 20 s in the future (clock skew) and one without created_at still play.
+## Also checks the timestamp parser on fixed strings (nothing spawned).
+func _test_slots_stale() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var idle_before: bool = await _slots_idle()
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	var runs_before: int = c.slots_runs
+	var stale_before: int = c.slots_stale
+	var seq := _relay_frame("slots", _slots_body("lose", ["cherry", "lemon", "bell"], _slots_time(-120)))
+	var dropped: bool = c.slots_stale == stale_before + 1 and c.slots_runs == runs_before and _slots_layers().is_empty()
+	var cursor_ok: bool = RS.nivek_relay._last_seq == seq and _slots_cursor_file() == str(seq)
+
+	_relay_frame("slots", _slots_body("lose", ["bar", "seven", "bar"], _slots_time(20)))
+	var no_time := _slots_body("lose", ["star", "bell", "star"])
+	no_time.erase("created_at")
+	_relay_frame("slots", no_time)
+	var fresh_played: bool = c.slots_runs == runs_before + 1 and c.is_slots_queued()
+	var freed: bool = await _slots_idle(2.0 * c.slots_run_seconds(false) * SLOTS_TEST_SCALE + 2.0)
+	var both_ran: bool = c.slots_runs == runs_before + 2 and c.slots_stale == stale_before + 1
+
+	var frac_age := RSCustom.slots_age_seconds(_slots_time(-5).trim_suffix("Z") + ".250Z")
+	var ref := float(Time.get_unix_time_from_datetime_string("2026-12-05T20:15:00"))
+	var parse_ok: bool = frac_age > 4.0 and frac_age < 7.0 \
+		and RSCustom.slots_parse_time("2026-12-05T20:15:00Z") == ref \
+		and is_equal_approx(RSCustom.slots_parse_time("2026-12-05T20:15:00.5Z"), ref + 0.5) \
+		and RSCustom.slots_parse_time("2026-12-05T21:15:00+01:00") == ref \
+		and RSCustom.slots_age_seconds(_slots_time(20)) < 0.0 \
+		and RSCustom.slots_parse_time("not a date") < 0.0 \
+		and RSCustom.slots_parse_time("") < 0.0 \
+		and RSCustom.slots_parse_time("2026-02-30T00:00:00Z") < 0.0 \
+		and RSCustom.slots_age_seconds("garbage") == 0.0
+	c.slots_seconds_scale = 1.0
+	_report("slots_stale", idle_before and dropped and cursor_ok and fresh_played and freed and both_ran and parse_ok,
+		"stale_dropped=%s cursor=%s future_and_missing_play=%s/%s freed=%s parse=%s frac_age=%.2f" % [
+		dropped, cursor_ok, fresh_played, both_ran, freed, parse_ok, frac_age])
+
+
+## Queue of one: a second spin during a run waits; a third replaces the waiting
+## one (slots_dropped); the newest then plays after the first, never two layers
+## at once, and both runs free their layer.
+func _test_slots_queue() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var idle_before: bool = await _slots_idle()
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	var runs_before: int = c.slots_runs
+	var dropped_before: int = c.slots_dropped
+	var first_body := _slots_body("win", ["bar", "bar", "bar"])
+	var second_body := _slots_body("lose", ["star", "seven", "star"])
+	var third_body := _slots_body("lose", ["bell", "cherry", "lemon"])
+	_relay_frame("slots", first_body)
+	var first: bool = c.is_slots_running() and c.slots_runs == runs_before + 1
+	_relay_frame("slots", second_body)
+	var queued: bool = c.is_slots_queued() and c.slots_pending_spin_id() == str(second_body["spin_id"])
+	_relay_frame("slots", third_body)
+	var replaced: bool = c.slots_dropped == dropped_before + 1 \
+		and c.slots_pending_spin_id() == str(third_body["spin_id"])
+	var not_stacked: bool = _slots_layers().size() == 1 and c.slots_runs == runs_before + 1
+
+	var max_layers := [0]
+	var next_id := [""]
+	var second_started := func() -> bool:
+		var live := _slots_layers()
+		max_layers[0] = maxi(max_layers[0], live.size())
+		if c.slots_runs != runs_before + 2:
+			return false
+		if live.size() == 1:
+			next_id[0] = str(live[0].get_meta("slots_spin_id", ""))
+		return true
+	var all_done := func() -> bool:
+		max_layers[0] = maxi(max_layers[0], _slots_layers().size())
+		return not c.is_slots_running() and not c.is_slots_queued() and _slots_layers().is_empty()
+	var run_s: float = c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0
+	var second: bool = await _until(second_started, run_s)
+	var finished: bool = await _until(all_done, run_s)
+	c.slots_seconds_scale = 1.0
+	var total_runs: int = c.slots_runs - runs_before
+	var newest_ran: bool = next_id[0] == str(third_body["spin_id"])
+	var ok: bool = idle_before and first and queued and replaced and not_stacked and second and newest_ran \
+		and finished and max_layers[0] <= 1 and total_runs == 2 and c.slots_dropped == dropped_before + 1
+	_report("slots_queue", ok, "first=%s queued=%s third_replaced_pending=%s not_stacked=%s queued_ran=%s newest=%s freed=%s max_layers=%d runs=%d dropped=%d" % [
+		first, queued, replaced, not_stacked, second, newest_ran, finished, max_layers[0], total_runs,
+		c.slots_dropped - dropped_before])
+
+
+## "Slot machine widget" off (config window): a spin spawns nothing but is still
+## remembered (no replay once it's back on) and still advances the cursor.
+func _test_slots_disabled() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var wc: RSWinConfig = RS.win_config
+	var idle_before: bool = await _slots_idle()
+	var default_on: bool = RS.settings.slots_widget_enabled and wc.ck_slots_widget.button_pressed
+	wc._on_ck_slots_widget_toggled(false)
+	var turned_off: bool = RS.settings.slots_widget_enabled == false
+	var runs_before: int = c.slots_runs
+	var suppressed_before: int = c.slots_suppressed
+	var dup_before: int = c.slots_duplicates
+	var body := _slots_body("win", ["star", "star", "star"])
+	var seq := _relay_frame("slots", body)
+	await get_tree().process_frame
+	var hidden: bool = c.slots_suppressed == suppressed_before + 1 and c.slots_runs == runs_before \
+		and _slots_layers().is_empty()
+	var cursor_ok: bool = RS.nivek_relay._last_seq == seq and _slots_cursor_file() == str(seq)
+	wc._on_ck_slots_widget_toggled(true)
+	_relay_frame("slots", body)
+	await get_tree().process_frame
+	var still_deduped: bool = c.slots_duplicates == dup_before + 1 and c.slots_runs == runs_before \
+		and _slots_layers().is_empty()
+	var back_on: bool = RS.settings.slots_widget_enabled == true
+	_report("slots_disabled", idle_before and default_on and turned_off and hidden and cursor_ok and still_deduped and back_on,
+		"default_on=%s toggle_off=%s nothing_spawned=%s cursor=%s deduped_after_reenable=%s back_on=%s" % [
+		default_on, turned_off, hidden, cursor_ok, still_deduped, back_on])
+
+
+## Payloads that break the contract spawn nothing, raise no error, are counted
+## in slots_invalid, and still advance the cursor. A non-object payload is
+## dropped by the relay itself.
+func _test_slots_malformed() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var idle_before: bool = await _slots_idle()
+	var runs_before: int = c.slots_runs
+	var invalid_before: int = c.slots_invalid
+	var cases: Array[Dictionary] = []
+	cases.append(_slots_body("lose", ["cherry", "bell"])) # 2 symbols
+	cases.append(_slots_body("lose", ["cherry", "bell", "bar", "star"])) # 4 symbols
+	cases.append(_slots_body("jackpot", ["seven", "seven", "seven"])) # bad result
+	cases.append(_slots_body("lose", ["cherry", "banana", "bar"])) # unknown symbol
+	cases.append(_slots_body("lose", [1, 2, 3])) # not strings
+	cases.append(_slots_body("win", ["cherry", "bell", "bar"])) # win without three of a kind
+	cases.append(_slots_body("lose", ["bell", "bell", "bell"])) # loss with three of a kind
+	var no_id := _slots_body("win", ["seven", "seven", "seven"])
+	no_id.erase("spin_id")
+	cases.append(no_id)
+	var no_symbols := _slots_body("lose", [])
+	no_symbols.erase("symbols")
+	cases.append(no_symbols)
+	var string_symbols := _slots_body("lose", [])
+	string_symbols["symbols"] = "cherry,bell,bar"
+	cases.append(string_symbols)
+	cases.append({})
+	for body in cases:
+		_relay_frame("slots", body)
+	_seq += 1
+	var frame := {"type": "event", "event": {"seq": _seq, "kind": "slots", "data": "oops"}}
+	RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
+	await get_tree().process_frame
+	var all_invalid: bool = c.slots_invalid == invalid_before + cases.size()
+	var nothing: bool = c.slots_runs == runs_before and _slots_layers().is_empty() and not c.is_slots_queued()
+	var cursor_ok: bool = RS.nivek_relay._last_seq == _seq and _slots_cursor_file() == str(_seq)
+	_report("slots_malformed", idle_before and all_invalid and nothing and cursor_ok,
+		"invalid=%d/%d nothing_spawned=%s cursor=%s" % [c.slots_invalid - invalid_before, cases.size(), nothing, cursor_ok])
+
+
+## The persisted cursor (user://nivek_relay_cursor.txt, in the throwaway data
+## dir) follows a played slots event and then an unknown event kind.
+func _test_slots_cursor() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var idle_before: bool = await _slots_idle()
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	var slots_seq := _relay_frame("slots", _slots_body("lose", ["star", "bar", "star"]))
+	var after_slots := _slots_cursor_file()
+	var unknown_seq := _relay_frame("smoke_unknown_kind", {"user_login": SMOKE_USER})
+	var after_unknown := _slots_cursor_file()
+	var freed: bool = await _slots_idle(c.slots_run_seconds(false) * SLOTS_TEST_SCALE + 2.0)
+	c.slots_seconds_scale = 1.0
+	var ok: bool = idle_before and after_slots == str(slots_seq) and after_unknown == str(unknown_seq) \
+		and RS.nivek_relay._last_seq == unknown_seq and freed
+	_report("slots_cursor", ok, "after_slots=%s (sent %d) after_unknown=%s (sent %d) freed=%s" % [
+		after_slots, slots_seq, after_unknown, unknown_seq, freed])
 
 
 func _gravity() -> float:
