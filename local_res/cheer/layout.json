@@ -1,0 +1,161 @@
+{
+  "source": "source.jpg",
+  "source_size": [
+    1280,
+    720
+  ],
+  "scale": 2,
+  "note": "x_offset / y_offset / bbox_xyxy are in original 1280x720 pixels. PNGs are trimmed to a 2px padded bbox, bottom-padded to the original frame bottom, then scaled by `scale` with LANCZOS. To reconstruct the original arrangement, place each PNG at (crop_xyxy[0] * scale, crop_xyxy[1] * scale) on a 2560x1440 canvas, or bottom-align on a 1080p overlay using x_offset * scale.",
+  "girls": [
+    {
+      "label": 1,
+      "bbox_xyxy": [
+        0,
+        180,
+        337,
+        720
+      ],
+      "crop_xyxy": [
+        0,
+        178,
+        339,
+        720
+      ],
+      "x_offset": 0,
+      "y_offset": 180,
+      "tight_width": 337,
+      "tight_height": 540,
+      "filename": "cheer_girl_1_pink.png",
+      "color": "pink",
+      "pad_bottom": 2,
+      "scale": 2,
+      "x_offset_scaled": 0,
+      "y_offset_scaled": 360,
+      "output_size": [
+        678,
+        1088
+      ],
+      "bytes": 987190
+    },
+    {
+      "label": 2,
+      "bbox_xyxy": [
+        261,
+        148,
+        575,
+        720
+      ],
+      "crop_xyxy": [
+        259,
+        146,
+        577,
+        720
+      ],
+      "x_offset": 261,
+      "y_offset": 148,
+      "tight_width": 314,
+      "tight_height": 572,
+      "filename": "cheer_girl_2_blue.png",
+      "color": "blue",
+      "pad_bottom": 2,
+      "scale": 2,
+      "x_offset_scaled": 522,
+      "y_offset_scaled": 296,
+      "output_size": [
+        636,
+        1152
+      ],
+      "bytes": 850285
+    },
+    {
+      "label": 3,
+      "bbox_xyxy": [
+        436,
+        90,
+        789,
+        720
+      ],
+      "crop_xyxy": [
+        434,
+        88,
+        791,
+        720
+      ],
+      "x_offset": 436,
+      "y_offset": 90,
+      "tight_width": 353,
+      "tight_height": 630,
+      "filename": "cheer_girl_3_yellow.png",
+      "color": "yellow",
+      "pad_bottom": 2,
+      "scale": 2,
+      "x_offset_scaled": 872,
+      "y_offset_scaled": 180,
+      "output_size": [
+        714,
+        1268
+      ],
+      "bytes": 1002022
+    },
+    {
+      "label": 4,
+      "bbox_xyxy": [
+        729,
+        108,
+        1063,
+        720
+      ],
+      "crop_xyxy": [
+        727,
+        106,
+        1065,
+        720
+      ],
+      "x_offset": 729,
+      "y_offset": 108,
+      "tight_width": 334,
+      "tight_height": 612,
+      "filename": "cheer_girl_4_purple.png",
+      "color": "purple",
+      "pad_bottom": 2,
+      "scale": 2,
+      "x_offset_scaled": 1458,
+      "y_offset_scaled": 216,
+      "output_size": [
+        676,
+        1232
+      ],
+      "bytes": 970132
+    },
+    {
+      "label": 5,
+      "bbox_xyxy": [
+        961,
+        110,
+        1280,
+        720
+      ],
+      "crop_xyxy": [
+        959,
+        108,
+        1280,
+        720
+      ],
+      "x_offset": 961,
+      "y_offset": 110,
+      "tight_width": 319,
+      "tight_height": 610,
+      "filename": "cheer_girl_5_orange.png",
+      "color": "orange",
+      "pad_bottom": 2,
+      "scale": 2,
+      "x_offset_scaled": 1922,
+      "y_offset_scaled": 220,
+      "output_size": [
+        642,
+        1228
+      ],
+      "bytes": 887374
+    }
+  ]
+}
