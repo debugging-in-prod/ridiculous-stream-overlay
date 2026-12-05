@@ -34,7 +34,10 @@ signal extension_interaction(data: RSTwitchEventData)
 ## `ctx` says how it arrived, for the staleness check: {replay: bool (delivered
 ## before "ready", i.e. backlog after our cursor), ts: float (unix time of the
 ## event's server timestamp `ts`, -1.0 if absent), newest_ts: float (newest
-## event ts seen on this connection, this one included, -1.0 if none)}.
+## server ts seen on this connection, -1.0 if none)}. Live spins are emitted on
+## arrival (newest_ts includes this event); replayed spins are held and emitted
+## once the backlog is over (ready, or the socket closing), so their newest_ts
+## covers the whole replay.
 ## Field checks, dedupe by spin_id and the staleness cut-off are done by the
 ## consumer (RSCustom.on_slots_spun / slots_stale_reason), so the smoke test can
 ## drive them directly.
@@ -70,6 +73,11 @@ var _ready_seen: bool = false
 # or the ready frame if it carries one); -1.0 until one arrives. Reset on every
 # (re)connect. Lets the slots check judge a replayed spin by server time.
 var _newest_ts: float = -1.0
+# Slots spins replayed before "ready": [{data: Dictionary, ts: float}]. Held
+# until the backlog is over (ready, or the socket closing first) so each one is
+# judged against the newest ts of the WHOLE replay, not just the events before
+# it. Their seq is already in the cursor; only the animation waits.
+var _replayed_slots: Array[Dictionary] = []
 
 
 ## True when the relay is configured. When false, RSMain.cheer_source() falls
@@ -109,6 +117,7 @@ func restart() -> void:
 		remove_child(_ws)
 		_ws.queue_free()
 		_ws = null
+	_flush_replayed_slots()
 	_ready_seen = false
 	_newest_ts = -1.0
 	status_changed.emit()
@@ -219,6 +228,9 @@ func _on_closed() -> void:
 	# WebsocketClient reconnects on its own with backoff; _on_open re-sends hello
 	# from the (advanced) cursor, so this is informational.
 	_log.i("nivek relay connection closed; will reconnect")
+	# Closed mid-replay: their seqs are already in the cursor, so judge the held
+	# spins now with what this connection saw rather than lose them silently.
+	_flush_replayed_slots()
 	status_changed.emit()
 
 
@@ -235,6 +247,7 @@ func _on_message(bytes: PackedByteArray) -> void:
 			_ready_seen = true
 			_newest_ts = maxf(_newest_ts, frame_ts(frame))
 			_log.i("nivek relay caught up (ready) at seq %d" % _last_seq)
+			_flush_replayed_slots()
 			status_changed.emit()
 		_MSG_EVENT:
 			_handle_event(frame.get("event", {}))
@@ -279,12 +292,15 @@ func _handle_event(event: Variant) -> void:
 		_KIND_SLOTS:
 			# Passed on as-is with how it arrived (see slots_spun):
 			# RSCustom.on_slots_spun validates the fields, drops duplicates
-			# (spin_id) and stale spins. Either way the cursor below advances, so
-			# a dropped spin is never replayed.
-			if typeof(payload) == TYPE_DICTIONARY:
-				slots_spun.emit(payload, {"replay": replay, "ts": ts, "newest_ts": _newest_ts})
-			else:
+			# (spin_id) and stale spins. A live spin goes out now; a replayed one
+			# is held until the backlog is over (_flush_replayed_slots). Either
+			# way the cursor below advances, so a dropped spin is never replayed.
+			if typeof(payload) != TYPE_DICTIONARY:
 				_log.w("nivek relay: slots event without an object payload (seq %d), ignored" % seq)
+			elif replay:
+				_replayed_slots.append({"data": payload, "ts": ts})
+			else:
+				slots_spun.emit(payload, {"replay": false, "ts": ts, "newest_ts": _newest_ts})
 		_:
 			# Includes legacy "command" frames from the old chat-through-nivek
 			# design: logged and dropped, but the cursor below still advances.
@@ -297,6 +313,19 @@ func _handle_event(event: Variant) -> void:
 	if seq > _last_seq:
 		_last_seq = seq
 		_persist_cursor()
+
+
+## Emits the slots spins held during a replay, in order, as replay events judged
+## against the newest ts of the whole backlog (and of the ready frame, if it
+## has one). RSCustom's queue of one then shows the latest fresh one, if any.
+func _flush_replayed_slots() -> void:
+	if _replayed_slots.is_empty():
+		return
+	var held := _replayed_slots
+	_replayed_slots = []
+	for entry: Dictionary in held:
+		var data: Dictionary = entry["data"]
+		slots_spun.emit(data, {"replay": true, "ts": entry["ts"], "newest_ts": _newest_ts})
 
 
 ## Unix time of a frame's or event's server timestamp `ts`: an RFC 3339 string

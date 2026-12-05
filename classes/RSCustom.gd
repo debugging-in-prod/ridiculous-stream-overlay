@@ -1389,8 +1389,9 @@ static func _slots_int(d: Dictionary, key: String) -> int:
 ## Why a spin is too old to animate, or "" to play it. `ctx` comes from the
 ## relay (RSNivekRelay.slots_spun): replay (bool, delivered while catching up,
 ## before "ready"), ts (float, unix time of the relay event's server timestamp,
-## -1.0 if absent) and newest_ts (float, newest event ts seen on the connection
-## so far, this one included, -1.0 if none). `now` is the local clock.
+## -1.0 if absent) and newest_ts (float, newest server ts seen on the
+## connection, -1.0 if none; for a replay, the newest of the whole backlog,
+## since the relay holds replayed spins until "ready"). `now` is the local clock.
 ##   - Any spin: dropped if the relay logged it more than SLOTS_MAX_AGE_S after
 ##     its created_at. Both are nivek server times, so the PC clock can't skew it.
 ##   - Live spin (after "ready"): otherwise fresh. The local clock is NOT used,
