@@ -80,7 +80,7 @@ const SLOTS_LAYER := 102
 # symbols, glow, sparkles). The fit-to-viewport shrink in _slots_start comes on top.
 const SLOTS_SCALE_UP := 1.2
 const SLOTS_SIZE := Vector2(200.0, 90.0) * SLOTS_SCALE_UP # panel size at fit 1 (1080p)
-const SLOTS_MARGIN := 24.0 * SLOTS_SCALE_UP # gap to the top and right edges at fit 1
+const SLOTS_MARGIN := 24.0 * SLOTS_SCALE_UP # minimum gap to the top and right edges at fit 1 (see slots_inset)
 const SLOTS_REEL_SIZE := Vector2(52.0, 46.0) * SLOTS_SCALE_UP # symbols scale with the reel
 const SLOTS_REEL_GAP := 8.0 * SLOTS_SCALE_UP
 const SLOTS_REELS_Y := 23.0 * SLOTS_SCALE_UP # top of the reels, below the name row
@@ -1533,14 +1533,13 @@ func _slots_start(data: Dictionary) -> void:
 	add_child(layer)
 	_slots_layer = layer
 
-	# Fixed size at 1080p and up; shrunk (margin included) to fit a smaller viewport.
+	# Fixed size at 1080p and up; shrunk (inset included) to fit a smaller
+	# viewport. Same place for wins and losses (see slots_layout).
 	var vp := get_viewport().get_visible_rect().size
-	var fit := 1.0
-	if vp.x > 0.0:
-		fit = minf(fit, vp.x / (SLOTS_SIZE.x + 2.0 * SLOTS_MARGIN))
-	if vp.y > 0.0:
-		fit = minf(fit, vp.y / (SLOTS_SIZE.y + 2.0 * SLOTS_MARGIN))
-	var x_shown := vp.x - (SLOTS_SIZE.x + SLOTS_MARGIN) * fit
+	var layout := slots_layout(vp)
+	var fit: float = layout["fit"]
+	var shown: Rect2 = layout["panel"]
+	var x_shown := shown.position.x
 	var x_hidden := vp.x + 4.0
 
 	var root := Panel.new()
@@ -1548,7 +1547,7 @@ func _slots_start(data: Dictionary) -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.size = SLOTS_SIZE
 	root.scale = Vector2(fit, fit)
-	root.position = Vector2(x_hidden, SLOTS_MARGIN * fit)
+	root.position = Vector2(x_hidden, shown.position.y)
 	root.modulate.a = 0.0
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.05, 0.05, 0.08, 0.78)
@@ -1671,6 +1670,38 @@ func _slots_start(data: Dictionary) -> void:
 	tw.tween_callback(_slots_finish.bind(layer))
 	_log.i("Slots: run %d, spin %s: %s %s (bet %d, payout %d)" % [
 		slots_runs, spin_id, who, result, bet, payout])
+
+
+## How far the win back-light (SLOTS_GLOW_SPREAD times the panel, centred on
+## it) reaches past each edge of the panel, at fit 1: (72, 32.4) px with the
+## defaults.
+static func slots_glow_overflow() -> Vector2:
+	return SLOTS_SIZE * (SLOTS_GLOW_SPREAD - 1.0) / 2.0
+
+
+## Gap between the panel and the top / right edges at fit 1: SLOTS_MARGIN, or
+## more where the back-light reaches further, so the glow never clips at the
+## screen edge. (72, 32.4) px with the defaults. Wins and losses use the same
+## inset, so the panel sits in the same place either way.
+static func slots_inset() -> Vector2:
+	var over := slots_glow_overflow()
+	return Vector2(maxf(SLOTS_MARGIN, over.x), maxf(SLOTS_MARGIN, over.y))
+
+
+## Layout for a viewport of size `vp`: {fit: float, panel: Rect2 (on screen,
+## after the slide-in), glow: Rect2 (the win back-light)}. fit is 1 at 1080p
+## and shrinks so the panel plus the inset on both sides fits; both rects then
+## stay inside the viewport.
+static func slots_layout(vp: Vector2) -> Dictionary:
+	var inset := slots_inset()
+	var fit := 1.0
+	if vp.x > 0.0:
+		fit = minf(fit, vp.x / (SLOTS_SIZE.x + 2.0 * inset.x))
+	if vp.y > 0.0:
+		fit = minf(fit, vp.y / (SLOTS_SIZE.y + 2.0 * inset.y))
+	var panel := Rect2(Vector2(vp.x - (SLOTS_SIZE.x + inset.x) * fit, inset.y * fit), SLOTS_SIZE * fit)
+	var glow := Rect2(panel.position - slots_glow_overflow() * fit, SLOTS_SIZE * SLOTS_GLOW_SPREAD * fit)
+	return {"fit": fit, "panel": panel, "glow": glow}
 
 
 func _slots_reveal(lb_name: Label, lb_amount: Label, name_text: String, amount_text: String, color: Color) -> void:
@@ -1799,7 +1830,8 @@ static func _slots_radial(px: int, offsets: PackedFloat32Array, colors: PackedCo
 
 ## Win back-light "slots_glow": a warm radial glow SLOTS_GLOW_SPREAD times the
 ## panel size, centred on it and drawn behind it (show_behind_parent). Starts
-## transparent; the win timeline pulses it. Clips at the screen edge.
+## transparent; the win timeline pulses it. The panel is placed with
+## slots_inset() so the whole glow stays on screen.
 func _slots_backlight() -> TextureRect:
 	var c := SLOTS_GLOW_COLOR
 	var rect := TextureRect.new()
@@ -1812,7 +1844,7 @@ func _slots_backlight() -> TextureRect:
 	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	rect.stretch_mode = TextureRect.STRETCH_SCALE
 	rect.size = SLOTS_SIZE * SLOTS_GLOW_SPREAD
-	rect.position = (SLOTS_SIZE - rect.size) / 2.0
+	rect.position = -slots_glow_overflow()
 	rect.material = _slots_add_material()
 	rect.modulate.a = 0.0
 	return rect
