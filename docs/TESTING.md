@@ -338,8 +338,8 @@ process tree (`taskkill /T /F`).
     ignoring the mouse and none in `UI`. After the reels stop the panel is
     inside the viewport, anchored top-right at `RSCustom.slots_inset()` (the
     57.6 px margin or the win glow's overflow, whichever is larger: (144, 64.8)
-    at fit 1), and shows `RsoSmokeUser won!` / `+190 coins` (net: payout 200
-    minus bet 10) or `RsoSmokeUser` / `-10 coins`. Size:
+    at fit 1), and shows `RsoSmokeUser won!` / `+200 coins` (gross payout 200
+    on a bet of 10, as in nivek's chat) or `RsoSmokeUser` / `-10 coins`. Size:
     `RSCustom.SLOTS_SCALE_UP` is 2.4, the panel is 480x216 (200x90 x 2.4),
     times the fit-to-viewport scale (tiny in the headless window). Sound, by counters only (no audio driver needed):
     `slots_spin_sfx_plays` + 1 on both, `slots_win_sfx_plays` + 1 on a win and
