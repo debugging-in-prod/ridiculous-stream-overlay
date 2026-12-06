@@ -646,7 +646,7 @@ func _slots_layout_on_screen() -> bool:
 ## every Control ignoring the mouse and none in "UI", the panel inside the
 ## viewport and anchored top-right at the glow-safe inset (RSCustom.slots_inset,
 ## (144, 64.8) at fit 1), the result text after the reels stop (a win shows the
-## net gain, payout - bet: "+190 coins"), the layer freed at the end, and the
+## gross payout, as in nivek's chat: "+200 coins"), the layer freed at the end, and the
 ## relay cursor at the frame's seq.
 ## Size: the panel is the 2.4x base size (RSCustom.SLOTS_SCALE_UP) times the
 ## fit-to-viewport scale. Sound (counters only, no audio driver needed): one
@@ -730,8 +730,8 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 			if lb_name and lb_amount:
 				texts = "'%s'/'%s'" % [lb_name.text, lb_amount.text]
 				if win:
-					# Net gain: payout 200 - bet 10 (payload payout stays gross).
-					text_ok = lb_name.text == "RsoSmokeUser won!" and lb_amount.text == "+190 coins"
+					# Gross payout 200 (bet 10), matching nivek's chat win line.
+					text_ok = lb_name.text == "RsoSmokeUser won!" and lb_amount.text == "+200 coins"
 				else:
 					text_ok = lb_name.text == "RsoSmokeUser" and lb_amount.text == "-10 coins"
 			# Win effects, checked just past the reveal (still inside the flash).
