@@ -422,8 +422,8 @@ func _event_name(display_name: String, username: String) -> String:
 ## CanvasLayer (group EVENT_ALERT_GROUP, meta "event_kind" = kind), faded in,
 ## held, faded out and freed. Concurrent alerts stack downwards in at most
 ## EVENT_ALERT_MAX_SLOTS slots; past that, a new alert replaces the oldest live
-## one in its slot. The sfx plays only when no other alert is live. The label is
-## not in the "UI" group and ignores the mouse, so it stays click-through.
+## one in its slot. The sfx plays only when no other alert is live. Built with
+## RSOnScreen, so it stays click-through (see the rule at the top of RSOnScreen).
 ## Returns the layer, or null when RS.settings.event_alerts_enabled is off.
 func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLayer:
 	if not RS.settings.event_alerts_enabled: return null
@@ -444,25 +444,15 @@ func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLay
 		oldest.queue_free()
 	_event_alert_seq += 1
 
-	var layer := CanvasLayer.new()
-	layer.name = "EventAlert"
-	layer.layer = EVENT_ALERT_LAYER
+	var layer := RSOnScreen.make_layer(EVENT_ALERT_LAYER, "EventAlert")
 	layer.set_meta("event_kind", kind)
 	layer.set_meta("slot", slot)
 	layer.set_meta("seq", _event_alert_seq)
 	layer.add_to_group(EVENT_ALERT_GROUP)
 
-	var lb := Label.new()
-	lb.name = "lb_event_alert"
-	lb.text = text
-	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	# Overlong names get an ellipsis instead of widening the label off-screen.
-	lb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	lb.add_theme_font_size_override("font_size", EVENT_ALERT_FONT_SIZE)
-	lb.add_theme_color_override("font_color", color)
-	lb.add_theme_color_override("font_outline_color", Color.BLACK)
-	lb.add_theme_constant_override("outline_size", 16)
+	var lb := RSOnScreen.make_outlined_label("lb_event_alert", text, EVENT_ALERT_FONT_SIZE,
+		color, Color.BLACK, 16, HORIZONTAL_ALIGNMENT_CENTER, TextServer.OVERRUN_TRIM_ELLIPSIS)
 	lb.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	lb.offset_top = EVENT_ALERT_TOP + slot * EVENT_ALERT_SPACING
 	lb.offset_bottom = lb.offset_top + EVENT_ALERT_SPACING
@@ -470,11 +460,8 @@ func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLay
 	layer.add_child(lb)
 	add_child(layer)
 
-	var tw := layer.create_tween()
-	tw.tween_property(lb, "modulate:a", 1.0, EVENT_ALERT_FADE)
-	tw.tween_interval(EVENT_ALERT_HOLD)
-	tw.tween_property(lb, "modulate:a", 0.0, EVENT_ALERT_FADE)
-	tw.tween_callback(layer.queue_free)
+	# Fade in, hold, fade out, then free the whole layer.
+	RSOnScreen.fade_in_hold_out(lb, EVENT_ALERT_FADE, EVENT_ALERT_HOLD, EVENT_ALERT_FADE, layer)
 
 	# One sound per burst: only an alert that starts while none is live plays it.
 	if live.is_empty():
