@@ -103,14 +103,15 @@ try {
     Write-Host "run_smoke: godot=$Godot repo=$Repo scene=$Scene timeout=${Timeout}s"
     Write-Host "run_smoke: log=$Log"
 
-    # A fresh clone has no .godot\ import cache; import once first (this only
-    # writes the gitignored .godot\ folder).
-    $code = 0
-    if (-not (Test-Path (Join-Path $Repo ".godot\imported"))) {
-        Write-Host "run_smoke: no .godot import cache, importing assets first"
-        $code = Invoke-Watchdog @("--headless", "--path", $Repo, "--import") 300
-        if ($code -eq 124) { Write-Host "run_smoke: import timed out" }
-    }
+    # Always import first (this only writes the gitignored .godot\ folder). A
+    # fresh clone has no .godot\ import cache, and without it the main scene fails
+    # to load. An existing checkout may have a stale
+    # .godot\global_script_class_cache.cfg that lacks newly added class_names, so
+    # scripts using them fail to parse. The import refreshes that cache and only
+    # reimports changed assets.
+    Write-Host "run_smoke: importing assets (refreshes the global class cache)"
+    $code = Invoke-Watchdog @("--headless", "--path", $Repo, "--import") 300
+    if ($code -eq 124) { Write-Host "run_smoke: import timed out" }
     if ($code -ne 124) {
         Set-Content -Path $Log -Value "" -Encoding UTF8 # judge only the test run
         $code = Invoke-Watchdog @("--headless", "--path", $Repo, $Scene) $Timeout

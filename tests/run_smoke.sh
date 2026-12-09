@@ -98,14 +98,15 @@ echo "run_smoke: godot=$GODOT_BIN repo=$REPO scene=$SCENE timeout=${TIMEOUT}s"
 echo "run_smoke: log=$LOG"
 : > "$LOG"
 
-# A fresh clone has no .godot/ import cache; without it the main scene fails to
-# load. Import once first (this only writes the gitignored .godot/ folder).
-if [[ ! -d "$REPO/.godot/imported" ]]; then
-	echo "run_smoke: no .godot import cache, importing assets first"
-	with_watchdog 300 run_godot --headless --path "$REPO" --import
-	rc=$?
-	if (( rc == 124 )); then echo "run_smoke: FAIL (import timed out)"; exit 124; fi
-fi
+# Always import first (this only writes the gitignored .godot/ folder). A fresh
+# clone has no .godot/ import cache, and without it the main scene fails to load.
+# An existing checkout may have a stale .godot/global_script_class_cache.cfg that
+# lacks newly added class_names, so scripts using them fail to parse. The import
+# refreshes that cache and only reimports changed assets.
+echo "run_smoke: importing assets (refreshes the global class cache)"
+with_watchdog 300 run_godot --headless --path "$REPO" --import
+rc=$?
+if (( rc == 124 )); then echo "run_smoke: FAIL (import timed out)"; exit 124; fi
 
 with_watchdog "$TIMEOUT" run_godot --headless --path "$REPO" "$SCENE"
 rc=$?

@@ -27,6 +27,11 @@ static var _log: TwitchLogger = TwitchLogger.new(&"RSMain")
 @onready var summary_mng: RSSummaryMng = %RSSummaryMng
 # Created in code (not a scene node): the durable cheer feed from the nivek relay.
 var nivek_relay: RSNivekRelay
+# Created in code under Modules (not scene nodes): split out of RSCustom, which
+# keeps forwarders to them (RS.custom.cheer(), RS.custom.slots_runs, ...).
+var event_alerts: RSEventAlerts
+var cheer: RSCheer
+var slots: RSSlots
 
 # Control nodes
 @onready var btn_floating_menu: RSFloatingMenu = %btn_floating_menu
@@ -115,7 +120,22 @@ func start_everything() -> void:
 	add_child(nivek_relay)
 	nivek_relay.start()
 	user_mng.start()
+	# Split out of RSCustom. Created before custom.start() so its forwarders
+	# always resolve, and started right after it: the relay's slots_spun hookup
+	# and the deferred cheer / slots asset loads happen where RSCustom.start()
+	# used to do them, in the same order.
+	event_alerts = RSEventAlerts.new()
+	event_alerts.name = &"RSEventAlerts"
+	$Modules.add_child(event_alerts)
+	cheer = RSCheer.new()
+	cheer.name = &"RSCheer"
+	$Modules.add_child(cheer)
+	slots = RSSlots.new()
+	slots.name = &"RSSlots"
+	$Modules.add_child(slots)
 	custom.start()
+	cheer.start()
+	slots.start()
 	vetting.start()
 	shoutout_mng.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.
