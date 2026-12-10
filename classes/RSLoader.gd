@@ -46,13 +46,23 @@ func save_settings(p_settings: RSSettings = null) -> Error:
 		return result
 	# Linux replaces the destination atomically. On Windows a rename onto an
 	# existing file can fail; only then remove the old file and try again.
-	result = DirAccess.rename_absolute(tmp_path, path_to_settings_file)
-	if result != OK and FileAccess.file_exists(path_to_settings_file):
-		DirAccess.remove_absolute(path_to_settings_file)
+	# A transient lock (antivirus, indexer) can fail both, so retry a few
+	# times with a short blocking backoff.
+	var backoff_ms: Array[int] = [50, 100]
+	var remove_result := OK
+	for attempt in backoff_ms.size() + 1:
 		result = DirAccess.rename_absolute(tmp_path, path_to_settings_file)
+		remove_result = OK
+		if result != OK and FileAccess.file_exists(path_to_settings_file):
+			remove_result = DirAccess.remove_absolute(path_to_settings_file)
+			result = DirAccess.rename_absolute(tmp_path, path_to_settings_file)
+		if result == OK or attempt >= backoff_ms.size():
+			break
+		_log.w("Settings move attempt %d failed (rename error %d, remove error %d), retrying in %d ms" % [attempt + 1, result, remove_result, backoff_ms[attempt]])
+		OS.delay_msec(backoff_ms[attempt])
 	if result != OK:
 		# Keep the temp file: load_settings() falls back to it.
-		_log.e("Error %d, failed to move %s to %s" % [result, tmp_path, path_to_settings_file])
+		_log.e("Error %d (remove error %d), failed to move %s to %s" % [result, remove_result, tmp_path, path_to_settings_file])
 		return result
 	_log.i("Saved settings to %s" % [path_to_settings_file])
 	return OK

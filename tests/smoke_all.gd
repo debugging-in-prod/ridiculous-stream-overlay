@@ -252,6 +252,8 @@ func _run() -> void:
 
 	await _test_config_window()
 	await _test_settings_autosave()
+	_test_settings_tmp_fallback()
+	_test_settings_obs_port_invalid()
 	await _test_overlay_mode()
 	await _test_panels()
 	await _test_eventsub_parse()
@@ -374,6 +376,50 @@ func _test_settings_autosave() -> void:
 		and not FileAccess.get_file_as_string(path).contains("event_alerts_enabled = false")
 	_report("settings_autosave", pending and flushed and written and no_tmp and restored,
 		"pending=%s flushed=%s written=%s tmp_removed=%s restored=%s" % [pending, flushed, written, no_tmp, restored])
+
+
+## An interrupted save can leave only settings.tmp.tres (no settings.tres):
+## load_settings() recovers from it. Works on a copy, RS.settings is untouched.
+func _test_settings_tmp_fallback() -> void:
+	_begin()
+	var path := RSSettings.get_settings_filepath()
+	var tmp := path.get_basename() + ".tmp.tres"
+	RS.save_settings()
+	var marker: bool = not RS.settings.kevin_channel_extras
+	var copy := RS.settings.duplicate() as RSSettings
+	copy.kevin_channel_extras = marker
+	var tmp_saved: bool = ResourceSaver.save(copy, tmp) == OK
+	var removed: bool = DirAccess.remove_absolute(path) == OK
+	var loaded: RSSettings = RS.loader.load_settings(null)
+	var recovered: bool = loaded != null and loaded.kevin_channel_extras == marker
+	var untouched: bool = RS.settings.kevin_channel_extras != marker
+	# Restore: rewrite settings.tres from RS.settings; the rename consumes the tmp.
+	RS.save_settings()
+	var restored: bool = FileAccess.file_exists(path) and not FileAccess.file_exists(tmp) \
+		and not RS._settings_dirty
+	_report("settings_tmp_fallback", tmp_saved and removed and recovered and untouched and restored,
+		"tmp_saved=%s removed=%s recovered=%s untouched=%s restored=%s" % [tmp_saved, removed, recovered, untouched, restored])
+
+
+## An empty or invalid OBS port field keeps the previous port and doesn't mark
+## the settings dirty; a valid one is assigned.
+func _test_settings_obs_port_invalid() -> void:
+	_begin()
+	var pnl: Node = load("res://instances/settings/pnl_rs_setting.gd").new()
+	var before: int = RS.settings.obs_websocket_port
+	var ignored := true
+	for text in ["", "abc", "0", "65536"]:
+		pnl._on_ln_obs_port_text_changed(text)
+		ignored = ignored and RS.settings.obs_websocket_port == before and not RS._settings_dirty
+	var valid_port: int = 4455 if before != 4455 else 4456
+	pnl._on_ln_obs_port_text_changed(str(valid_port))
+	var accepted: bool = RS.settings.obs_websocket_port == valid_port and RS._settings_dirty
+	# Restore the port and the file.
+	RS.settings.obs_websocket_port = before
+	RS.save_settings()
+	pnl.free()
+	_report("settings_obs_port_invalid", ignored and accepted and not RS._settings_dirty,
+		"ignored=%s accepted=%s before=%d" % [ignored, accepted, before])
 
 
 func _test_overlay_mode() -> void:
