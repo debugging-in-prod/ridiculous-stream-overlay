@@ -66,6 +66,10 @@ class SmokeLogger extends Logger:
 		return out
 
 
+## effect_queue_watchdog: the probe effect that "never returns" awaits this; it
+## is emitted only after the watchdog has given up on it.
+signal smoke_watchdog_release
+
 var _logger := SmokeLogger.new()
 var _failures: int = 0
 var _count: int = 0
@@ -286,6 +290,12 @@ func _run() -> void:
 	# --- non-physics effects ---
 	await _test_jumpscare_power_up()
 	await _test_jumpscare_extension()
+	await _test_paid_jumpscare_queue()
+	await _test_effect_cooldown()
+	await _test_effect_fifo_policy()
+	await _test_paid_drop_forget()
+	await _test_effect_queue_watchdog()
+	await _test_paid_cooldown_refused()
 	await _test_sfx_commands()
 	await _test_beer_nye()
 	await _test_chat_notification(user)
@@ -1293,6 +1303,382 @@ func _test_jumpscare_power_up() -> void:
 
 func _test_jumpscare_extension() -> void:
 	await _test_jumpscare("relay_extension_jumpscare_woman", "extension", {"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER})
+
+
+## Polls the jumpscare layer every frame until it is hidden and `q` is idle (or
+## `timeout_s`). Returns shows/hides (count of visible edges), min_gap_s (the
+## shortest hide -> next show, 99 if none), sfx_at_hide (the scream was still
+## playing when the face hid) and alternating (show, hide, show, ... in order).
+func _jumpscare_timeline(q: RSEffects.Queue, timeout_s: float) -> Dictionary:
+	var sfx: AudioStreamPlayer = RS.custom.jumpscare_sfx
+	var show_ms: Array[int] = []
+	var hide_ms: Array[int] = []
+	var sfx_at_hide := false
+	var was: bool = _jumpscare_visible()
+	var deadline := Time.get_ticks_msec() + int(timeout_s * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		var vis: bool = _jumpscare_visible()
+		if vis and not was:
+			show_ms.append(Time.get_ticks_msec())
+		elif was and not vis:
+			hide_ms.append(Time.get_ticks_msec())
+			sfx_at_hide = sfx_at_hide or sfx.playing
+		was = vis
+		if not vis and not q.is_busy():
+			break
+		await get_tree().process_frame
+	var min_gap_s := 99.0
+	var alternating: bool = show_ms.size() == hide_ms.size()
+	for i in show_ms.size():
+		if i < hide_ms.size() and hide_ms[i] < show_ms[i]:
+			alternating = false
+		if i + 1 < show_ms.size() and i < hide_ms.size():
+			if show_ms[i + 1] < hide_ms[i]:
+				alternating = false
+			min_gap_s = minf(min_gap_s, (show_ms[i + 1] - hide_ms[i]) / 1000.0)
+	return {"shows": show_ms.size(), "hides": hide_ms.size(), "min_gap_s": min_gap_s,
+		"sfx_at_hide": sfx_at_hide, "alternating": alternating}
+
+
+## Paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman") share
+## RS.custom.jumpscare_queue: one sent while another shows waits and plays after
+## it hides, at least RSCustom.JUMPSCARE_GAP_S later, never overlapping. A burst
+## keeps at most JUMPSCARE_QUEUE_CAP waiting and drops the newest beyond that
+## (jumpscare_queue.dropped). Shows are shortened to 0.2 s with
+## RS.custom.jumpscare_seconds_override; the gap is the real one.
+func _test_paid_jumpscare_queue() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var q: RSEffects.Queue = c.jumpscare_queue
+	var idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 3.0)
+	var pu_e: RSEffects.Entry = c.power_up_effects.find("jumpscare")
+	var sku_e: RSEffects.Entry = c.extension_effects.find("jumpscare_woman")
+	var setup: bool = pu_e.queue == q and sku_e.queue == q and pu_e.paid and sku_e.paid \
+		and pu_e.max_age_s == 0.0 and sku_e.max_age_s == 0.0
+	c.jumpscare_seconds_override = 0.2
+	var runs0: int = q.runs
+	var dropped0: int = q.dropped
+	var pu := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER}
+	var sku := {"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER}
+
+	# Back to back: power-up, then SKU (different ids). The SKU waits.
+	_relay_frame("power_up", pu, "", "smoke-js-1")
+	_relay_frame("extension", sku, "", "smoke-js-2")
+	var second_waits: bool = q.is_busy() and q.waiting_count() == 1
+	var pair: Dictionary = await _jumpscare_timeline(q, 4.0)
+	var pair_ok: bool = second_waits and pair["shows"] == 2 and pair["hides"] == 2 and pair["alternating"] \
+		and pair["min_gap_s"] >= RSCustom.JUMPSCARE_GAP_S and not pair["sfx_at_hide"] \
+		and q.runs - runs0 == 2 and q.dropped == dropped0
+
+	# Burst of cap + 2, alternating kinds: one runs, cap wait, the last is dropped.
+	var burst_n: int = RSCustom.JUMPSCARE_QUEUE_CAP + 2
+	for i in burst_n:
+		if i % 2 == 0:
+			_relay_frame("power_up", pu, "", "smoke-js-b%d" % i)
+		else:
+			_relay_frame("extension", sku, "", "smoke-js-b%d" % i)
+	var capped: bool = q.waiting_count() == RSCustom.JUMPSCARE_QUEUE_CAP and q.dropped - dropped0 == 1
+	var burst: Dictionary = await _jumpscare_timeline(q, burst_n * 1.0 + 2.0)
+	var burst_ok: bool = capped and burst["shows"] == burst_n - 1 and burst["alternating"] \
+		and burst["min_gap_s"] >= RSCustom.JUMPSCARE_GAP_S and not burst["sfx_at_hide"] \
+		and q.runs - runs0 == 2 + burst_n - 1 and q.dropped - dropped0 == 1
+	c.jumpscare_seconds_override = 0.0
+	var done: bool = not q.is_busy() and not _jumpscare_visible() and not c.jumpscare_sfx.playing
+
+	_report("paid_jumpscare_queue", idle and setup and pair_ok and burst_ok and done,
+		"shared_queue=%s pair: second_waited=%s shows=%d gap=%.2fs (min %.2f) | burst %d: capped=%s shows=%d gap=%.2fs | runs=%d dropped=%d idle_after=%s" % [
+		setup, second_waits, pair["shows"], pair["min_gap_s"], RSCustom.JUMPSCARE_GAP_S, burst_n, capped,
+		burst["shows"], burst["min_gap_s"], q.runs - runs0, q.dropped - dropped0, done])
+
+
+## RSEffects.Entry.cooldown_s, enforced in RSEffects.run: every shipped entry
+## has cooldown 0. A probe entry (cooldown 1 s) on a fresh non-paid table (paid
+## entries refuse a cooldown, see paid_cooldown_refused) runs, a trigger inside
+## the window is skipped (cooldown_skips + 1, RunResult ON_COOLDOWN), skipped
+## triggers don't extend the window (it is measured from the accepted start),
+## and the next trigger after it runs and starts a new window.
+func _test_effect_cooldown() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	const PROBE := "smoke_cooldown_probe"
+	var defaults_zero: bool = c._cheer_effect.cooldown_s == 0.0
+	for t: RSEffects in [c.reward_effects, c.kevin_reward_effects, c.power_up_effects, c.extension_effects]:
+		for k in t.keys():
+			defaults_zero = defaults_zero and t.find(k).cooldown_s == 0.0
+	var runs := [0]
+	var tbl := RSEffects.new(RSEffects.GATE_NONE, false)
+	tbl.add(PROBE, func(_u, _d): runs[0] += 1)
+	var e: RSEffects.Entry = tbl.find(PROBE)
+	e.cooldown_s = 1.0
+	var d := _probe_data(1)
+	var ran: RSEffects.RunResult = RSEffects.RunResult.STARTED
+	var skip: RSEffects.RunResult = RSEffects.RunResult.ON_COOLDOWN
+
+	var r1: RSEffects.RunResult = RSEffects.run(e, null, d) # t=0: runs
+	var r2: RSEffects.RunResult = RSEffects.run(e, null, d) # inside: skipped
+	var first: bool = runs[0] == 1 and e.cooldown_skips == 1 and e.cooldown_s == 1.0 and r1 == ran and r2 == skip
+	await _wait(0.4)
+	var r3: RSEffects.RunResult = RSEffects.run(e, null, d) # t>=0.4: skipped
+	var inside: bool = runs[0] == 1 and e.cooldown_skips == 2 and r3 == skip
+	await _wait(0.7)
+	var r4: RSEffects.RunResult = RSEffects.run(e, null, d) # t>=1.1 (0.7 after the last skip): runs
+	var after: bool = runs[0] == 2 and e.cooldown_skips == 2 and r4 == ran
+	var r5: RSEffects.RunResult = RSEffects.run(e, null, d) # right after the new start: skipped
+	var rearmed: bool = runs[0] == 2 and e.cooldown_skips == 3 and r5 == skip
+
+	_report("effect_cooldown", defaults_zero and first and inside and after and rearmed,
+		"shipped_cooldowns_zero=%s run_then_skip=%s skip_at_0.4s=%s runs_after_window=%s new_window=%s runs=%d skips=%d" % [
+		defaults_zero, first, inside, after, rearmed, runs[0], e.cooldown_skips])
+
+
+func _probe_data(n: int) -> RSTwitchEventData:
+	var d := RSTwitchEventData.new()
+	d.bits = n
+	return d
+
+
+## The opt-in FIFO policy (RSEffects.Queue + use_queue), on probe tables that
+## are not wired to any handler. Cosmetic entry, cap 2, max_age_s 0.5: four
+## triggers -> the first runs, two wait, the fourth is dropped; they run one at
+## a time in order. With 0.8 s runs a waiting trigger goes stale and is skipped.
+## Paid entry: max_age_s is refused (stays 0, one "max_age_s refused" error per
+## attempt, consumed here) and a trigger that waits 0.8 s still runs.
+func _test_effect_fifo_policy() -> void:
+	_begin()
+	var order: Array = []
+	var hold := [0.1]
+	var concurrent := [0, 0] # [now, max]
+	var fx := func(_u, d: RSTwitchEventData) -> void:
+		concurrent[0] += 1
+		concurrent[1] = maxi(concurrent[1], concurrent[0])
+		order.append(d.bits)
+		await _wait(hold[0])
+		concurrent[0] -= 1
+
+	var cosmetic := RSEffects.new()
+	cosmetic.add("smoke_fifo_cosmetic", fx)
+	var q := RSEffects.Queue.new("smoke_fifo", 2)
+	var queued: bool = cosmetic.use_queue("smoke_fifo_cosmetic", q, 0.5)
+	var e: RSEffects.Entry = cosmetic.find("smoke_fifo_cosmetic")
+	var cosmetic_setup: bool = queued and e.queue == q and not e.paid and e.max_age_s == 0.5
+
+	for i: int in [1, 2, 3, 4]:
+		RSEffects.run(e, null, _probe_data(i))
+	var capped: bool = q.waiting_count() == 2 and q.dropped == 1
+	var drained: bool = await _until(func(): return not q.is_busy(), 3.0)
+	var in_order: bool = drained and order == [1, 2, 3] and q.runs == 3 and q.stale == 0
+
+	hold[0] = 0.8
+	RSEffects.run(e, null, _probe_data(5))
+	RSEffects.run(e, null, _probe_data(6)) # waits ~0.8 s > 0.5 s: stale
+	var drained2: bool = await _until(func(): return not q.is_busy(), 3.0)
+	var stale_ok: bool = drained2 and order == [1, 2, 3, 5] and q.stale == 1 and q.runs == 4
+
+	# Paid entry: the age skip is refused both through use_queue and directly.
+	var paid_tbl := RSEffects.new(RSEffects.GATE_NONE, true)
+	paid_tbl.add("smoke_fifo_paid", fx)
+	var pq := RSEffects.Queue.new("smoke_fifo_paid", 2)
+	var errs_before: PackedStringArray = _logger.take()
+	var paid_queued: bool = paid_tbl.use_queue("smoke_fifo_paid", pq, 0.5)
+	var pe: RSEffects.Entry = paid_tbl.find("smoke_fifo_paid")
+	pe.max_age_s = 0.5
+	var unexpected: PackedStringArray = errs_before
+	for m in _logger.take():
+		if not m.contains("max_age_s refused"):
+			unexpected.append(m)
+	var refused: bool = paid_queued and pe.paid and pe.queue == pq and pe.max_age_s == 0.0
+	RSEffects.run(pe, null, _probe_data(7))
+	RSEffects.run(pe, null, _probe_data(8)) # waits ~0.8 s: still runs
+	var drained3: bool = await _until(func(): return not pq.is_busy(), 3.0)
+	var paid_ok: bool = drained3 and order == [1, 2, 3, 5, 7, 8] and pq.stale == 0 and pq.runs == 2
+	var one_at_a_time: bool = concurrent[1] == 1
+
+	var ok: bool = cosmetic_setup and capped and in_order and stale_ok and refused and paid_ok \
+		and one_at_a_time and unexpected.is_empty()
+	var detail := "cosmetic_setup=%s capped=%s (dropped %d) in_order=%s stale_skipped=%s paid_age_refused=%s paid_never_stale=%s one_at_a_time=%s order=%s" % [
+		cosmetic_setup, capped, q.dropped, in_order, stale_ok, refused, paid_ok, one_at_a_time, order]
+	if not unexpected.is_empty():
+		detail += " | unexpected error: %s" % unexpected[0]
+	_report("effect_fifo_policy", ok, detail)
+
+
+## A paid jumpscare dropped by the full RS.custom.jumpscare_queue doesn't keep
+## its id in RS.custom.paid_seen (RSCustom._paid_run, paid_released + 1), while
+## the played and queued ones do. The drop is counted and described with the
+## buyer's display name, event id and seq (Queue.last_dropped_desc, the text of
+## the drop warning). Once the queue has drained, re-sending the dropped event
+## (same id; a fresh seq above the cursor, as after a cursor reset) plays it; a
+## further re-send is then a duplicate. Shows are shortened to 0.2 s.
+func _test_paid_drop_forget() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var q: RSEffects.Queue = c.jumpscare_queue
+	var idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 3.0)
+	c.jumpscare_seconds_override = 0.2
+	var dropped0: int = q.dropped
+	var released0: int = c.paid_released
+	var dup0: int = c.paid_duplicates
+	var pu := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1,
+		"user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+
+	# One runs, cap wait, the last one is dropped.
+	var n: int = RSCustom.JUMPSCARE_QUEUE_CAP + 2
+	var last_seq: int = 0
+	for i in n:
+		last_seq = _relay_frame("power_up", pu, "", "smoke-drop-%d" % i)
+	var dropped_id := "smoke-drop-%d" % (n - 1)
+	var capped: bool = q.waiting_count() == RSCustom.JUMPSCARE_QUEUE_CAP and q.dropped - dropped0 == 1
+	var kept := true
+	for i in n - 1:
+		kept = kept and c.paid_seen.has("power_up:smoke-drop-%d" % i)
+	var forgotten: bool = not c.paid_seen.has("power_up:" + dropped_id) and c.paid_released - released0 == 1
+	var desc: String = q.last_dropped_desc
+	var desc_ok: bool = desc.contains("'jumpscare'") and desc.contains("RsoSmokeUser") \
+		and desc.contains("event id %s," % dropped_id) and desc.contains("seq %d)" % last_seq)
+	var drained: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), n * 1.0 + 2.0)
+
+	# Re-send the dropped purchase: it plays this time.
+	var runs1: int = q.runs
+	_relay_frame("power_up", pu, "", dropped_id)
+	var shown: bool = await _until(_jumpscare_visible, 1.0)
+	var replay_done: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 2.0)
+	var replayed: bool = shown and replay_done and q.runs - runs1 == 1 and c.paid_duplicates == dup0 \
+		and c.paid_seen.has("power_up:" + dropped_id)
+	# And now it is remembered: one more re-send is a duplicate.
+	_relay_frame("power_up", pu, "", dropped_id)
+	var dup_after: bool = c.paid_duplicates - dup0 == 1 and not q.is_busy()
+	c.jumpscare_seconds_override = 0.0
+
+	_report("paid_drop_forget", idle and capped and kept and forgotten and desc_ok and drained and replayed and dup_after,
+		"capped=%s played_ids_kept=%s dropped_id_released=%s drop_desc_ok=%s drained=%s resend_played=%s resend_again_dup=%s dropped=%d released=%d desc=\"%s\"" % [
+		capped, kept, forgotten, desc_ok, drained, replayed, dup_after, q.dropped - dropped0,
+		c.paid_released - released0, desc])
+
+
+## RSEffects.Queue.watchdog_s on a probe queue (not wired to any handler,
+## watchdog 0.5 s, gap 0.1 s). An effect that never returns (it awaits
+## smoke_watchdog_release) is abandoned after ~watchdog_s: the next entry runs,
+## timeouts == 1, one "did not return" error (consumed here). The abandoned
+## effect then finishes late, while a newer run is playing: that run is not
+## released early and the waiting entry still waits. Afterwards normal entries
+## run one at a time in order (their watchdog timers fire after they finished
+## and are ignored) and the queue ends idle.
+func _test_effect_queue_watchdog() -> void:
+	_begin()
+	var order: Array = []
+	var ended: Array = []
+	var late: Array = []
+	var start_ms := {}
+	var hang := func(_u, d: RSTwitchEventData) -> void:
+		order.append(d.bits)
+		start_ms[d.bits] = Time.get_ticks_msec()
+		await smoke_watchdog_release
+		late.append(d.bits)
+	var fx := func(_u, d: RSTwitchEventData) -> void:
+		order.append(d.bits)
+		start_ms[d.bits] = Time.get_ticks_msec()
+		await _wait(0.3)
+		ended.append(d.bits)
+
+	var tbl := RSEffects.new()
+	tbl.add("smoke_wd_hang", hang)
+	tbl.add("smoke_wd_fx", fx)
+	var q := RSEffects.Queue.new("smoke_watchdog", 4, 0.1)
+	q.watchdog_s = 0.5
+	tbl.use_queue("smoke_wd_hang", q)
+	tbl.use_queue("smoke_wd_fx", q)
+	var he: RSEffects.Entry = tbl.find("smoke_wd_hang")
+	var fe: RSEffects.Entry = tbl.find("smoke_wd_fx")
+	var default_ok: bool = RSEffects.Queue.new("x", 1).watchdog_s == RSEffects.QUEUE_WATCHDOG_S
+
+	var errs_before: PackedStringArray = _logger.take()
+	RSEffects.run(he, null, _probe_data(1)) # hangs
+	RSEffects.run(fe, null, _probe_data(2))
+	RSEffects.run(fe, null, _probe_data(3))
+	var second: bool = await _until(func(): return order.size() >= 2, 3.0)
+	var delay_s: float = (start_ms.get(2, 0) - start_ms.get(1, 0)) / 1000.0
+	var moved_on: bool = second and order == [1, 2] and q.timeouts == 1 \
+		and delay_s >= q.watchdog_s - 0.05 and delay_s < q.watchdog_s + 1.0
+
+	# The abandoned effect returns now, while 2 plays and 3 waits.
+	smoke_watchdog_release.emit()
+	var late_ignored: bool = late == [1] and q.is_busy() and q.waiting_count() == 1 \
+		and order == [1, 2] and ended.is_empty() and q.timeouts == 1
+	var drained: bool = await _until(func(): return not q.is_busy(), 3.0)
+	var after_ok: bool = drained and order == [1, 2, 3] and ended == [2, 3] and q.timeouts == 1
+
+	# Normal path: in order, one at a time, no timeouts (each run 0.3 s < 0.5 s).
+	RSEffects.run(fe, null, _probe_data(4))
+	RSEffects.run(fe, null, _probe_data(5))
+	var drained2: bool = await _until(func(): return not q.is_busy(), 3.0)
+	# Let the last runs' watchdog timers fire: they must be ignored.
+	await _wait(q.watchdog_s + 0.1)
+	var normal_ok: bool = drained2 and order == [1, 2, 3, 4, 5] and ended == [2, 3, 4, 5] \
+		and start_ms[5] >= start_ms[4] + 300 and q.timeouts == 1 and q.runs == 5 and not q.is_busy()
+
+	var timeout_errs: int = 0
+	var unexpected: PackedStringArray = errs_before
+	for m in _logger.take():
+		if m.contains("did not return"):
+			timeout_errs += 1
+		else:
+			unexpected.append(m)
+	var ok: bool = default_ok and moved_on and late_ignored and after_ok and normal_ok \
+		and timeout_errs == 1 and unexpected.is_empty()
+	var detail := "default_%.0fs=%s abandoned_after=%.2fs (watchdog %.1f) moved_on=%s late_return_ignored=%s drained=%s normal_in_order=%s timeouts=%d errors=%d order=%s" % [
+		RSEffects.QUEUE_WATCHDOG_S, default_ok, delay_s, q.watchdog_s, moved_on, late_ignored, after_ok, normal_ok,
+		q.timeouts, timeout_errs, order]
+	if not unexpected.is_empty():
+		detail += " | unexpected error: %s" % unexpected[0]
+	_report("effect_queue_watchdog", ok, detail)
+
+
+## Entry.cooldown_s is refused on paid entries like max_age_s (stays 0, one
+## "cooldown_s refused" error per attempt, consumed here), so back-to-back paid
+## triggers both run; a non-paid entry accepts a cooldown; 0 is accepted on a
+## paid entry without an error; every shipped paid entry has cooldown 0.
+func _test_paid_cooldown_refused() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var shipped_zero := true
+	for t: RSEffects in [c.power_up_effects, c.extension_effects]:
+		for k in t.keys():
+			var se: RSEffects.Entry = t.find(k)
+			shipped_zero = shipped_zero and se.paid and se.cooldown_s == 0.0
+	var runs := [0]
+	var paid_tbl := RSEffects.new(RSEffects.GATE_NONE, true)
+	paid_tbl.add("smoke_paid_cooldown", func(_u, _d): runs[0] += 1)
+	var pe: RSEffects.Entry = paid_tbl.find("smoke_paid_cooldown")
+	var free_tbl := RSEffects.new(RSEffects.GATE_NONE, false)
+	free_tbl.add("smoke_free_cooldown", func(_u, _d): pass)
+	var fe: RSEffects.Entry = free_tbl.find("smoke_free_cooldown")
+
+	var errs_before: PackedStringArray = _logger.take()
+	pe.cooldown_s = 1.0
+	var refusals: int = 0
+	var unexpected: PackedStringArray = errs_before
+	for m in _logger.take():
+		if m.contains("cooldown_s refused"):
+			refusals += 1
+		else:
+			unexpected.append(m)
+	pe.cooldown_s = 0.0 # allowed, no error
+	fe.cooldown_s = 1.0
+	for m in _logger.take():
+		unexpected.append(m)
+	var refused: bool = pe.paid and pe.cooldown_s == 0.0 and refusals == 1
+	var free_ok: bool = not fe.paid and fe.cooldown_s == 1.0
+	var r1: RSEffects.RunResult = RSEffects.run(pe, null, _probe_data(1))
+	var r2: RSEffects.RunResult = RSEffects.run(pe, null, _probe_data(2))
+	var both_ran: bool = runs[0] == 2 and pe.cooldown_skips == 0 \
+		and r1 == RSEffects.RunResult.STARTED and r2 == RSEffects.RunResult.STARTED
+
+	var ok: bool = shipped_zero and refused and free_ok and both_ran and unexpected.is_empty()
+	var detail := "shipped_paid_zero=%s paid_refused=%s (errors %d) non_paid_accepts=%s paid_back_to_back_ran=%s" % [
+		shipped_zero, refused, refusals, free_ok, both_ran]
+	if not unexpected.is_empty():
+		detail += " | unexpected error: %s" % unexpected[0]
+	_report("paid_cooldown_refused", ok, detail)
 
 
 func _test_sfx_commands() -> void:
