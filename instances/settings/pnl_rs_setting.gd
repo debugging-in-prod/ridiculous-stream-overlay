@@ -52,7 +52,13 @@ func _on_ln_obs_pass_text_changed(new_text: String) -> void:
 	RS.settings.obs_websocket_password = new_text
 	RS.mark_settings_dirty()
 func _on_ln_obs_port_text_changed(new_text: String) -> void:
-	RS.settings.obs_websocket_port = int(new_text)
+	# An empty or invalid field keeps the previous port instead of saving 0.
+	if not new_text.is_valid_int():
+		return
+	var port := int(new_text)
+	if port < 1 or port > 65535:
+		return
+	RS.settings.obs_websocket_port = port
 	RS.mark_settings_dirty()
 func _on_ln_obs_url_text_changed(new_text: String) -> void:
 	RS.settings.obs_websocket_url = new_text

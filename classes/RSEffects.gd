@@ -342,12 +342,18 @@ func use_queue(key: String, q: Queue, max_age_s: float = 0.0) -> bool:
 
 ## Sets the entry's abort hook (Entry.abort: a no-argument callable the queue's
 ## watchdog calls when it abandons a run of this entry). Only useful on a queued
-## entry. False (nothing changed) if unmapped.
+## entry: on an entry that isn't queued (Entry.queue == null) the hook is still
+## set but never called, so that logs a warning. False (nothing changed) if
+## unmapped.
 func set_abort(key: String, fn: Callable) -> bool:
 	var e: Entry = find(key)
 	if e == null:
 		push_error("RSEffects.set_abort: no entry '%s'" % key)
 		return false
+	if e.queue == null:
+		var msg := "RSEffects.set_abort: '%s' is not queued, its abort hook will never be called" % key
+		push_warning(msg)
+		_log.w(msg)
 	e.abort = fn
 	return true
 

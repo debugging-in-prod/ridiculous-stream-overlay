@@ -259,7 +259,7 @@ Work items:
     kind + id, and relay events at or below the cursor are skipped.
   - Part 2a follow-up, this branch (`fix/relay-cursor-hardening`, review
     findings on #39):
-    - A live event (after `ready`) below the saved cursor means the server's
+    - A live event (after `ready`) at or below the saved cursor means the server's
       seq is behind ours (DB restore, dev -> prod switch). It is now
       delivered, the cursor is reset to it with a warning (`cursor_resets`).
       Replays at or below the cursor before `ready` are still skipped, and a
