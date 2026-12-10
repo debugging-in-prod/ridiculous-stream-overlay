@@ -251,6 +251,17 @@ Work items:
   the generic SKUs out from behind `kevin_channel_extras`.
 - Take the extension through Hosted Test, Review and Release.
 - Complete the pre-launch items in section 7.
+- P0.4, paid effects run exactly once:
+  - Part 1, done (#38): `RSEffects` registry. Rewards, power-ups and SKUs
+    are dispatched as data.
+  - Part 2a, this branch (`feat/relay-event-id-dedupe`): the relay event id
+    reaches handlers (`relay_event_id`/`relay_seq`), paid power-ups and SKUs
+    are deduped by kind + id, and relay events at or below the cursor are
+    skipped.
+  - Part 2b, next: queue paid jumpscares (capped) instead of swallowing them
+    under the re-trigger guard, enforce the per-effect cooldown
+    (`RSEffects.Entry.cooldown_s`), and add an opt-in shared FIFO with an age
+    limit, for cosmetic effects only (never for paid ones).
 
 ### M5: Copyright-safe content
 

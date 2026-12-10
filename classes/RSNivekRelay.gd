@@ -8,8 +8,11 @@ class_name RSNivekRelay
 ## payload Dictionary (slots_spun). Redemption frames are received so the cursor
 ## advances, but NOT emitted here -- redemptions stay on the direct Twitch
 ## EventSub path (RSTwitcher). Unknown kinds are logged and skipped. Every event
-## advances the cursor, whatever its kind. See ~/code/nivek cmd/core-api overlay
-## relay.
+## advances the cursor, whatever its kind; an event whose seq is at or below the
+## cursor was already handled and is skipped (events_skipped). Relay
+## RSTwitchEventData carries the envelope id and seq (relay_event_id,
+## relay_seq) so paid handlers can dedupe per purchase. See ~/code/nivek
+## cmd/core-api overlay relay.
 ##
 ## Why route cheers through nivek instead of straight from Twitch: durable replay.
 ## The server keeps a per-broadcaster ordered log; we persist the highest seq we
@@ -78,6 +81,9 @@ var _newest_ts: float = -1.0
 # judged against the newest ts of the WHOLE replay, not just the events before
 # it. Their seq is already in the cursor; only the animation waits.
 var _replayed_slots: Array[Dictionary] = []
+## Event frames dropped because their seq was at or below the cursor (already
+## handled). See _handle_event; read by the smoke test.
+var events_skipped: int = 0
 
 
 ## True when the relay is configured. When false, RSMain.cheer_source() falls
@@ -262,6 +268,17 @@ func _handle_event(event: Variant) -> void:
 	var ev: Dictionary = event
 	var seq := int(ev.get("seq", 0))
 	var kind := str(ev.get("kind", ""))
+	# Already handled: at or below the cursor. nivek only replays after `since`
+	# and drops replay/live overlap, so this mainly covers a frame re-sent on the
+	# same connection. A missing seq (0) or no cursor yet (0) skips nothing.
+	if seq > 0 and _last_seq > 0 and seq <= _last_seq:
+		events_skipped += 1
+		_log.i("nivek relay: event seq %d (%s) is at or below the cursor %d, skipped" % [seq, kind, _last_seq])
+		return
+	# Envelope id (nivek's TwitchMessageId): the EventSub message id for power_up
+	# and cheer, the Bits transaction id for extension. "" when missing.
+	var id_v: Variant = ev.get("id")
+	var event_id := "" if id_v == null else str(id_v).strip_edges()
 	var payload: Variant = ev.get("data", {})
 	# Backlog replayed after our cursor arrives before "ready"; live events after.
 	var replay := not _ready_seen
@@ -275,7 +292,7 @@ func _handle_event(event: Variant) -> void:
 			# reads for "channel.cheer", so consumers get an identical event shape
 			# whether it came from Twitch directly or via the relay.
 			if typeof(payload) == TYPE_DICTIONARY:
-				cheered.emit(RSTwitchEventData.create_from_event_body("channel.cheer", payload))
+				cheered.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.cheer", payload), event_id, seq))
 		_KIND_REDEMPTION:
 			# Left to the direct-Twitch path for now (see file header).
 			pass
@@ -283,12 +300,12 @@ func _handle_event(event: Variant) -> void:
 			# nivek's flat PowerUpPayload {power_up_id, power_up_title, bits,
 			# user_*} maps onto RSTwitchEventData via the matching parser case.
 			if typeof(payload) == TYPE_DICTIONARY:
-				power_up_redeemed.emit(RSTwitchEventData.create_from_event_body("channel.custom_power_up_redemption.add", payload))
+				power_up_redeemed.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.custom_power_up_redemption.add", payload), event_id, seq))
 		_KIND_EXTENSION:
 			# nivek's flat ExtensionPayload {product_sku, bits, user_*} maps onto
 			# RSTwitchEventData via the "extension.bits" parser case.
 			if typeof(payload) == TYPE_DICTIONARY:
-				extension_interaction.emit(RSTwitchEventData.create_from_event_body("extension.bits", payload))
+				extension_interaction.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("extension.bits", payload), event_id, seq))
 		_KIND_SLOTS:
 			# Passed on as-is with how it arrived (see slots_spun):
 			# RSCustom.on_slots_spun validates the fields, drops duplicates
@@ -313,6 +330,12 @@ func _handle_event(event: Variant) -> void:
 	if seq > _last_seq:
 		_last_seq = seq
 		_persist_cursor()
+
+
+static func _with_relay_ids(data: RSTwitchEventData, event_id: String, seq: int) -> RSTwitchEventData:
+	data.relay_event_id = event_id
+	data.relay_seq = seq
+	return data
 
 
 ## Emits the slots spins held during a replay, in order, as replay events judged

@@ -119,6 +119,13 @@ var kevin_reward_effects: RSEffects
 var power_up_effects: RSEffects
 ## Twitch Extension Bits products by SKU (relay only). Gate KEVIN.
 var extension_effects: RSEffects
+## Paid relay events already handled, keyed "<kind>:<relay_event_id>" (kind =
+## power_up / extension, so the two never collide). Checked first in
+## on_power_up / on_extension_interaction. Channel-point rewards are not deduped
+## here: twitcher already drops repeated EventSub message ids.
+var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
+## Paid relay events skipped as duplicates (same kind + id seen before).
+var paid_duplicates: int = 0
 
 
 func start():
@@ -328,6 +335,10 @@ func on_cheered(data: RSTwitchEventData):
 # Custom Power-ups arrive via the nivek relay. Dispatch on the power-up's title
 # through power_up_effects. Add an entry per power-up in _build_effects().
 func on_power_up(data: RSTwitchEventData):
+	# Dedupe first (before the log and the gate, like slots): one line, no run.
+	if _paid_duplicate("power_up", data):
+		_log.i("Power-up '%s' from %s: duplicate id %s (seq %d), skipped" % [data.power_up_title, data.username, data.relay_event_id, data.relay_seq])
+		return
 	_log.i("Power-up: '%s' (%d bits) from %s" % [data.power_up_title, data.bits, data.username])
 	# These titles are Kevin's channel's power-ups (table default gate KEVIN, so
 	# unmapped titles are ignored too while extras are off).
@@ -341,6 +352,18 @@ func on_power_up(data: RSTwitchEventData):
 	RSEffects.run(e, null, data)
 
 
+# True when this paid relay event (kind + relay_event_id) was handled before;
+# counts it in paid_duplicates. Otherwise records it. An empty id (direct
+# callers, older nivek) is never a duplicate, so it always runs.
+func _paid_duplicate(kind: String, data: RSTwitchEventData) -> bool:
+	if data.relay_event_id.is_empty():
+		return false
+	if not paid_seen.check_and_record("%s:%s" % [kind, data.relay_event_id]):
+		return false
+	paid_duplicates += 1
+	return true
+
+
 # 11 unawaited "!b 69" spawns, so the 11 coroutines interleave.
 func _mullion_beanz() -> void:
 	for _i: int in 11:
@@ -351,6 +374,9 @@ func _mullion_beanz() -> void:
 # power_up_title. Add an entry per Bits product defined in the Twitch developer
 # console in _build_effects().
 func on_extension_interaction(data: RSTwitchEventData):
+	if _paid_duplicate("extension", data):
+		_log.i("Extension SKU '%s': duplicate id %s (seq %d), skipped" % [data.product_sku, data.relay_event_id, data.relay_seq])
+		return
 	_log.i("Extension: sku='%s' (%d bits)" % [data.product_sku, data.bits])
 	# This SKU map is Kevin's extension products (table default gate KEVIN).
 	if not RSEffects.gate_open(extension_effects.gate_for(data.product_sku)):
@@ -862,6 +888,10 @@ func save_all_scenes_and_scripts():
 func open_useless_website():
 	OS.shell_open("https://theuselessweb.com/")
 func open_browser_history():
+	# Hardcoded Windows Brave path: a logged no-op elsewhere.
+	if OS.get_name() != "Windows":
+		_log.i("open browser history: Windows only (Brave path), skipped on %s" % OS.get_name())
+		return
 	OS.execute("C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe", ['brave://history'])
 func beer_nye_the_science_guy():
 	if not is_instance_valid(video_player):

@@ -325,6 +325,23 @@ process tree (`taskkill /T /F`).
   a third dropped (`RS.custom.cheer_dropped`). The queued run must start after
   the first, never with two layers live at once, and both must free their layer.
   Only nodes are checked, no pixels.
+- `paid_dedupe` (extras on) feeds relay `power_up` and `extension` frames with
+  an envelope `id`. Runs are counted with a probe entry added to
+  `RS.custom.power_up_effects` / `extension_effects` for the check and removed
+  afterwards. The same id twice runs once per kind
+  (`RS.custom.paid_duplicates` + 1 each), and the same id string under the
+  other kind is not a duplicate. Frames without an id are never deduped (both
+  run). The handler's data carries `relay_event_id` and `relay_seq`. The real
+  `test_beans` SKU sent twice with one id counts one duplicate, its beans flow,
+  and the cursor still advances to the second frame's seq.
+  `RS.custom.paid_seen` stays within `RSEffects.PAID_SEEN_CAP`.
+- `relay_cursor_skip`: after a delivered frame, a frame with the same seq and
+  one with a lower seq are skipped (no `power_up_redeemed` emit, `_last_seq`
+  and the cursor file unchanged, `RS.nivek_relay.events_skipped` + 2). A higher
+  seq is delivered and advances the cursor, and a frame with no seq is
+  delivered without touching it. A fresh `RSNivekRelay` (cursor 0, like a
+  first connect) delivers a seq-3 frame. That relay shares the cursor file, so
+  the check rewrites it from `RS.nivek_relay` and checks it.
 - The slots checks feed nivek relay `slots` frames (the nivek PR #287 payload,
   with a fresh `created_at`) into `RSNivekRelay._on_message`, like
   `relay_ready_and_cursor`, so there is no network and the cursor file is the
@@ -411,7 +428,7 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
-All 39 checks are expected to pass.
+All 41 checks are expected to pass.
 
 ## Turning failures into GitHub issues
 
