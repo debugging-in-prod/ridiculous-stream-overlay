@@ -8,11 +8,30 @@ class_name RSNivekRelay
 ## payload Dictionary (slots_spun). Redemption frames are received so the cursor
 ## advances, but NOT emitted here -- redemptions stay on the direct Twitch
 ## EventSub path (RSTwitcher). Unknown kinds are logged and skipped. Every event
-## advances the cursor, whatever its kind; an event whose seq is at or below the
-## cursor was already handled and is skipped (events_skipped). Relay
-## RSTwitchEventData carries the envelope id and seq (relay_event_id,
-## relay_seq) so paid handlers can dedupe per purchase. See ~/code/nivek
-## cmd/core-api overlay relay.
+## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
+## envelope id and seq (relay_event_id, relay_seq) so paid handlers can dedupe
+## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers). See
+## ~/code/nivek cmd/core-api overlay relay.
+##
+## Which seqs are skipped (_handle_event; a missing seq (0) or no cursor yet (0)
+## skips nothing beyond the first rule):
+##   1. seq at or below the highest seq already seen on THIS connection
+##      (_conn_seq): a frame re-sent on one connection. Skipped (events_skipped).
+##   2. before "ready" (replay phase), seq at or below the saved cursor: already
+##      handled before a crash/reconnect. Skipped (events_skipped).
+##   3. after "ready", seq at or below the saved cursor: nivek only replays
+##      seq > since and sends "ready" first, so a post-ready event below the
+##      cursor can only be a LIVE event from a server whose seq is behind ours
+##      (DB restore, dev -> prod switch). It is delivered, the cursor is reset to
+##      it (cursor_resets) and a warning is logged; without this every live
+##      event up to the old cursor would be dropped, paid ones too.
+## Tradeoff of rule 3: a replay frame arriving AFTER ready (nivek doesn't send
+## those) would now be delivered; paid events carrying an id are still caught by
+## RSCustom's id dedupe.
+##
+## The cursor file is written atomically (tmp file + rename, see
+## write_cursor_file), so a crash mid-write can't truncate it to 0 and replay
+## everything.
 ##
 ## Why route cheers through nivek instead of straight from Twitch: durable replay.
 ## The server keeps a per-broadcaster ordered log; we persist the highest seq we
@@ -68,10 +87,16 @@ const _KIND_SLOTS := "slots"
 # tiny standalone file rather than settings.tres so a per-cheer write never races
 # the app's own settings saves.
 const _CURSOR_PATH := "user://nivek_relay_cursor.txt"
+# Written first, then renamed over _CURSOR_PATH (write_cursor_file). Its content
+# ends with "\n" once complete, so _load_cursor can trust a leftover one.
+const _CURSOR_TMP_PATH := "user://nivek_relay_cursor.txt.tmp"
 
 var _ws: WebsocketClient
 var _last_seq: int = 0
 var _ready_seen: bool = false
+# Highest seq seen on the current connection (0 at open). Rule 1 in the class
+# doc. Reset with _ready_seen in _reset_connection_state.
+var _conn_seq: int = 0
 # Unix time of the newest server `ts` seen on the current connection (events,
 # or the ready frame if it carries one); -1.0 until one arrives. Reset on every
 # (re)connect. Lets the slots check judge a replayed spin by server time.
@@ -81,9 +106,12 @@ var _newest_ts: float = -1.0
 # judged against the newest ts of the WHOLE replay, not just the events before
 # it. Their seq is already in the cursor; only the animation waits.
 var _replayed_slots: Array[Dictionary] = []
-## Event frames dropped because their seq was at or below the cursor (already
-## handled). See _handle_event; read by the smoke test.
+## Event frames dropped as already handled (rules 1 and 2 in the class doc). See
+## _handle_event; read by the smoke test.
 var events_skipped: int = 0
+## Live events that arrived below the saved cursor after "ready" (rule 3): the
+## cursor was reset to them and they were delivered.
+var cursor_resets: int = 0
 
 
 ## True when the relay is configured. When false, RSMain.cheer_source() falls
@@ -124,8 +152,7 @@ func restart() -> void:
 		_ws.queue_free()
 		_ws = null
 	_flush_replayed_slots()
-	_ready_seen = false
-	_newest_ts = -1.0
+	_reset_connection_state()
 	status_changed.emit()
 	start()
 
@@ -215,8 +242,7 @@ func _parse_env_file(path: String) -> Dictionary:
 func _on_open() -> void:
 	# The token authenticates in the first frame (not a header): the server keeps
 	# it out of proxy/request logs. `since` asks for everything after our cursor.
-	_ready_seen = false
-	_newest_ts = -1.0
+	_reset_connection_state()
 	var hello := {
 		"type": _MSG_HELLO,
 		"token": _token(),
@@ -228,6 +254,15 @@ func _on_open() -> void:
 	else:
 		_log.d("sent hello (since=%d)" % _last_seq)
 	status_changed.emit()
+
+
+## Per-connection state, cleared when a connection opens (and on restart): not
+## ready yet, no server ts seen, no seq seen. The smoke test calls this to
+## simulate a reconnect offline (_on_open needs a socket).
+func _reset_connection_state() -> void:
+	_ready_seen = false
+	_newest_ts = -1.0
+	_conn_seq = 0
 
 
 func _on_closed() -> void:
@@ -268,13 +303,27 @@ func _handle_event(event: Variant) -> void:
 	var ev: Dictionary = event
 	var seq := int(ev.get("seq", 0))
 	var kind := str(ev.get("kind", ""))
-	# Already handled: at or below the cursor. nivek only replays after `since`
-	# and drops replay/live overlap, so this mainly covers a frame re-sent on the
-	# same connection. A missing seq (0) or no cursor yet (0) skips nothing.
-	if seq > 0 and _last_seq > 0 and seq <= _last_seq:
-		events_skipped += 1
-		_log.i("nivek relay: event seq %d (%s) is at or below the cursor %d, skipped" % [seq, kind, _last_seq])
-		return
+	# Skip rules 1-3 from the class doc. A missing seq (0) skips nothing; no
+	# cursor yet (0) only leaves rule 1.
+	if seq > 0:
+		if seq <= _conn_seq:
+			# 1. Re-sent on this connection.
+			events_skipped += 1
+			_log.i("nivek relay: event seq %d (%s) is at or below seq %d already seen on this connection, skipped" % [seq, kind, _conn_seq])
+			return
+		if _last_seq > 0 and seq <= _last_seq:
+			if not _ready_seen:
+				# 2. Replay at or below the cursor: handled before the reconnect.
+				_conn_seq = seq
+				events_skipped += 1
+				_log.i("nivek relay: event seq %d (%s) is at or below the cursor %d, skipped" % [seq, kind, _last_seq])
+				return
+			# 3. Live event below the cursor: the server is behind us. Deliver it
+			# and move the cursor back so the advance below persists seq.
+			cursor_resets += 1
+			_log.w("nivek relay: live event seq %d is below the saved cursor %d; the server's seq is behind (DB restore or a different nivek?). Resetting the cursor to %d and delivering." % [seq, _last_seq, seq])
+			_last_seq = seq - 1
+		_conn_seq = seq
 	# Envelope id (nivek's TwitchMessageId): the EventSub message id for power_up
 	# and cheer, the Bits transaction id for extension. "" when missing.
 	var id_v: Variant = ev.get("id")
@@ -368,21 +417,80 @@ static func frame_ts(d: Dictionary) -> float:
 
 
 func _load_cursor() -> int:
-	if not FileAccess.file_exists(_CURSOR_PATH):
-		return 0
-	var f := FileAccess.open(_CURSOR_PATH, FileAccess.READ)
-	if f == null:
-		_log.w("could not open cursor file %s: %s" % [_CURSOR_PATH, error_string(FileAccess.get_open_error())])
-		return 0
-	var s := f.get_as_text().strip_edges()
-	f.close()
-	return int(s) if s.is_valid_int() else 0
+	var seq := read_cursor_file(_CURSOR_PATH, _CURSOR_TMP_PATH)
+	# A leftover tmp (crash between write and rename, or a failed rename): fold
+	# the chosen value back into the real file, which also consumes the tmp.
+	if FileAccess.file_exists(_CURSOR_TMP_PATH):
+		_log.i("nivek relay: leftover cursor tmp file found, cursor resumes at %d" % seq)
+		write_cursor_file(_CURSOR_PATH, _CURSOR_TMP_PATH, seq)
+	return seq
 
 
 func _persist_cursor() -> void:
-	var f := FileAccess.open(_CURSOR_PATH, FileAccess.WRITE)
+	write_cursor_file(_CURSOR_PATH, _CURSOR_TMP_PATH, _last_seq)
+
+
+## The cursor stored in `path`, falling back to `tmp_path` (see
+## write_cursor_file). The main file counts when it holds an int >= 0 (with or
+## without a trailing newline: older builds wrote none). The tmp file counts only
+## when complete: it ends with "\n" and holds an int >= 0; a tmp without the
+## newline is an interrupted write and is ignored. Both valid: the main one,
+## unless the tmp is larger (written, then the rename never happened). Neither:
+## 0. Static and path-driven so the smoke test can use temp paths.
+static func read_cursor_file(path: String, tmp_path: String) -> int:
+	var main_text := _read_text(path)
+	var main_ok := _cursor_text_valid(main_text.strip_edges())
+	var tmp_text := _read_text(tmp_path)
+	var tmp_ok := tmp_text.ends_with("\n") and _cursor_text_valid(tmp_text.strip_edges())
+	var main_seq: int = int(main_text.strip_edges()) if main_ok else 0
+	var tmp_seq: int = int(tmp_text.strip_edges()) if tmp_ok else 0
+	if main_ok and tmp_ok:
+		return maxi(main_seq, tmp_seq)
+	if main_ok:
+		return main_seq
+	if tmp_ok:
+		_log.w("nivek relay: cursor file %s is missing or invalid, using %s (seq %d)" % [path, tmp_path, tmp_seq])
+		return tmp_seq
+	return 0
+
+
+## Writes `seq` + "\n" to `tmp_path`, then renames it over `path`, so `path`
+## always holds a complete number. Same Windows handling as
+## RSLoader.save_settings: a rename onto an existing file can fail there, so
+## only then remove the old file and rename again (a crash in between leaves just
+## the complete tmp, which read_cursor_file falls back to). On failure the tmp is
+## kept for the same reason.
+static func write_cursor_file(path: String, tmp_path: String, seq: int) -> Error:
+	var f := FileAccess.open(tmp_path, FileAccess.WRITE)
 	if f == null:
-		_log.w("could not write cursor file %s: %s" % [_CURSOR_PATH, error_string(FileAccess.get_open_error())])
-		return
-	f.store_string(str(_last_seq))
+		var open_err := FileAccess.get_open_error()
+		_log.w("could not write cursor file %s: %s" % [tmp_path, error_string(open_err)])
+		return open_err
+	f.store_string(str(seq) + "\n")
 	f.close()
+	var src := ProjectSettings.globalize_path(tmp_path)
+	var dst := ProjectSettings.globalize_path(path)
+	var result := DirAccess.rename_absolute(src, dst)
+	if result != OK and FileAccess.file_exists(path):
+		DirAccess.remove_absolute(dst)
+		result = DirAccess.rename_absolute(src, dst)
+	if result != OK:
+		_log.w("could not move cursor file %s to %s: %s" % [tmp_path, path, error_string(result)])
+	return result
+
+
+# Whole file as text, "" when missing or unreadable.
+static func _read_text(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		_log.w("could not open cursor file %s: %s" % [path, error_string(FileAccess.get_open_error())])
+		return ""
+	var text := f.get_as_text()
+	f.close()
+	return text
+
+
+static func _cursor_text_valid(s: String) -> bool:
+	return s.is_valid_int() and int(s) >= 0

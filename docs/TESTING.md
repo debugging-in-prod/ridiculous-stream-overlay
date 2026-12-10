@@ -342,6 +342,45 @@ process tree (`taskkill /T /F`).
   delivered without touching it. A fresh `RSNivekRelay` (cursor 0, like a
   first connect) delivers a seq-3 frame. That relay shares the cursor file, so
   the check rewrites it from `RS.nivek_relay` and checks it.
+- `relay_cursor_ahead`: the saved cursor is ahead of the server's seq (DB
+  restore, other nivek). The relay is offline, so a reconnect is simulated with
+  `RS.nivek_relay._reset_connection_state()` (what `_on_open` does before the
+  hello). With the cursor at 500 and `ready` received, live frames seq 6
+  (power-up with a new id), 7 (cheer) and 8 (extension) are all delivered,
+  `cursor_resets` goes up by 1 (the warning is logged in the same branch; the
+  smoke logger doesn't capture info/warn prints) and the cursor and its file
+  become 8. Re-sending 8 and 7 on the same connection is skipped
+  (`events_skipped`). After a reconnect, replayed frames 7 and 8 before `ready`
+  (at or below the cursor) are still skipped with no reset, and a live 9 after
+  `ready` is delivered. After another reconnect the per-connection high-water
+  is cleared, so a live 4 after `ready` is treated as a server behind us (reset,
+  delivered), not as a re-sent frame. Last, with the cursor at 500 again, a
+  reconnect, `ready` and a live seq exactly equal to the cursor (500): it is
+  delivered, `cursor_resets` goes up by 1 more and the cursor and file stay
+  500 (field `live_equal_cursor_delivered`, appended; the earlier fields
+  report the cases before it). Cursor, file and connection state are restored
+  afterwards.
+- `relay_cursor_tmp`: `RSNivekRelay.read_cursor_file` / `write_cursor_file`
+  with temp paths in the throwaway data dir. Reads: main valid + partial tmp
+  (no trailing newline) gives main; main missing, empty or garbage + complete
+  tmp gives tmp; a complete larger tmp beats main, a smaller one doesn't; both
+  missing (or only a partial tmp) gives 0. Writes leave `"<seq>\n"` in the file
+  and no tmp behind, including a second write over the existing file (the path
+  that needs remove-then-rename on Windows; Linux renames over it directly) and
+  a write over a leftover partial tmp. Then, on the real cursor file:
+  `_persist_cursor` leaves no tmp, and a fresh relay's `_load_cursor` next to a
+  leftover complete tmp (same value) resumes from it and folds the tmp away.
+- `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
+  for the check only (in smoke the cheer source is twitcher) and feeds anonymous
+  relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
+  data carries `relay_event_id`/`relay_seq`), two cheers without an id both run,
+  and a cheer reusing a power-up's id string is not a duplicate. Then cheers
+  have their own seen-set: a power-up id is recorded in `paid_seen`, 300
+  distinct cheer ids are fed to `on_cheered` directly, and the power-up id is
+  still in `paid_seen` (which didn't grow, and holds no `cheer:` keys) and a
+  re-send of it is still a duplicate, while `RS.custom.cheer_seen` holds
+  exactly `RSEffects.PAID_SEEN_CAP` (256) with its oldest ids evicted (fields
+  appended after the original ones).
 - `relay_power_up_jumpscare` / `relay_extension_jumpscare_woman` (extras on)
   each send one frame and wait for the face to show (1 s) and hide (2.5 s).
   Both go through `RS.custom.jumpscare_queue`, so the second shows ~0.35 s
@@ -389,6 +428,20 @@ process tree (`taskkill /T /F`).
   timers firing after they finished change nothing (`timeouts` stays 1,
   queue idle). Also checks the default `watchdog_s` is
   `RSEffects.QUEUE_WATCHDOG_S`.
+- `watchdog_abort_jumpscare` (extras on): the real `jumpscare_queue` with
+  `watchdog_s` shortened to 1.5 s; both paid jumpscare entries have an abort
+  hook (`Entry.abort`). A power-up scare shown for 2.3 s
+  (`jumpscare_seconds_override`, then set to 1.0 s for the next one) hangs
+  past the watchdog while visible, and a SKU scare (different id) waits behind
+  it. When the watchdog fires (`timeouts` + 1, one "did not return" error
+  consumed by the check), the abort hook (`RSCustom.abort_jumpscare`) hides the
+  face and stops the scream (`jumpscare_queue.aborts` and
+  `RS.custom.jumpscare_aborts` + 1). The waiting scare then shows, at least
+  `JUMPSCARE_GAP_S` after the abort. The abandoned scare's own timer fires
+  (~2.35 s) while the newer one is showing (~1.85-2.85 s): the face stays up
+  every frame until 0.2 s after that (generation check). The newer scare then
+  hides normally and is not aborted (2 runs, 1 timeout, 1 abort). The
+  watchdog and the override are restored.
 - `paid_cooldown_refused`: every shipped power-up / SKU entry is paid with
   `cooldown_s` 0. On a probe paid entry `cooldown_s = 1.0` is refused (stays
   0, exactly one "cooldown_s refused" error, consumed); setting 0 raises
@@ -480,7 +533,8 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
-All 47 checks are expected to pass.
+All 52 checks are expected to pass (52 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 52 features OK`).
 
 ## Turning failures into GitHub issues
 

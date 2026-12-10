@@ -254,11 +254,36 @@ Work items:
 - P0.4, paid effects run exactly once:
   - Part 1, done (#38): `RSEffects` registry. Rewards, power-ups and SKUs
     are dispatched as data.
-  - Part 2a (`feat/relay-event-id-dedupe`): the relay event id
-    reaches handlers (`relay_event_id`/`relay_seq`), paid power-ups and SKUs
-    are deduped by kind + id, and relay events at or below the cursor are
-    skipped.
-  - Part 2b, done in this PR (`feat/paid-effect-queue`, stacked on 2a): paid
+  - Part 2a, done (#39): the relay event id reaches handlers
+    (`relay_event_id`/`relay_seq`), paid power-ups and SKUs are deduped by
+    kind + id, and relay events at or below the cursor are skipped.
+  - Part 2a follow-up, this branch (`fix/relay-cursor-hardening`, review
+    findings on #39):
+    - A live event (after `ready`) below the saved cursor means the server's
+      seq is behind ours (DB restore, dev -> prod switch). It is now
+      delivered, the cursor is reset to it with a warning (`cursor_resets`).
+      Replays at or below the cursor before `ready` are still skipped, and a
+      frame re-sent on one connection is skipped by a per-connection
+      high-water seq. Residual: a replay frame arriving after `ready` (nivek
+      doesn't send those) would be delivered; id dedupe still catches paid
+      ones that carry an id.
+    - The cursor file is written atomically (tmp file + rename, with the
+      Windows remove-then-rename fallback), and loading falls back to a
+      complete tmp. The not-covered crash-before-persist case is narrowed: a
+      crash can no longer truncate the cursor to 0 and replay everything; what
+      is left is a crash after an effect ran but before its seq was
+      persisted, which re-delivers that one event.
+    - Relay cheers are deduped by id like power-ups (`cheer:<id>`), in their
+      own seen-set (`RSCustom.cheer_seen`, same cap) so a busy cheer stream
+      can't evict power-up / SKU ids from `paid_seen`.
+      `RSSummaryMng._on_cheered` is not deduped and would still double count
+      the bits of a duplicate relay cheer.
+    - After merging #40: when the jumpscare queue's watchdog abandons a scare,
+      an abort hook (`RSEffects.Entry.abort`, `RSCustom.abort_jumpscare`)
+      stops the scream and hides the face, so the next paid scare isn't lost to
+      the visible guard. A generation counter stops the abandoned coroutine
+      from re-showing the face or hiding a newer scare when it resumes.
+  - Part 2b, done (#40, `feat/paid-effect-queue`): paid
     jumpscares (power-up and SKU) share one queue (cap 5 waiting, 0.3 s gap,
     newest dropped and counted beyond the cap) instead of being swallowed by
     the re-trigger guard. The per-effect cooldown (`RSEffects.Entry.cooldown_s`,
