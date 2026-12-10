@@ -2473,7 +2473,9 @@ func _test_thanks_paid_hooks() -> void:
 		relay.cheered.connect(c.on_cheered)
 	var pu := {"power_up_id": "smoke", "power_up_title": PROBE, "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
 	var ext := {"product_sku": PROBE, "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
-	var cheer := {"user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "is_anonymous": false, "bits": 100, "message": "smoke"}
+	# Every cheer here is anonymous: a named cheer reaches on_cheered ->
+	# destructibles_names, whose label renderer has no texture headless. Named
+	# cheer text is covered by thanks_banner via credit().
 	var anon := {"user_login": "", "user_name": "", "is_anonymous": true, "bits": 100, "message": "smoke"}
 	var steps: PackedStringArray = []
 
@@ -2489,8 +2491,8 @@ func _test_thanks_paid_hooks() -> void:
 	steps.append("extension=%s" % ext_ok)
 
 	n0 = t.credited
-	_relay_frame("cheer", cheer, "", "smoke-thanks-cheer-1")
-	_relay_frame("cheer", cheer, "", "smoke-thanks-cheer-1")
+	_relay_frame("cheer", anon, "", "smoke-thanks-cheer-1")
+	_relay_frame("cheer", anon, "", "smoke-thanks-cheer-1")
 	var cheer_once: bool = t.credited - n0 == 1
 	steps.append("cheer_id_twice=%s" % cheer_once)
 
@@ -2526,7 +2528,7 @@ func _test_thanks_paid_hooks() -> void:
 
 	var idle_after: bool = await _thanks_idle()
 	var want: Array[String] = ["RsoSmokeUser unleashed Smoke Probe!", "A viewer unleashed Smoke Probe!",
-		"RsoSmokeUser cheered!", "Anonymous cheered!", "Anonymous cheered!"]
+		"Anonymous cheered!", "Anonymous cheered!", "Anonymous cheered!"]
 	var texts_ok: bool = seen == want
 	var no_bits := true
 	for s: String in seen:
