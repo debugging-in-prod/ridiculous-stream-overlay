@@ -40,7 +40,8 @@ static var _log: TwitchLogger = TwitchLogger.new(&"RSEffects")
 
 const GATE_NONE := &""
 const GATE_KEVIN := &"kevin_channel_extras"
-## Paid relay event ids remembered for dedupe (RSCustom.paid_seen), like
+## Paid relay event ids remembered for dedupe, per set (RSCustom.paid_seen for
+## power-ups and SKUs, RSCustom.cheer_seen for cheers), like
 ## RSSlots.SLOTS_SEEN_CAP.
 const PAID_SEEN_CAP := 256
 ## Default Queue.watchdog_s: how long one queued run may take before the queue
@@ -120,7 +121,11 @@ class Pending:
 ##   (_run_one) and a SceneTreeTimer fires the watchdog; whichever comes first
 ##   calls _finish_run(token), which wakes the drain loop. The later one finds
 ##   the token already over (or no longer current) and does nothing, so an
-##   abandoned effect that returns late never releases a newer run.
+##   abandoned effect that returns late never releases a newer run. If the
+##   entry has an abort hook (Entry.abort, set_abort()), the watchdog calls it
+##   (warning, `aborts` + 1) before moving on, and only then: never on a normal
+##   return. The abandoned coroutine itself keeps running; the hook must make it
+##   harmless when it resumes (see RSCustom.abort_jumpscare).
 ## - Nothing is persisted: triggers waiting here are lost on quit or crash.
 class Queue:
 	## Emitted when the run with this token is over (returned or timed out).
@@ -138,6 +143,8 @@ class Queue:
 	var dropped: int = 0
 	var stale: int = 0
 	var timeouts: int = 0
+	## Abandoned runs whose entry had an abort hook (Entry.abort) that was called.
+	var aborts: int = 0
 	## Who/what was dropped last ("" = nothing yet): the same text as in the drop
 	## warning, kept for tests and the debugger.
 	var last_dropped_desc: String = ""
@@ -229,6 +236,14 @@ class Queue:
 			name, p.entry.key, RSEffects.describe(p.user, p.data), secs, watchdog_s]
 		RSEffects._log.e(msg)
 		push_error("RSEffects: " + msg)
+		# Stop what the abandoned effect left on screen / playing, so the next
+		# run starts clean. Only here: a run that returns normally never aborts.
+		if p.entry.abort.is_valid():
+			aborts += 1
+			var amsg: String = "Queue '%s': aborting abandoned '%s'" % [name, p.entry.key]
+			RSEffects._log.w(amsg)
+			push_warning("RSEffects: " + amsg)
+			p.entry.abort.call()
 		_finish_run(token)
 
 	# Marks run `token` over and wakes the drain loop. Ignored if a newer run is
@@ -264,6 +279,10 @@ class Entry:
 	var cooldown_skips: int = 0
 	## Shared FIFO this entry runs through (use_queue()); null = fire-and-forget.
 	var queue: Queue = null
+	## Optional, no arguments (set_abort()): called by the queue's watchdog when
+	## it abandons a run of this entry, to stop what the effect left behind.
+	## Never called on a normal return or for unqueued runs. Empty = none.
+	var abort: Callable = Callable()
 	## Skip a queued trigger that waited longer than this (seconds since it was
 	## queued; 0 = never). Cosmetic entries only: refused on paid entries, which
 	## must run once per purchase however late (e.g. replayed after a restart).
@@ -318,6 +337,18 @@ func use_queue(key: String, q: Queue, max_age_s: float = 0.0) -> bool:
 		return false
 	e.queue = q
 	e.max_age_s = max_age_s
+	return true
+
+
+## Sets the entry's abort hook (Entry.abort: a no-argument callable the queue's
+## watchdog calls when it abandons a run of this entry). Only useful on a queued
+## entry. False (nothing changed) if unmapped.
+func set_abort(key: String, fn: Callable) -> bool:
+	var e: Entry = find(key)
+	if e == null:
+		push_error("RSEffects.set_abort: no entry '%s'" % key)
+		return false
+	e.abort = fn
 	return true
 
 

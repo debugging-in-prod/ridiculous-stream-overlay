@@ -134,12 +134,18 @@ var kevin_reward_effects: RSEffects
 var power_up_effects: RSEffects
 ## Twitch Extension Bits products by SKU (relay only). Gate KEVIN.
 var extension_effects: RSEffects
-## Paid relay events already handled, keyed "<kind>:<relay_event_id>" (kind =
-## power_up / extension / cheer, so they never collide). Checked first in
-## on_power_up / on_extension_interaction / on_cheered. Channel-point rewards are not deduped
-## here: twitcher already drops repeated EventSub message ids.
+## Paid relay power-ups and SKUs already handled, keyed "<kind>:<relay_event_id>"
+## (kind = power_up / extension, so the two never collide). Checked first in
+## on_power_up / on_extension_interaction (_paid_duplicate). Channel-point
+## rewards are not deduped here: twitcher already drops repeated EventSub
+## message ids.
 var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
-## Paid relay events skipped as duplicates (same kind + id seen before).
+## Relay cheers already handled, keyed "cheer:<relay_event_id>". Their own set
+## (same cap) so a busy cheer stream can't evict power-up / SKU ids from
+## paid_seen. Checked first in on_cheered (_paid_duplicate, see _seen_for).
+var cheer_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
+## Paid relay events skipped as duplicates (same kind + id seen before):
+## power-ups, SKUs and cheers alike.
 var paid_duplicates: int = 0
 ## Paid relay events that did not play (RSEffects.run not accepted, e.g. the
 ## jumpscare queue was full) and whose id was forgotten again (_paid_run).
@@ -151,6 +157,12 @@ var jumpscare_queue := RSEffects.Queue.new("jumpscare", JUMPSCARE_QUEUE_CAP, JUM
 ## Tests only: > 0 shows each jumpscare for this many seconds instead of
 ## JUMPSCARE_WOMAN_SECONDS.
 var jumpscare_seconds_override: float = 0.0
+## Bumped by abort_jumpscare(). jumpscare_woman() records it at the start and,
+## after each await, does nothing more if it changed: an aborted scare's
+## coroutine never re-shows the face or hides / silences a newer scare.
+var _jumpscare_gen: int = 0
+## Scares hidden by abort_jumpscare() (the queue's watchdog gave up on them).
+var jumpscare_aborts: int = 0
 
 
 func start():
@@ -216,6 +228,8 @@ func _build_effects() -> void:
 	# Awaited by jumpscare_queue: returns once the scare is hidden.
 	p.add("jumpscare", func(_u, _d): await jumpscare_woman())
 	p.use_queue("jumpscare", jumpscare_queue)
+	# Watchdog only: a scare abandoned while showing is hidden so the next one plays.
+	p.set_abort("jumpscare", abort_jumpscare)
 	power_up_effects = p
 
 	# (Follow-up: move this map out of code into per-broadcaster config so it's
@@ -227,6 +241,7 @@ func _build_effects() -> void:
 	# Same queue as the power-up, so the two never overlap.
 	x.add("jumpscare_woman", func(_u, _d): await jumpscare_woman())
 	x.use_queue("jumpscare_woman", jumpscare_queue)
+	x.set_abort("jumpscare_woman", abort_jumpscare)
 	extension_effects = x
 
 
@@ -388,15 +403,22 @@ func on_power_up(data: RSTwitchEventData):
 
 
 # True when this paid relay event (kind + relay_event_id) was handled before;
-# counts it in paid_duplicates. Otherwise records it. An empty id (direct
-# callers, older nivek) is never a duplicate, so it always runs.
+# counts it in paid_duplicates. Otherwise records it (in _seen_for(kind)). An
+# empty id (direct callers, the direct-Twitch cheer path, older nivek) is never
+# a duplicate, so it always runs.
 func _paid_duplicate(kind: String, data: RSTwitchEventData) -> bool:
 	if data.relay_event_id.is_empty():
 		return false
-	if not paid_seen.check_and_record("%s:%s" % [kind, data.relay_event_id]):
+	if not _seen_for(kind).check_and_record("%s:%s" % [kind, data.relay_event_id]):
 		return false
 	paid_duplicates += 1
 	return true
+
+
+# The seen-set for a paid kind: cheers have their own (cheer_seen), power-ups
+# and SKUs share paid_seen.
+func _seen_for(kind: String) -> RSEffects.SeenIds:
+	return cheer_seen if kind == "cheer" else paid_seen
 
 
 # Runs a paid entry. If it was not accepted (dropped by a full queue; or on
@@ -411,7 +433,7 @@ func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> voi
 	var r: RSEffects.RunResult = RSEffects.run(e, null, data)
 	if RSEffects.accepted(r) or data.relay_event_id.is_empty():
 		return
-	paid_seen.forget("%s:%s" % [kind, data.relay_event_id])
+	_seen_for(kind).forget("%s:%s" % [kind, data.relay_event_id])
 	paid_released += 1
 	_log.i("Paid %s '%s' not played (%s): id %s released for a resend" % [
 		kind, e.key, RSEffects.RunResult.keys()[r], data.relay_event_id])
@@ -973,7 +995,9 @@ func _on_beer_nye_finished():
 # every panel; audio ignores visibility, so the player is stopped by hand. A
 # direct re-trigger while already showing is ignored (same guard shape as
 # let_it_snow). The paid paths never hit that guard: they run through
-# jumpscare_queue, which awaits this function (it returns after the hide).
+# jumpscare_queue, which awaits this function (it returns after the hide). If
+# the queue's watchdog gives up on a scare, abort_jumpscare() hides it and this
+# coroutine returns quietly when it resumes (generation check).
 #
 # The assets are pre-assigned in _prime_jumpscare() at boot so nothing is loaded
 # or decoded on the hot path -- that decode hitch is what made the scream trail
@@ -993,16 +1017,40 @@ func jumpscare_woman() -> void:
 			return
 		jumpscare_image.texture = tex
 		jumpscare_sfx.stream = snd
+	# Not bumped here (only abort_jumpscare bumps it), so the normal path is
+	# unchanged; a stale gen means this scare was aborted meanwhile.
+	var gen: int = _jumpscare_gen
 	# Kick the scream first and give it a short lead so its output latency is
 	# spent before the image appears -- the two then land together instead of the
 	# sound trailing the image.
 	jumpscare_sfx.play()
 	await get_tree().create_timer(JUMPSCARE_WOMAN_AUDIO_LEAD).timeout
+	if gen != _jumpscare_gen:
+		return
 	jumpscare_image.get_parent().visible = true
 	var show_s: float = jumpscare_seconds_override if jumpscare_seconds_override > 0.0 else float(JUMPSCARE_WOMAN_SECONDS)
 	await get_tree().create_timer(show_s).timeout
+	if gen != _jumpscare_gen:
+		return
 	jumpscare_sfx.stop()
 	jumpscare_image.get_parent().visible = false
+
+
+# Abort hook of both paid jumpscare entries (RSEffects.Entry.abort), called only
+# by jumpscare_queue's watchdog when it abandons a scare: stops the scream and
+# hides the face so the next queued scare isn't swallowed by the visible guard.
+# Bumps _jumpscare_gen so the abandoned jumpscare_woman() coroutine, when its
+# timer fires, neither shows the face (aborted during the audio lead) nor hides
+# or silences a newer scare.
+func abort_jumpscare() -> void:
+	_jumpscare_gen += 1
+	jumpscare_aborts += 1
+	var was_visible: bool = is_instance_valid(jumpscare_image) and jumpscare_image.get_parent().visible
+	_log.w("Jumpscare aborted by the queue watchdog (face was %s); stopping the scream and hiding it" % ("showing" if was_visible else "not showing"))
+	if is_instance_valid(jumpscare_sfx):
+		jumpscare_sfx.stop()
+	if is_instance_valid(jumpscare_image):
+		jumpscare_image.get_parent().visible = false
 
 
 # Preload the jumpscare assets and wake the audio device once at boot. On Linux

@@ -273,9 +273,16 @@ Work items:
       crash can no longer truncate the cursor to 0 and replay everything; what
       is left is a crash after an effect ran but before its seq was
       persisted, which re-delivers that one event.
-    - Relay cheers are deduped by id like power-ups (`cheer:<id>`).
+    - Relay cheers are deduped by id like power-ups (`cheer:<id>`), in their
+      own seen-set (`RSCustom.cheer_seen`, same cap) so a busy cheer stream
+      can't evict power-up / SKU ids from `paid_seen`.
       `RSSummaryMng._on_cheered` is not deduped and would still double count
       the bits of a duplicate relay cheer.
+    - After merging #40: when the jumpscare queue's watchdog abandons a scare,
+      an abort hook (`RSEffects.Entry.abort`, `RSCustom.abort_jumpscare`)
+      stops the scream and hides the face, so the next paid scare isn't lost to
+      the visible guard. A generation counter stops the abandoned coroutine
+      from re-showing the face or hiding a newer scare when it resumes.
   - Part 2b, done (#40, `feat/paid-effect-queue`): paid
     jumpscares (power-up and SKU) share one queue (cap 5 waiting, 0.3 s gap,
     newest dropped and counted beyond the cap) instead of being swallowed by
