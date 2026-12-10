@@ -16,8 +16,15 @@ class_name RSWinConfig
 ## Built in code (not in win_config.tscn): pnl_config/scr wraps the margin
 ## container, so every row stays reachable by scrolling when
 ## RSUtl.fit_and_center_window_to_display shrinks the window on a small display.
-## Vertical scroll only, and only when the content doesn't fit.
+## Both directions scroll only when the content doesn't fit. Horizontal is AUTO
+## too: if display or font scaling makes a row wider than the window, it stays
+## reachable by scrolling instead of being clipped. At the normal size the
+## content fits and no horizontal scrollbar shows.
 var scr_config: ScrollContainer
+## Window position right after RSMain's boot fit (note_boot_fit()). The late fit
+## in _fit_height_to_content() only re-centres while the window is still there.
+var _boot_fit_position: Vector2i
+var _boot_fit_noted: bool = false
 
 
 func _ready() -> void:
@@ -30,7 +37,7 @@ func _wrap_in_scroll() -> void:
 	var mrg := get_node(^"pnl_config/mrg") as MarginContainer
 	scr_config = ScrollContainer.new()
 	scr_config.name = &"scr"
-	scr_config.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scr_config.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	scr_config.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	pnl.add_child(scr_config)
 	# reparent() keeps the scene owner, so the %unique names stay valid.
@@ -181,8 +188,8 @@ func _on_btn_debug_pressed() -> void:
 # Built in code (not in win_config.tscn), right below the Kevin extras toggle.
 # Each handler sets its RSSettings field and calls RS.mark_settings_dirty().
 # Every row's minimum width must stay under the window's content width
-# (460 - 2*16 margin - scrollbar, about 400 px), or the panel grows wider than
-# the window and every row gets clipped on the left. Hence short texts and at
+# (460 - 2*16 margin - scrollbar, about 400 px), or a horizontal scrollbar
+# appears (scr scrolls sideways instead of clipping). Hence short texts and at
 # most one setting per row.
 ## Pre-layout estimate of the added height (four rows plus separations), so the
 ## boot fit sees roughly the right size; _fit_height_to_content() sets the exact
@@ -276,18 +283,70 @@ func content_height() -> int:
 	return ceili(h)
 
 
+## Minimum width of the scrolled content (the margin container).
+func content_min_width() -> float:
+	return (get_node(^"pnl_config/scr/mrg") as Control).get_combined_minimum_size().x
+
+
+## Width the scroll container shows without scrolling sideways: the window width
+## minus the panel and scroll container padding and the vertical scrollbar when
+## that is visible. Derived from the window size, so it holds before layout and
+## while the window is hidden.
+func scroll_viewport_width() -> float:
+	var w: float = size.x
+	var pnl := scr_config.get_parent() as PanelContainer
+	if pnl.has_theme_stylebox(&"panel"):
+		w -= pnl.get_theme_stylebox(&"panel").get_minimum_size().x
+	if scr_config.has_theme_stylebox(&"panel"):
+		w -= scr_config.get_theme_stylebox(&"panel").get_minimum_size().x
+	var vbar := scr_config.get_v_scroll_bar()
+	if vbar != null and vbar.visible:
+		w -= vbar.get_combined_minimum_size().x
+	return w
+
+
+## Called by RSMain right after its boot fit of this window, so the late fit can
+## tell whether the user has moved the window since.
+func note_boot_fit() -> void:
+	_boot_fit_position = position
+	_boot_fit_noted = true
+
+
 ## Sizes the window to its content once the containers have laid out (two
 ## frames after start()), so a large screen shows no scrollbar. That runs after
 ## RSMain's boot fit, so the fit is applied again: on a small display it shrinks
 ## the window back to the usable area (scr scrolls the rest) and re-centres it.
+## If the user already moved the window, it is only resized (top-left kept,
+## pulled back up if the new height would go past the bottom of the screen).
 func _fit_height_to_content() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	natural_height = maxi(content_height(), min_size.y)
 	if size.y == natural_height:
 		return
-	size.y = natural_height
-	RSUtl.fit_and_center_window_to_display(self)
+	if not _boot_fit_noted or position == _boot_fit_position:
+		size.y = natural_height
+		RSUtl.fit_and_center_window_to_display(self)
+		return
+	_resize_in_place(natural_height)
+
+
+## Sets the height without moving the window, clamped to the usable screen area.
+func _resize_in_place(p_height: int) -> void:
+	size.y = p_height
+	var usable := DisplayServer.screen_get_usable_rect(current_screen)
+	if DisplayServer.get_name() == "Wayland":
+		# As in RSUtl.fit_and_center_window_to_display: current_screen is always 0
+		# on Wayland and layer-shell positions are output-relative, so clamp to
+		# the overlay output's full size with origin (0, 0).
+		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
+	if usable.size.x <= 0 or usable.size.y <= 0:
+		return  # headless / no screen info
+	var deco_h: int = get_size_with_decorations().y - size.y
+	size.y = mini(size.y, usable.size.y - deco_h)
+	var bottom: int = usable.position.y + usable.size.y
+	if position.y + size.y > bottom:
+		position.y = maxi(bottom - size.y, usable.position.y + deco_h)
 
 
 func _thanks_caption(text: String) -> Label:

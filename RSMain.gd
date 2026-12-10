@@ -179,6 +179,7 @@ func start_everything() -> void:
 	# and center the config window. Overlay mode resizes to full screen later.
 	RSUtl.fit_and_center_window_to_display(get_window())
 	RSUtl.fit_and_center_window_to_display(win_config)
+	win_config.note_boot_fit()
 	enter_config_mode()
 
 	all_started.emit()

@@ -370,6 +370,14 @@ process tree (`taskkill /T /F`).
   a write over a leftover partial tmp. Then, on the real cursor file:
   `_persist_cursor` leaves no tmp, and a fresh relay's `_load_cursor` next to a
   leftover complete tmp (same value) resumes from it and folds the tmp away.
+- `settings_tmp_fallback_only`: `RSLoader.load_settings` with `settings.tres`
+  and `settings.tmp.tres` in the throwaway data dir: a main file that loads
+  always wins over the tmp, whether the tmp has the same mtime, a newer one
+  (1.2 s wait, since modified times have 1 s resolution) or is truncated but
+  still loadable; the tmp is used only when the main file is unreadable
+  (garbage text) or missing. `RS.settings` is untouched and `save_settings`
+  restores the file. The save-side rename retry
+  is not covered: forcing the move to fail behaves differently per OS.
 - `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
   for the check only (in smoke the cheer source is twitcher) and feeds anonymous
   relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
@@ -573,10 +581,20 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   screen to `region(lower_right)`. Layout: the config panel's minimum width is
   no wider than the window and its x is >= 0 (no left-clipped rows), and the
   window's natural height (`natural_height`, measured after layout) is at
-  least `content_height()`.
+  least `content_height()`. The scroll container scrolls horizontally on AUTO
+  (wider content from display or font scaling stays reachable), and the
+  content's minimum width fits the scroll viewport width, so the normal size
+  shows no horizontal scrollbar (and the horizontal scrollbar is not visible).
+- `config_late_fit`: the config window's late height fit
+  (`_fit_height_to_content`). After `note_boot_fit()` and a move, the window
+  keeps its top-left (pulled up only to stay on screen) and gets the content
+  height, capped to the usable screen; without a move it gets the content
+  height and is re-centred. Headless has no screen info, so the cap and
+  centring parts only run on a real display. Position, size and boot-fit state
+  are restored.
 
-All 56 checks are expected to pass (56 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 56 features OK`).
+All 60 checks are expected to pass (60 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 60 features OK`).
 
 ## Turning failures into GitHub issues
 

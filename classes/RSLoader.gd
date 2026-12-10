@@ -15,6 +15,12 @@ var _profile_pic_cache_dir: String:
 func load_settings(p_default: RSSettings = null) -> RSSettings:
 	var path_to_settings_file := RSSettings.get_settings_filepath()
 	if FileAccess.file_exists(path_to_settings_file):
+		# settings.tres always wins when it loads. A leftover settings.tmp.tres
+		# (a save whose write or final move failed, see save_settings) is used
+		# only when the main file fails to load: the tmp may be truncated, and
+		# Godot's text loader accepts a file cut off between properties, so the
+		# missing fields (tokens, client id/secret) would silently become
+		# defaults and the next save would write them over the main file.
 		var loaded_settings = ResourceLoader.load(path_to_settings_file)
 		if loaded_settings == null:
 			_log.w("[load_settings] Failed to load settings or was null: %s" % [path_to_settings_file])
@@ -61,7 +67,8 @@ func save_settings(p_settings: RSSettings = null) -> Error:
 		_log.w("Settings move attempt %d failed (rename error %d, remove error %d), retrying in %d ms" % [attempt + 1, result, remove_result, backoff_ms[attempt]])
 		OS.delay_msec(backoff_ms[attempt])
 	if result != OK:
-		# Keep the temp file: load_settings() falls back to it.
+		# Keep the temp file: load_settings() falls back to it if settings.tres
+		# is missing (the Windows remove succeeded) or unreadable.
 		_log.e("Error %d (remove error %d), failed to move %s to %s" % [result, remove_result, tmp_path, path_to_settings_file])
 		return result
 	_log.i("Saved settings to %s" % [path_to_settings_file])
@@ -79,7 +86,9 @@ func _load_settings_tmp() -> RSSettings:
 	var tmp_path := _settings_tmp_filepath()
 	if not FileAccess.file_exists(tmp_path):
 		return null
-	var loaded = ResourceLoader.load(tmp_path)
+	# Bypass the resource cache: the tmp file is rewritten on every save, and a
+	# cached copy from an earlier load would hide the new contents.
+	var loaded = ResourceLoader.load(tmp_path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	if loaded is RSSettings:
 		_log.w("[load_settings] Recovered settings from %s" % [tmp_path])
 		return loaded
