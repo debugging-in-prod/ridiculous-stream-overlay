@@ -2688,9 +2688,20 @@ func _test_thanks_settings() -> void:
 		and pos_b.is_equal_approx(RSThanks.region(RSThanks.PRESET_LOWER_RIGHT, vp).position) and not pos_a.is_equal_approx(pos_b)
 	marks.append("position=%s moved=%s preview=%s" % [pos_ok, moved, preview_ok])
 
+	# Layout: no row's minimum width pushes the panel past the window (it would
+	# grow and shift left, clipping every row), and the height measured after
+	# layout fits the content. Minimum sizes only, so it holds headless and hidden.
+	var pnl := wc.get_node(^"pnl_config") as Control
+	var pnl_min_w: float = pnl.get_combined_minimum_size().x
+	var width_ok: bool = pnl_min_w <= wc.size.x and pnl.position.x >= 0.0
+	var content_h: int = wc.content_height()
+	var height_ok: bool = wc.natural_height > 0 and wc.natural_height >= content_h
+	marks.append("width=%s(min %d win %d x %.1f) height=%s(natural %d content %d)" % [
+		width_ok, int(pnl_min_w), wc.size.x, pnl.position.x, height_ok, wc.natural_height, content_h])
+
 	t.hide_now()
 	var idle_after: bool = await _thanks_idle()
 	_thanks_restore(saved)
 	_report("thanks_settings", idle_before and controls and toggle_ok and dur_ok and bits_ok and pos_ok and moved \
-		and preview_ok and in_smoke_dir and idle_after,
+		and preview_ok and width_ok and height_ok and in_smoke_dir and idle_after,
 		"controls=%s %s settings_in_smoke_dir=%s idle=%s" % [controls, " ".join(marks), in_smoke_dir, idle_after])

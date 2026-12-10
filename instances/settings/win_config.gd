@@ -180,12 +180,22 @@ func _on_btn_debug_pressed() -> void:
 #region Viewer thanks (RSThanks)
 # Built in code (not in win_config.tscn), right below the Kevin extras toggle.
 # Each handler sets its RSSettings field and calls RS.mark_settings_dirty().
-const THANKS_EXTRA_H := 124 # window grows by about the three added rows
+# Every row's minimum width must stay under the window's content width
+# (460 - 2*16 margin - scrollbar, about 400 px), or the panel grows wider than
+# the window and every row gets clipped on the left. Hence short texts and at
+# most one setting per row.
+## Pre-layout estimate of the added height (four rows plus separations), so the
+## boot fit sees roughly the right size; _fit_height_to_content() sets the exact
+## height once the containers have laid out.
+const THANKS_EXTRA_H := 204
 var ck_thanks: CheckButton
 var opt_thanks_position: OptionButton
 var sp_thanks_duration: SpinBox
 var sp_thanks_min_bits: SpinBox
 var btn_thanks_preview: Button
+## Window height that shows every row without scrolling, measured after layout
+## (0 until then). The boot fit may still make the window smaller than this.
+var natural_height: int = 0
 
 
 func _build_thanks_controls() -> void:
@@ -196,7 +206,8 @@ func _build_thanks_controls() -> void:
 
 	ck_thanks = CheckButton.new()
 	ck_thanks.name = &"ck_thanks"
-	ck_thanks.text = "Viewer thanks banner (cheers, power-ups, extensions)"
+	ck_thanks.text = "Viewer thanks banner"
+	ck_thanks.tooltip_text = "Thanks banner naming the viewer for cheers, power-ups and extension purchases."
 	ck_thanks.set_pressed_no_signal(RS.settings.thanks_enabled)
 	ck_thanks.toggled.connect(_on_ck_thanks_toggled)
 
@@ -208,6 +219,16 @@ func _build_thanks_controls() -> void:
 	opt_thanks_position.add_item("Lower right")
 	opt_thanks_position.select(maxi(RSThanks.PRESETS.find(RSThanks.preset_or_default(RS.settings.thanks_position)), 0))
 	opt_thanks_position.item_selected.connect(_on_opt_thanks_position_selected)
+	btn_thanks_preview = Button.new()
+	btn_thanks_preview.name = &"btn_thanks_preview"
+	btn_thanks_preview.text = "Preview"
+	btn_thanks_preview.pressed.connect(_on_btn_thanks_preview_pressed)
+	row_pos.add_child(_thanks_caption("Position"))
+	row_pos.add_child(opt_thanks_position)
+	row_pos.add_child(btn_thanks_preview)
+
+	var row_dur := HBoxContainer.new()
+	row_dur.name = &"hb_thanks_duration"
 	sp_thanks_duration = SpinBox.new()
 	sp_thanks_duration.name = &"sp_thanks_duration"
 	sp_thanks_duration.min_value = RSThanks.DURATION_MIN_S
@@ -216,10 +237,8 @@ func _build_thanks_controls() -> void:
 	sp_thanks_duration.suffix = "s"
 	sp_thanks_duration.set_value_no_signal(clampf(RS.settings.thanks_duration_s, RSThanks.DURATION_MIN_S, RSThanks.DURATION_MAX_S))
 	sp_thanks_duration.value_changed.connect(_on_sp_thanks_duration_changed)
-	row_pos.add_child(_thanks_caption("Position"))
-	row_pos.add_child(opt_thanks_position)
-	row_pos.add_child(_thanks_caption("Duration"))
-	row_pos.add_child(sp_thanks_duration)
+	row_dur.add_child(_thanks_caption("Duration"))
+	row_dur.add_child(sp_thanks_duration)
 
 	var row_bits := HBoxContainer.new()
 	row_bits.name = &"hb_thanks_min_bits"
@@ -230,21 +249,45 @@ func _build_thanks_controls() -> void:
 	sp_thanks_min_bits.step = 1
 	sp_thanks_min_bits.set_value_no_signal(maxi(RS.settings.thanks_min_bits, 0))
 	sp_thanks_min_bits.value_changed.connect(_on_sp_thanks_min_bits_changed)
-	btn_thanks_preview = Button.new()
-	btn_thanks_preview.name = &"btn_thanks_preview"
-	btn_thanks_preview.text = "Preview"
-	btn_thanks_preview.pressed.connect(_on_btn_thanks_preview_pressed)
 	row_bits.add_child(_thanks_caption("Min Bits for cheers"))
 	row_bits.add_child(sp_thanks_min_bits)
-	row_bits.add_child(btn_thanks_preview)
 
-	for n: Control in [ck_thanks, row_pos, row_bits]:
+	for n: Control in [ck_thanks, row_pos, row_dur, row_bits]:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
-	# Full height on large screens (no scrollbar); the boot fit
-	# (RSUtl.fit_and_center_window_to_display) may shrink it, then scr scrolls.
+	# Estimate now, so RSMain's boot fit (RSUtl.fit_and_center_window_to_display)
+	# works on roughly the right size; the exact height follows after layout.
 	size.y += THANKS_EXTRA_H
+	_fit_height_to_content()
+
+
+## Height the window needs to show every row without scrolling: the margin
+## container's minimum height plus the panel and scroll container padding.
+## Autowrapped labels only report their real height after a layout pass.
+func content_height() -> int:
+	var pnl := scr_config.get_parent() as PanelContainer
+	var mrg := get_node(^"pnl_config/scr/mrg") as Control
+	var h: float = mrg.get_combined_minimum_size().y
+	if pnl.has_theme_stylebox(&"panel"):
+		h += pnl.get_theme_stylebox(&"panel").get_minimum_size().y
+	if scr_config.has_theme_stylebox(&"panel"):
+		h += scr_config.get_theme_stylebox(&"panel").get_minimum_size().y
+	return ceili(h)
+
+
+## Sizes the window to its content once the containers have laid out (two
+## frames after start()), so a large screen shows no scrollbar. That runs after
+## RSMain's boot fit, so the fit is applied again: on a small display it shrinks
+## the window back to the usable area (scr scrolls the rest) and re-centres it.
+func _fit_height_to_content() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	natural_height = maxi(content_height(), min_size.y)
+	if size.y == natural_height:
+		return
+	size.y = natural_height
+	RSUtl.fit_and_center_window_to_display(self)
 
 
 func _thanks_caption(text: String) -> Label:

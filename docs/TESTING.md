@@ -570,7 +570,10 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   leave settings dirty with the debounce timer running (marked, not saved
   directly); the settings file is inside `RSO_SMOKE_DATA_DIR`. The Preview
   button shows a banner, and switching to `lower_right` moves the banner on
-  screen to `region(lower_right)`.
+  screen to `region(lower_right)`. Layout: the config panel's minimum width is
+  no wider than the window and its x is >= 0 (no left-clipped rows), and the
+  window's natural height (`natural_height`, measured after layout) is at
+  least `content_height()`.
 
 All 56 checks are expected to pass (56 `SMOKE` lines including `isolation`; the
 summary reads `SMOKE summary: 56 features OK`).
