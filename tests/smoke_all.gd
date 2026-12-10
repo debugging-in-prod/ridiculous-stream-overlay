@@ -268,6 +268,9 @@ func _run() -> void:
 	await _test_relay_cursor()
 	await _test_paid_dedupe()
 	await _test_relay_cursor_skip()
+	await _test_relay_cursor_ahead()
+	await _test_relay_cursor_tmp()
+	await _test_paid_dedupe_cheer()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
@@ -689,6 +692,214 @@ func _test_relay_cursor_skip() -> void:
 	_report("relay_cursor_skip", delivered and skipped and newer and no_seq and zero_ok and restored,
 		"delivered=%s at_or_below_skipped=%s (skips %d) newer_delivered=%s no_seq_delivered=%s cursor0_delivers=%s file_restored=%s cursor=%d" % [
 		delivered, skipped, relay.events_skipped - skipped_before, newer, no_seq, zero_ok, restored, relay._last_seq])
+
+
+## The saved cursor is ahead of the server's seq (DB restore, other nivek). The
+## relay is offline in smoke, so a reconnect is simulated with
+## _reset_connection_state (what _on_open does before the hello).
+##   A: cursor 500, ready, live power-up (new id) 6, cheer 7, extension 8: all
+##      delivered, cursor_resets + 1 (the warning is logged in that same branch),
+##      cursor and file 8. Re-sending 8 and 7 on that connection: skipped.
+##   B: reconnect, replay 7 and 8 before ready (at or below the cursor 8):
+##      skipped (Kevin's decision), no reset; ready, live 9: delivered.
+##   C: reconnect: the per-connection high-water (9) is cleared, so after ready a
+##      live 4 is treated as a server behind us (reset + delivered), not as a
+##      re-sent frame.
+## Cursor, file and connection state are restored afterwards.
+func _test_relay_cursor_ahead() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved_cursor: int = relay._last_seq
+	var saved_conn: int = relay._conn_seq
+	var saved_ready: bool = relay._ready_seen
+	var saved_ts: float = relay._newest_ts
+	var skipped_before: int = relay.events_skipped
+	var resets_before: int = relay.cursor_resets
+	var emits := {"power_up": 0, "cheer": 0, "extension": 0}
+	var on_pu := func(_d: RSTwitchEventData) -> void: emits["power_up"] += 1
+	var on_cheer := func(_d: RSTwitchEventData) -> void: emits["cheer"] += 1
+	var on_ext := func(_d: RSTwitchEventData) -> void: emits["extension"] += 1
+	relay.power_up_redeemed.connect(on_pu)
+	relay.cheered.connect(on_cheer)
+	relay.extension_interaction.connect(on_ext)
+	# Unmapped title / SKU and an anonymous cheer: delivered frames only log.
+	var pu := {"power_up_id": "smoke", "power_up_title": "smoke_cursor_probe", "bits": 1, "user_login": SMOKE_USER}
+	var ext := {"product_sku": "smoke_cursor_probe", "bits": 1, "user_login": SMOKE_USER}
+	var cheer := {"user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "is_anonymous": true, "bits": 100, "message": "smoke"}
+	var ready_frame := JSON.stringify({"type": "ready"}).to_utf8_buffer()
+
+	# A: cursor ahead of the server.
+	relay._last_seq = 500
+	relay._persist_cursor()
+	relay._reset_connection_state()
+	relay._on_message(ready_frame)
+	_relay_frame("power_up", pu, "", "smoke-ahead-pu-6", 6)
+	_relay_frame("cheer", cheer, "", "smoke-ahead-cheer-7", 7)
+	_relay_frame("extension", ext, "", "smoke-ahead-ext-8", 8)
+	var live_delivered: bool = emits["power_up"] == 1 and emits["cheer"] == 1 and emits["extension"] == 1
+	var reset_once: bool = relay.cursor_resets - resets_before == 1
+	var cursor_a: bool = relay._last_seq == 8 and _slots_cursor_file() == "8"
+	_relay_frame("extension", ext, "", "smoke-ahead-ext-8", 8) # re-sent on this connection
+	_relay_frame("cheer", cheer, "", "smoke-ahead-cheer-7", 7)
+	var resent_skipped: bool = emits["cheer"] == 1 and emits["extension"] == 1 \
+		and relay.events_skipped - skipped_before == 2 and relay._last_seq == 8
+
+	# B: reconnect, replay at or below the cursor before ready.
+	relay._reset_connection_state()
+	var conn_reset: bool = relay._conn_seq == 0 and not relay._ready_seen
+	_relay_frame("power_up", pu, "", "", 7)
+	_relay_frame("power_up", pu, "", "", 8)
+	var replay_skipped: bool = emits["power_up"] == 1 and relay.events_skipped - skipped_before == 4 \
+		and relay.cursor_resets - resets_before == 1 and relay._last_seq == 8
+	relay._on_message(ready_frame)
+	_relay_frame("power_up", pu, "", "", 9)
+	var live_after: bool = emits["power_up"] == 2 and relay._last_seq == 9 and _slots_cursor_file() == "9"
+
+	# C: reconnect clears the per-connection high-water (9).
+	relay._reset_connection_state()
+	relay._on_message(ready_frame)
+	_relay_frame("power_up", pu, "", "", 4)
+	var high_water_reset: bool = emits["power_up"] == 3 and relay.cursor_resets - resets_before == 2 \
+		and relay._last_seq == 4 and relay.events_skipped - skipped_before == 4
+
+	relay.power_up_redeemed.disconnect(on_pu)
+	relay.cheered.disconnect(on_cheer)
+	relay.extension_interaction.disconnect(on_ext)
+	relay._last_seq = saved_cursor
+	relay._persist_cursor()
+	relay._conn_seq = saved_conn
+	relay._ready_seen = saved_ready
+	relay._newest_ts = saved_ts
+	var restored: bool = _slots_cursor_file() == str(saved_cursor)
+
+	_report("relay_cursor_ahead", live_delivered and reset_once and cursor_a and resent_skipped and conn_reset \
+		and replay_skipped and live_after and high_water_reset and restored,
+		"live_below_cursor_delivered=%s emits=%s resets=%d cursor_reset_to_8=%s resent_skipped=%s conn_reset=%s pre_ready_replay_skipped=%s live_after_replay=%s high_water_cleared=%s skips=%d file_restored=%s" % [
+		live_delivered, emits, relay.cursor_resets - resets_before, cursor_a, resent_skipped, conn_reset,
+		replay_skipped, live_after, high_water_reset, relay.events_skipped - skipped_before, restored])
+
+
+func _write_test_file(path: String, text: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f:
+		f.store_string(text)
+		f.close()
+
+
+func _remove_test_file(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _read_test_file(path: String) -> String:
+	var f := FileAccess.open(path, FileAccess.READ)
+	return f.get_as_text() if f else "<missing>"
+
+
+## RSNivekRelay.read_cursor_file / write_cursor_file with temp paths in the
+## throwaway data dir (the real cursor file is not touched until the last step).
+## Reads: main valid + partial tmp (no newline) -> main; main missing / empty /
+## garbage + complete tmp -> tmp; main valid + complete larger tmp -> tmp; main
+## valid + complete smaller tmp -> main; both missing -> 0. Writes: the file ends
+## up holding "<seq>\n" with no tmp left behind, a second write over the existing
+## file works (the path that needs remove-then-rename on Windows), and a write
+## over a leftover partial tmp works. Last, a relay loading the real cursor next
+## to a leftover complete tmp (same value) resumes from it and folds the tmp away.
+func _test_relay_cursor_tmp() -> void:
+	_begin()
+	var main_p: String = "user://smoke_cursor_test.txt"
+	var tmp_p: String = "user://smoke_cursor_test.txt.tmp"
+	var cases: Array[String] = []
+	var check := func(label: String, main_text: Variant, tmp_text: Variant, want: int) -> void:
+		_remove_test_file(main_p)
+		_remove_test_file(tmp_p)
+		if main_text != null:
+			_write_test_file(main_p, str(main_text))
+		if tmp_text != null:
+			_write_test_file(tmp_p, str(tmp_text))
+		var got := RSNivekRelay.read_cursor_file(main_p, tmp_p)
+		if got != want:
+			cases.append("%s=%d(want %d)" % [label, got, want])
+	check.call("main_tmp_partial", "12", "99", 12)
+	check.call("main_missing", null, "15\n", 15)
+	check.call("main_empty", "", "15\n", 15)
+	check.call("main_garbage", "x7", "15\n", 15)
+	check.call("tmp_larger", "12\n", "20\n", 20)
+	check.call("tmp_smaller", "30", "20\n", 30)
+	check.call("both_missing", null, null, 0)
+	check.call("tmp_partial_only", null, "15", 0)
+	var reads_ok: bool = cases.is_empty()
+
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	var first: bool = RSNivekRelay.write_cursor_file(main_p, tmp_p, 41) == OK \
+		and _read_test_file(main_p) == "41\n" and not FileAccess.file_exists(tmp_p)
+	var second: bool = RSNivekRelay.write_cursor_file(main_p, tmp_p, 42) == OK \
+		and _read_test_file(main_p) == "42\n" and not FileAccess.file_exists(tmp_p) \
+		and RSNivekRelay.read_cursor_file(main_p, tmp_p) == 42
+	_write_test_file(tmp_p, "9") # interrupted earlier write
+	var over_partial: bool = RSNivekRelay.write_cursor_file(main_p, tmp_p, 43) == OK \
+		and _read_test_file(main_p) == "43\n" and not FileAccess.file_exists(tmp_p)
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+
+	# Real paths: persisting leaves no tmp; a leftover complete tmp is folded in.
+	var relay: RSNivekRelay = RS.nivek_relay
+	relay._persist_cursor()
+	var real_clean: bool = _read_test_file(RSNivekRelay._CURSOR_PATH) == str(relay._last_seq) + "\n" \
+		and not FileAccess.file_exists(RSNivekRelay._CURSOR_TMP_PATH)
+	_write_test_file(RSNivekRelay._CURSOR_TMP_PATH, str(relay._last_seq) + "\n")
+	var fresh := RSNivekRelay.new()
+	var loaded: int = fresh._load_cursor()
+	fresh.free()
+	var tidied: bool = loaded == relay._last_seq and not FileAccess.file_exists(RSNivekRelay._CURSOR_TMP_PATH) \
+		and _slots_cursor_file() == str(relay._last_seq)
+
+	_report("relay_cursor_tmp", reads_ok and first and second and over_partial and real_clean and tidied,
+		"read_fallbacks=%s first_write=%s rewrite_existing=%s write_over_partial_tmp=%s real_no_tmp=%s load_folds_tmp=%s (cursor %d)" % [
+		"ok" if reads_ok else ",".join(cases), first, second, over_partial, real_clean, tidied, relay._last_seq])
+
+
+## Relay cheers carrying the same envelope id (the EventSub message id) run
+## RSCustom.on_cheered once (paid_seen key "cheer:<id>", paid_duplicates + 1);
+## cheers without an id (like the direct Twitch path) are never deduped; a
+## power-up with the same id string does not collide with the cheer. In smoke the
+## relay is not the cheer source, so on_cheered is bound to relay.cheered for
+## this check only. Runs = cheered emits minus duplicates skipped. Anonymous
+## cheers, so a run only logs.
+func _test_paid_dedupe_cheer() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var relay: RSNivekRelay = RS.nivek_relay
+	var was_bound: bool = relay.cheered.is_connected(c.on_cheered)
+	if not was_bound:
+		relay.cheered.connect(c.on_cheered)
+	var got: Array[RSTwitchEventData] = []
+	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
+	relay.cheered.connect(grab)
+	var cheer := {"user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "is_anonymous": true, "bits": 100, "message": "smoke"}
+	var pu := {"power_up_id": "smoke", "power_up_title": "smoke_cursor_probe", "bits": 1, "user_login": SMOKE_USER}
+	var dup_before: int = c.paid_duplicates
+
+	var first_seq := _relay_frame("cheer", cheer, "", "smoke-cheer-1")
+	_relay_frame("cheer", cheer, "", "smoke-cheer-1")
+	var same_id_once: bool = got.size() == 2 and c.paid_duplicates - dup_before == 1
+	var ids_ok: bool = got.size() >= 1 and got[0].relay_event_id == "smoke-cheer-1" and got[0].relay_seq == first_seq
+	_relay_frame("cheer", cheer)
+	_relay_frame("cheer", cheer)
+	var no_id_twice: bool = got.size() == 4 and c.paid_duplicates - dup_before == 1
+	# Power-up first, then a cheer with the same id string: not a duplicate.
+	_relay_frame("power_up", pu, "", "smoke-cheer-shared")
+	_relay_frame("cheer", cheer, "", "smoke-cheer-shared")
+	var no_collision: bool = got.size() == 5 and c.paid_duplicates - dup_before == 1
+
+	relay.cheered.disconnect(grab)
+	if not was_bound:
+		relay.cheered.disconnect(c.on_cheered)
+	var runs: int = got.size() - (c.paid_duplicates - dup_before)
+	_report("paid_dedupe_cheer", same_id_once and ids_ok and no_id_twice and no_collision and runs == 4,
+		"same_id_once=%s id_on_data=%s no_id_runs_twice=%s no_cross_kind_collision=%s emits=%d duplicates=%d runs=%d" % [
+		same_id_once, ids_ok, no_id_twice, no_collision, got.size(), c.paid_duplicates - dup_before, runs])
 
 
 # ------------------------- slot machine widget --------------------------------

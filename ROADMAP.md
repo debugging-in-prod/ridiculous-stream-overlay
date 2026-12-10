@@ -254,10 +254,28 @@ Work items:
 - P0.4, paid effects run exactly once:
   - Part 1, done (#38): `RSEffects` registry. Rewards, power-ups and SKUs
     are dispatched as data.
-  - Part 2a, this branch (`feat/relay-event-id-dedupe`): the relay event id
-    reaches handlers (`relay_event_id`/`relay_seq`), paid power-ups and SKUs
-    are deduped by kind + id, and relay events at or below the cursor are
-    skipped.
+  - Part 2a, done (#39): the relay event id reaches handlers
+    (`relay_event_id`/`relay_seq`), paid power-ups and SKUs are deduped by
+    kind + id, and relay events at or below the cursor are skipped.
+  - Part 2a follow-up, this branch (`fix/relay-cursor-hardening`, review
+    findings on #39):
+    - A live event (after `ready`) below the saved cursor means the server's
+      seq is behind ours (DB restore, dev -> prod switch). It is now
+      delivered, the cursor is reset to it with a warning (`cursor_resets`).
+      Replays at or below the cursor before `ready` are still skipped, and a
+      frame re-sent on one connection is skipped by a per-connection
+      high-water seq. Residual: a replay frame arriving after `ready` (nivek
+      doesn't send those) would be delivered; id dedupe still catches paid
+      ones that carry an id.
+    - The cursor file is written atomically (tmp file + rename, with the
+      Windows remove-then-rename fallback), and loading falls back to a
+      complete tmp. The not-covered crash-before-persist case is narrowed: a
+      crash can no longer truncate the cursor to 0 and replay everything; what
+      is left is a crash after an effect ran but before its seq was
+      persisted, which re-delivers that one event.
+    - Relay cheers are deduped by id like power-ups (`cheer:<id>`).
+      `RSSummaryMng._on_cheered` is not deduped and would still double count
+      the bits of a duplicate relay cheer.
   - Part 2b, next: queue paid jumpscares (capped) instead of swallowing them
     under the re-trigger guard, enforce the per-effect cooldown
     (`RSEffects.Entry.cooldown_s`), and add an opt-in shared FIFO with an age

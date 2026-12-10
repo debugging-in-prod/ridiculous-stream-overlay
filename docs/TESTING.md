@@ -342,6 +342,35 @@ process tree (`taskkill /T /F`).
   delivered without touching it. A fresh `RSNivekRelay` (cursor 0, like a
   first connect) delivers a seq-3 frame. That relay shares the cursor file, so
   the check rewrites it from `RS.nivek_relay` and checks it.
+- `relay_cursor_ahead`: the saved cursor is ahead of the server's seq (DB
+  restore, other nivek). The relay is offline, so a reconnect is simulated with
+  `RS.nivek_relay._reset_connection_state()` (what `_on_open` does before the
+  hello). With the cursor at 500 and `ready` received, live frames seq 6
+  (power-up with a new id), 7 (cheer) and 8 (extension) are all delivered,
+  `cursor_resets` goes up by 1 (the warning is logged in the same branch; the
+  smoke logger doesn't capture info/warn prints) and the cursor and its file
+  become 8. Re-sending 8 and 7 on the same connection is skipped
+  (`events_skipped`). After a reconnect, replayed frames 7 and 8 before `ready`
+  (at or below the cursor) are still skipped with no reset, and a live 9 after
+  `ready` is delivered. After another reconnect the per-connection high-water
+  is cleared, so a live 4 after `ready` is treated as a server behind us (reset,
+  delivered), not as a re-sent frame. Cursor, file and connection state are
+  restored afterwards.
+- `relay_cursor_tmp`: `RSNivekRelay.read_cursor_file` / `write_cursor_file`
+  with temp paths in the throwaway data dir. Reads: main valid + partial tmp
+  (no trailing newline) gives main; main missing, empty or garbage + complete
+  tmp gives tmp; a complete larger tmp beats main, a smaller one doesn't; both
+  missing (or only a partial tmp) gives 0. Writes leave `"<seq>\n"` in the file
+  and no tmp behind, including a second write over the existing file (the path
+  that needs remove-then-rename on Windows; Linux renames over it directly) and
+  a write over a leftover partial tmp. Then, on the real cursor file:
+  `_persist_cursor` leaves no tmp, and a fresh relay's `_load_cursor` next to a
+  leftover complete tmp (same value) resumes from it and folds the tmp away.
+- `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
+  for the check only (in smoke the cheer source is twitcher) and feeds anonymous
+  relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
+  data carries `relay_event_id`/`relay_seq`), two cheers without an id both run,
+  and a cheer reusing a power-up's id string is not a duplicate.
 - The slots checks feed nivek relay `slots` frames (the nivek PR #287 payload,
   with a fresh `created_at`) into `RSNivekRelay._on_message`, like
   `relay_ready_and_cursor`, so there is no network and the cursor file is the
@@ -428,7 +457,7 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
-All 41 checks are expected to pass.
+All 44 checks are expected to pass.
 
 ## Turning failures into GitHub issues
 

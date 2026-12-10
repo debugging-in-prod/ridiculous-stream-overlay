@@ -120,8 +120,8 @@ var power_up_effects: RSEffects
 ## Twitch Extension Bits products by SKU (relay only). Gate KEVIN.
 var extension_effects: RSEffects
 ## Paid relay events already handled, keyed "<kind>:<relay_event_id>" (kind =
-## power_up / extension, so the two never collide). Checked first in
-## on_power_up / on_extension_interaction. Channel-point rewards are not deduped
+## power_up / extension / cheer, so they never collide). Checked first in
+## on_power_up / on_extension_interaction / on_cheered. Channel-point rewards are not deduped
 ## here: twitcher already drops repeated EventSub message ids.
 var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Paid relay events skipped as duplicates (same kind + id seen before).
@@ -323,6 +323,11 @@ func on_subscribed(data: RSTwitchEventData):
 	show_event_alert(&"sub", text, EVENT_ALERT_COLOR_SUB)
 func on_cheered(data: RSTwitchEventData):
 	var who := data.display_name if not data.display_name.is_empty() else data.username
+	# Relay cheers carry the EventSub message id; the direct-Twitch path has none
+	# (never a duplicate here, twitcher drops repeated message ids itself).
+	if _paid_duplicate("cheer", data):
+		_log.i("Cheer: %d bits from %s: duplicate id %s (seq %d), skipped" % [data.bits, who, data.relay_event_id, data.relay_seq])
+		return
 	_log.i("Cheer: %d bits from %s (anon=%s)" % [data.bits, who, data.is_anonymous])
 	# Starter reaction so a cheer visibly does something on the overlay. Spawns the
 	# cheerer's name as physics text, roughly scaled by bits. TODO(kevin): art-direct
