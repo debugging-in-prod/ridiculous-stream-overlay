@@ -124,24 +124,29 @@ func refresh_relay_status() -> void:
 #region Overlay toggles
 func _on_ck_chat_notifications_toggled(toggled_on: bool) -> void:
 	RS.settings.chat_notifications_enabled = toggled_on
+	RS.mark_settings_dirty()
 
 
 func _on_ck_names_on_screen_toggled(toggled_on: bool) -> void:
 	RS.settings.names_on_screen_enabled = toggled_on
+	RS.mark_settings_dirty()
 
 
 func _on_ck_event_alerts_toggled(toggled_on: bool) -> void:
 	RS.settings.event_alerts_enabled = toggled_on
+	RS.mark_settings_dirty()
 
 
 ## Slot machine widget for nivek "slots" spins (RSSettings.slots_widget_enabled).
 func _on_ck_slots_widget_toggled(toggled_on: bool) -> void:
 	RS.settings.slots_widget_enabled = toggled_on
+	RS.mark_settings_dirty()
 
 
 ## Kevin's channel-specific triggers (see RSSettings.kevin_channel_extras).
 func _on_ck_kevin_channel_extras_toggled(toggled_on: bool) -> void:
 	RS.settings.kevin_channel_extras = toggled_on
+	RS.mark_settings_dirty()
 
 
 func _on_btn_debug_pressed() -> void:

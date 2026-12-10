@@ -49,6 +49,11 @@ var slots: RSSlots
 
 var wheel_of_random: RSWheelOfRandom
 
+# Debounced settings save (mark_settings_dirty). Created in code in _ready().
+const SETTINGS_SAVE_DELAY_S := 0.75
+var _settings_dirty := false
+var _tmr_settings_save: Timer
+
 @onready var pnls_to_start: Array[Control] = [
 	pnl_chat,
 	pnl_settings,
@@ -62,6 +67,13 @@ signal all_started
 # ================================ INIT ========================================
 func _ready() -> void:
 	print_rich("[color=]=================================== RIDICULOUS STREAM STARTED ===================================")
+	_tmr_settings_save = Timer.new()
+	_tmr_settings_save.name = &"tmr_settings_save"
+	_tmr_settings_save.one_shot = true
+	_tmr_settings_save.wait_time = SETTINGS_SAVE_DELAY_S
+	_tmr_settings_save.process_mode = Node.PROCESS_MODE_ALWAYS
+	_tmr_settings_save.timeout.connect(_flush_settings_save)
+	add_child(_tmr_settings_save)
 	load_settings()
 	await welcome_panel_check()
 	
@@ -240,11 +252,38 @@ func load_settings():
 
 
 func save_settings():
+	# Absorbs any pending debounced save; a failed save stays dirty so the next
+	# change, window close or quit retries it.
+	_settings_dirty = false
+	if _tmr_settings_save:
+		_tmr_settings_save.stop()
 	_log.i("Saving data dir in settings.ini...")
 	RSSettings._config.set_value("RSSettings", "data_dir", RSSettings.data_dir)
 	RSSettings._config.save(RSSettings._CONFIG_PATH)
 	_log.i("Saving settings...")
-	loader.save_settings()
+	if loader.save_settings() != OK:
+		_settings_dirty = true
+
+
+## Call after a UI handler changes RS.settings. Saves settings.tres once the
+## changes stop for SETTINGS_SAVE_DELAY_S (each call restarts the timer).
+func mark_settings_dirty() -> void:
+	_settings_dirty = true
+	if _tmr_settings_save and _tmr_settings_save.is_inside_tree():
+		_tmr_settings_save.start()
+
+
+func _flush_settings_save() -> void:
+	if _settings_dirty:
+		save_settings()
+
+
+func _notification(what: int) -> void:
+	# Window X / Alt+F4 quit without RS.quit(); save pending UI changes first.
+	# Only when dirty, so test exits (get_tree().quit()) and untouched sessions
+	# never write.
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_flush_settings_save()
 
 
 func quit():

@@ -43,13 +43,17 @@ func _on_sl_window_scale_value_changed(value: float) -> void:
 func _on_sl_window_scale_drag_ended(_value_changed: bool) -> void:
 	get_tree().root.content_scale_factor = %sl_window_scale.value
 	RS.settings.app_scale = %sl_window_scale.value
+	RS.mark_settings_dirty()
 
 
 func _on_btn_obs_secret_pressed() -> void:
 	%ln_obs_pass.secret = !%ln_obs_pass.secret
 func _on_ln_obs_pass_text_changed(new_text: String) -> void:
 	RS.settings.obs_websocket_password = new_text
+	RS.mark_settings_dirty()
 func _on_ln_obs_port_text_changed(new_text: String) -> void:
 	RS.settings.obs_websocket_port = int(new_text)
+	RS.mark_settings_dirty()
 func _on_ln_obs_url_text_changed(new_text: String) -> void:
 	RS.settings.obs_websocket_url = new_text
+	RS.mark_settings_dirty()
