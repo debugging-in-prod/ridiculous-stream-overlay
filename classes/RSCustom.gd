@@ -105,8 +105,25 @@ var _slots_seen: Dictionary:
 	get: return RS.slots._slots_seen
 	set(v): RS.slots._slots_seen = v
 
+## Effect tables (see RSEffects), built by _build_effects() in start().
+## Generic channel-point rewards: no channel names, OBS sources, local programs
+## or channel-specific assets. Always on.
+var reward_effects: RSEffects
+## The Cheer! reward. Its title is a setting (cheer_reward_title()), so it is a
+## single entry matched after reward_effects rather than a table key.
+var _cheer_effect: RSEffects.Entry
+## Kevin's channel-specific channel-point rewards (OBS sources, named streamers,
+## Windows paths, local_res assets). Gate KEVIN; matched after Cheer!.
+var kevin_reward_effects: RSEffects
+## Custom Power-ups by title (relay only). Gate KEVIN.
+var power_up_effects: RSEffects
+## Twitch Extension Bits products by SKU (relay only). Gate KEVIN.
+var extension_effects: RSEffects
+
+
 func start():
 	_log.i("Started")
+	_build_effects()
 	RS.twitcher.received_chat_message.connect(on_chat)
 	RS.twitcher.channel_points_redeemed.connect(on_channel_points_redeemed)
 	RS.twitcher.followed.connect(on_followed)
@@ -126,6 +143,55 @@ func start():
 	_prime_jumpscare()
 	# The cheer sprites + applause and the slots sounds are loaded by
 	# RSCheer.start() / RSSlots.start(), called right after this.
+
+# Trigger key -> effect tables. Lambdas resolve RS.physic_scene, RS.alert_scene,
+# etc. when they run, not here. Vetted entries are plain (data) methods: the
+# vetting UI stores the callable and calls it with (data) later. Every other
+# entry is called with (user, data); user is null for power-ups and SKUs.
+# New channel-specific triggers go in kevin_reward_effects or behind
+# RSEffects.GATE_KEVIN.
+func _build_effects() -> void:
+	var r := RSEffects.new(RSEffects.GATE_NONE)
+	r.add("beans", func(_u, d): beans(d.username))
+	r.add("Give advice", give_advice, true)
+	r.add("Get advice", func(_u, d): get_advice(d))
+	r.add("Force raid a random streamer", func(u, d): RS.alert_scene.wheel_of_random_raid(u, d.user_input))
+	r.add("Change Stream Title", change_stream_title, true)
+	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade())
+	r.add("fart", func(_u, _d): play_fart())
+	reward_effects = r
+
+	_cheer_effect = RSEffects.Entry.new(CHEER_REWARD_TITLE, func(_u, _d): cheer())
+
+	var k := RSEffects.new(RSEffects.GATE_KEVIN)
+	k.add("open useless website", func(_u, _d): open_useless_website())
+	k.add("open browser history", func(_u, _d): open_browser_history())
+	k.add("remove the cig break overlay", func(_u, _d): toggle_cig_overlay())
+	k.add("Shut down stream", func(u, d): alert_on_stop_streaming(u, d))
+	k.add("Raid kani_dev", func(u, d): raid_kani(u, d))
+	k.add("Impersonate iRadDev", impersonate_iRad, true)
+	k.add("Do it!", func(_u, _d): play_doit())
+	k.add("Toggle mute mic on stream", func(u, _d): _toggle_mic_mute(u))
+	k.add("Change streamer colour", func(_u, d): change_streamer_colour(d.user_input))
+	k.add("Beer Nye!", func(_u, _d): beer_nye_the_science_guy())
+	k.add("smoke chirp", func(_u, _d): play_smoke_chirp_sound())
+	kevin_reward_effects = k
+
+	var p := RSEffects.new(RSEffects.GATE_KEVIN)
+	# Test power-up: same behavior as the "!b 69" chat command, 11 times over.
+	p.add("A mullion beanz", func(_u, _d): _mullion_beanz())
+	p.add("jumpscare", func(_u, _d): jumpscare_woman())
+	power_up_effects = p
+
+	# (Follow-up: move this map out of code into per-broadcaster config so it's
+	# redistributable.)
+	var x := RSEffects.new(RSEffects.GATE_KEVIN)
+	# Test product: same behavior as the "!b 69" chat command (69 fake beans).
+	x.add("test_beans", func(_u, _d): spawn_fake_beans("", null, PackedStringArray(["69"])))
+	# Bits reward: a centered scary image + a scream (see jumpscare_woman).
+	x.add("jumpscare_woman", func(_u, _d): jumpscare_woman())
+	extension_effects = x
+
 
 func add_commands() -> void:
 	_cmd("add_me", RS.user_mng._on_user_request_add, "Adds you to the known users of the Ridiculous Stream.")
@@ -210,44 +276,27 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 	_log.i("Channel points redeemed. %s -> %s" % [data.username, data.reward_title] )
 	var user: RSUser = await RS.user_mng.get_any_user_from_username(data.username)
 	#if await !RS.no_obs_ws.is_stream_on: chat_on_stream_off(data.username); return
-	# Generic rewards: overlay-only effects with no channel names, OBS sources,
-	# local programs or channel-specific assets.
-	match data.reward_title:
-		"beans": beans(data.username)
-		"Give advice": RS.vetting.custom_rewards_vetting(give_advice, data)
-		"Get advice": get_advice(data)
-		"Force raid a random streamer": RS.alert_scene.wheel_of_random_raid(user, data.user_input)
-		"Change Stream Title": RS.vetting.custom_rewards_vetting(change_stream_title, data)
-		"Granades!": RS.physic_scene.spawn_grenade()
-		"fart": play_fart()
-		_ when data.reward_title == cheer_reward_title(): cheer()
-		_:
-			if RS.settings.kevin_channel_extras:
-				_on_kevin_channel_reward(user, data)
+	# Precedence: generic literal titles, then the Cheer! title (a setting), then
+	# Kevin's titles (only with kevin_channel_extras, read after the await).
+	# Unknown titles do nothing.
+	var title: String = data.reward_title
+	var e: RSEffects.Entry = reward_effects.find(title)
+	if e == null and title == cheer_reward_title():
+		e = _cheer_effect
+	if e == null and RSEffects.gate_open(kevin_reward_effects.gate_for(title)):
+		e = kevin_reward_effects.find(title)
+	if e != null:
+		RSEffects.run(e, user, data)
 
 
-# Kevin's channel-specific channel-point rewards (OBS sources, named streamers,
-# Windows paths, local_res assets). Only reached when kevin_channel_extras is set.
-func _on_kevin_channel_reward(user: RSUser, data: RSTwitchEventData) -> void:
-	match data.reward_title:
-		"open useless website": open_useless_website()
-		"open browser history": open_browser_history()
-		"remove the cig break overlay": toggle_cig_overlay()
-		"Shut down stream": alert_on_stop_streaming(user, data)
-		"Raid kani_dev": raid_kani(user, data)
-		"Impersonate iRadDev": RS.vetting.custom_rewards_vetting(impersonate_iRad, data)
-		"Do it!": play_doit()
-		"Toggle mute mic on stream":
-			if user.username == "trickylady":
-				var messages: Array[String] = [
-					"C'mon Tricky!",
-					"Seems out Tricky has nothing to do in her life. Nothing at all.",
-				]
-				RS.twitcher.chat(messages.pick_random() )
-			RS.no_obs_ws.toggle_mic_mute()
-		"Change streamer colour": change_streamer_colour(data.user_input)
-		"Beer Nye!": beer_nye_the_science_guy()
-		"smoke chirp": play_smoke_chirp_sound()
+func _toggle_mic_mute(user: RSUser) -> void:
+	if user.username == "trickylady":
+		var messages: Array[String] = [
+			"C'mon Tricky!",
+			"Seems out Tricky has nothing to do in her life. Nothing at all.",
+		]
+		RS.twitcher.chat(messages.pick_random() )
+	RS.no_obs_ws.toggle_mic_mute()
 
 
 func on_followed(data: RSTwitchEventData):
@@ -277,51 +326,41 @@ func on_cheered(data: RSTwitchEventData):
 	destructibles_names(data.username, quantity)
 
 # Custom Power-ups arrive via the nivek relay. Dispatch on the power-up's title
-# Exactly like on_channel_points_redeemed does for reward_title. Add a case per power-up
+# through power_up_effects. Add an entry per power-up in _build_effects().
 func on_power_up(data: RSTwitchEventData):
 	_log.i("Power-up: '%s' (%d bits) from %s" % [data.power_up_title, data.bits, data.username])
-	# These titles are Kevin's channel's power-ups.
-	if not RS.settings.kevin_channel_extras:
+	# These titles are Kevin's channel's power-ups (table default gate KEVIN, so
+	# unmapped titles are ignored too while extras are off).
+	if not RSEffects.gate_open(power_up_effects.gate_for(data.power_up_title)):
 		_log.i("Power-up '%s' ignored: kevin_channel_extras is off" % data.power_up_title)
 		return
-	match data.power_up_title:
-		# Test power-up: same behavior as the "!b 69" chat command (69 fake beans).
-		"A mullion beanz":
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-		"jumpscare":
-			jumpscare_woman()
-		_:
-			_log.i("Unmapped power-up '%s' -- add a case in on_power_up()" % data.power_up_title)
+	var e: RSEffects.Entry = power_up_effects.find(data.power_up_title)
+	if e == null:
+		_log.i("Unmapped power-up '%s' -- add an entry in RSCustom._build_effects()" % data.power_up_title)
+		return
+	RSEffects.run(e, null, data)
+
+
+# 11 unawaited "!b 69" spawns, so the 11 coroutines interleave.
+func _mullion_beanz() -> void:
+	for _i: int in 11:
+		spawn_fake_beans("", null, PackedStringArray(["69"]))
 
 # Twitch Extension Bits interactions arrive via the nivek relay. Dispatch on the
-# product SKU, exactly like on_power_up does for power_up_title. Add a case per
-# Bits product defined in the Twitch developer console. (Follow-up: move this map
-# out of code into per-broadcaster config so it's redistributable.)
+# product SKU through extension_effects, like on_power_up does for
+# power_up_title. Add an entry per Bits product defined in the Twitch developer
+# console in _build_effects().
 func on_extension_interaction(data: RSTwitchEventData):
 	_log.i("Extension: sku='%s' (%d bits)" % [data.product_sku, data.bits])
-	# This SKU map is Kevin's extension products.
-	if not RS.settings.kevin_channel_extras:
+	# This SKU map is Kevin's extension products (table default gate KEVIN).
+	if not RSEffects.gate_open(extension_effects.gate_for(data.product_sku)):
 		_log.i("Extension SKU '%s' ignored: kevin_channel_extras is off" % data.product_sku)
 		return
-	match data.product_sku:
-		# Test product: same behavior as the "!b 69" chat command (69 fake beans).
-		"test_beans":
-			spawn_fake_beans("", null, PackedStringArray(["69"]))
-		# Bits reward: a centered scary image + a scream, both cut after 1.5s.
-		"jumpscare_woman":
-			jumpscare_woman()
-		_:
-			_log.i("Unmapped SKU '%s' -- add a case in on_extension_interaction()" % data.product_sku)
+	var e: RSEffects.Entry = extension_effects.find(data.product_sku)
+	if e == null:
+		_log.i("Unmapped SKU '%s' -- add an entry in RSCustom._build_effects()" % data.product_sku)
+		return
+	RSEffects.run(e, null, data)
 
 func add_notification_scene(user: RSUser) -> void:
 	if not RS.settings.chat_notifications_enabled: return

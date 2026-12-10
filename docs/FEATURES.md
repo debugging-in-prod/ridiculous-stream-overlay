@@ -37,14 +37,16 @@ Gated when off:
 - **First chat message of the session** (`RSCustom.on_first_session_message`),
   which depends on OBS reporting the stream as live.
 - **Channel-point rewards** with Kevin-specific titles
-  (`RSCustom._on_kevin_channel_reward`): `open useless website`,
+  (`RSCustom.kevin_reward_effects`): `open useless website`,
   `open browser history`, `remove the cig break overlay`, `Shut down stream`,
   `Raid kani_dev`, `Impersonate iRadDev`, `Do it!`,
   `Toggle mute mic on stream`, `Change streamer colour`, `Beer Nye!`,
   `smoke chirp`.
-- **Custom Power-up titles** (`RSCustom.on_power_up`): `A mullion beanz`,
+- **Custom Power-up titles** (`RSCustom.on_power_up`, table
+  `power_up_effects`): `A mullion beanz`,
   `jumpscare`.
-- **Twitch Extension SKUs** (`RSCustom.on_extension_interaction`):
+- **Twitch Extension SKUs** (`RSCustom.on_extension_interaction`, table
+  `extension_effects`):
   `test_beans`, `jumpscare_woman`.
 
 Still on for everyone: the rewards `beans`, `Give advice`, `Get advice`,
