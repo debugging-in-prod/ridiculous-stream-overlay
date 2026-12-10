@@ -417,7 +417,7 @@ func _test_settings_tmp_fallback() -> void:
 ## load_settings() picks between settings.tres and settings.tmp.tres (both in
 ## the smoke data dir): a main file that loads always wins over any tmp (same
 ## or newer mtime, or truncated but still loadable), and the tmp is used only
-## when the main file is missing or unreadable. The tmp is marked by an unusual
+## when the main file is missing or not an RSSettings. The tmp is marked by an unusual
 ## thanks_min_bits (a non-default value, so the saver writes it). The save-side
 ## rename retry (save_settings) is not covered: making the move fail on purpose
 ## behaves differently on Linux and Windows.
@@ -470,16 +470,13 @@ func _test_settings_tmp_fallback_only() -> void:
 	# Main only -> main.
 	var tmp_removed: bool = DirAccess.remove_absolute(tmp) == OK
 	var main_only: String = pick.call()
-	# Main unreadable (garbage text) next to a good tmp -> tmp.
+	# Main unusable next to a good tmp -> tmp. The main file is a valid resource
+	# that is not an RSSettings (a Gradient), so it loads without parse errors
+	# but fails the 'is RSSettings' check.
 	tmp_saved = tmp_saved and ResourceSaver.save(copy, tmp) == OK
 	var cached: bool = ResourceLoader.has_cached(path)
-	var garbage_written := false
-	var g := FileAccess.open(path, FileAccess.WRITE)
-	if g != null:
-		g.store_string("this is not a resource file\n")
-		g.close()
-		garbage_written = true
-	var main_garbage: String = pick.call()
+	var not_settings_written: bool = ResourceSaver.save(Gradient.new(), path) == OK
+	var main_not_settings: String = pick.call()
 	# Main missing -> tmp.
 	var main_removed: bool = DirAccess.remove_absolute(path) == OK
 	var tmp_only: String = pick.call()
@@ -491,12 +488,12 @@ func _test_settings_tmp_fallback_only() -> void:
 		and reloaded is RSSettings and (reloaded as RSSettings).thanks_min_bits != MARK
 	reloaded = null
 	var ok: bool = main_differs and main_saved and tmp_saved and tmp_is_newer and truncated_loads \
-		and garbage_written and tmp_removed and main_removed \
+		and not_settings_written and tmp_removed and main_removed \
 		and same == "main" and newer == "main" and truncated == "main" and main_only == "main" \
-		and main_garbage == "tmp" and tmp_only == "tmp" and untouched and restored
+		and main_not_settings == "tmp" and tmp_only == "tmp" and untouched and restored
 	_report(NAME, ok,
-		"same_or_newer_tmp->%s(same_mtime=%s) newer_tmp->%s(newer=%s) truncated_tmp->%s(loads=%s) main_only->%s main_garbage->%s(cached=%s) tmp_only->%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
-		same, same_mtime, newer, tmp_is_newer, truncated, truncated_loads, main_only, main_garbage, cached,
+		"same_or_newer_tmp->%s(same_mtime=%s) newer_tmp->%s(newer=%s) truncated_tmp->%s(loads=%s) main_only->%s main_not_settings->%s(cached=%s) tmp_only->%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
+		same, same_mtime, newer, tmp_is_newer, truncated, truncated_loads, main_only, main_not_settings, cached,
 		tmp_only, main_saved and tmp_saved, tmp_removed and main_removed, untouched, restored, in_smoke_dir])
 
 
