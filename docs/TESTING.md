@@ -370,6 +370,12 @@ process tree (`taskkill /T /F`).
   a write over a leftover partial tmp. Then, on the real cursor file:
   `_persist_cursor` leaves no tmp, and a fresh relay's `_load_cursor` next to a
   leftover complete tmp (same value) resumes from it and folds the tmp away.
+- `settings_tmp_newer`: `RSLoader.load_settings` with `settings.tres` and
+  `settings.tmp.tres` in the throwaway data dir (1.2 s waits, since modified
+  times have 1 s resolution): a tmp older than the main file is ignored, a
+  newer one wins, main alone and tmp alone each load; `RS.settings` is
+  untouched and `save_settings` restores the file. The save-side rename retry
+  is not covered: forcing the move to fail behaves differently per OS.
 - `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
   for the check only (in smoke the cheer source is twitcher) and feeds anonymous
   relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
@@ -573,10 +579,13 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   screen to `region(lower_right)`. Layout: the config panel's minimum width is
   no wider than the window and its x is >= 0 (no left-clipped rows), and the
   window's natural height (`natural_height`, measured after layout) is at
-  least `content_height()`.
+  least `content_height()`. The scroll container scrolls horizontally on AUTO
+  (wider content from display or font scaling stays reachable), and the
+  content's minimum width fits the scroll viewport width, so the normal size
+  shows no horizontal scrollbar.
 
-All 56 checks are expected to pass (56 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 56 features OK`).
+All 57 checks are expected to pass (57 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 57 features OK`).
 
 ## Turning failures into GitHub issues
 

@@ -257,6 +257,7 @@ func _run() -> void:
 	await _test_config_window()
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
+	await _test_settings_tmp_newer()
 	_test_settings_obs_port_invalid()
 	await _test_overlay_mode()
 	await _test_panels()
@@ -410,6 +411,61 @@ func _test_settings_tmp_fallback() -> void:
 		and not RS._settings_dirty
 	_report("settings_tmp_fallback", tmp_saved and removed and recovered and untouched and restored,
 		"tmp_saved=%s removed=%s recovered=%s untouched=%s restored=%s" % [tmp_saved, removed, recovered, untouched, restored])
+
+
+## load_settings() picks between settings.tres and settings.tmp.tres (both in
+## the smoke data dir): an older tmp is ignored, a newer one wins, the main file
+## alone loads, and a tmp alone loads. Modified times have 1 s resolution, hence
+## the waits. The save-side rename retry (save_settings) is not covered: making
+## the move fail on purpose behaves differently on Linux and Windows.
+func _test_settings_tmp_newer() -> void:
+	_begin()
+	var path := RSSettings.get_settings_filepath()
+	var tmp := path.get_basename() + ".tmp.tres"
+	var in_smoke_dir: bool = _in_smoke_dir(path)
+	if not in_smoke_dir:
+		_report("settings_tmp_newer", false, "settings path not in the smoke data dir: %s" % path)
+		return
+	var marker: bool = not RS.settings.kevin_channel_extras
+	var copy := RS.settings.duplicate() as RSSettings
+	copy.kevin_channel_extras = marker
+	var pick := func() -> String:
+		var s: RSSettings = RS.loader.load_settings(null)
+		if s == null:
+			return "null"
+		return "tmp" if s.kevin_channel_extras == marker else "main"
+
+	# Older tmp: written, then the main file 1.2 s later -> main.
+	var tmp_saved: bool = ResourceSaver.save(copy, tmp) == OK
+	await _wait(1.2)
+	var main_saved: bool = ResourceSaver.save(RS.settings, path) == OK
+	var t_old: int = FileAccess.get_modified_time(tmp)
+	var t_main: int = FileAccess.get_modified_time(path)
+	var older: String = pick.call()
+	# Newer tmp: rewritten 1.2 s after the main file -> tmp.
+	await _wait(1.2)
+	tmp_saved = tmp_saved and ResourceSaver.save(copy, tmp) == OK
+	var t_new: int = FileAccess.get_modified_time(tmp)
+	var newer: String = pick.call()
+	# Main only -> main.
+	var tmp_removed: bool = DirAccess.remove_absolute(tmp) == OK
+	var main_only: String = pick.call()
+	# Tmp only -> tmp.
+	tmp_saved = tmp_saved and ResourceSaver.save(copy, tmp) == OK
+	var main_removed: bool = DirAccess.remove_absolute(path) == OK
+	var tmp_only: String = pick.call()
+	var untouched: bool = RS.settings.kevin_channel_extras != marker
+	# Restore: rewrite settings.tres from RS.settings; the rename consumes the tmp.
+	RS.save_settings()
+	var restored: bool = FileAccess.file_exists(path) and not FileAccess.file_exists(tmp)
+	var times_ok: bool = t_old < t_main and t_new > t_main
+	var ok: bool = tmp_saved and main_saved and tmp_removed and main_removed and times_ok \
+		and older == "main" and newer == "tmp" and main_only == "main" and tmp_only == "tmp" \
+		and untouched and restored
+	_report("settings_tmp_newer", ok,
+		"older_tmp->%s newer_tmp->%s main_only->%s tmp_only->%s mtimes(tmp_old %d main %d tmp_new %d)=%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
+		older, newer, main_only, tmp_only, t_old, t_main, t_new, times_ok, tmp_saved and main_saved,
+		tmp_removed and main_removed, untouched, restored, in_smoke_dir])
 
 
 ## An empty or invalid OBS port field keeps the previous port and doesn't mark
@@ -2693,11 +2749,20 @@ func _test_thanks_settings() -> void:
 	# layout fits the content. Minimum sizes only, so it holds headless and hidden.
 	var pnl := wc.get_node(^"pnl_config") as Control
 	var pnl_min_w: float = pnl.get_combined_minimum_size().x
-	var width_ok: bool = pnl_min_w <= wc.size.x and pnl.position.x >= 0.0
+	# Wider content (display/font scaling) scrolls sideways instead of clipping,
+	# and at the normal size it fits, so no horizontal scrollbar shows.
+	var h_auto: bool = wc.scr_config.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO \
+		and wc.scr_config.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO
+	var content_min_w: float = wc.content_min_width()
+	var view_w: float = wc.scroll_viewport_width()
+	var fits_w: bool = view_w > 0.0 and content_min_w <= view_w
+	var hbar_visible: bool = wc.scr_config.get_h_scroll_bar().visible
+	var width_ok: bool = pnl_min_w <= wc.size.x and pnl.position.x >= 0.0 and h_auto and fits_w
 	var content_h: int = wc.content_height()
 	var height_ok: bool = wc.natural_height > 0 and wc.natural_height >= content_h
-	marks.append("width=%s(min %d win %d x %.1f) height=%s(natural %d content %d)" % [
-		width_ok, int(pnl_min_w), wc.size.x, pnl.position.x, height_ok, wc.natural_height, content_h])
+	marks.append("width=%s(min %d win %d x %.1f) height=%s(natural %d content %d) h_scroll_auto=%s content_min_w=%.1f scroll_view_w=%.1f fits=%s hbar_visible=%s" % [
+		width_ok, int(pnl_min_w), wc.size.x, pnl.position.x, height_ok, wc.natural_height, content_h,
+		h_auto, content_min_w, view_w, fits_w, hbar_visible])
 
 	t.hide_now()
 	var idle_after: bool = await _thanks_idle()

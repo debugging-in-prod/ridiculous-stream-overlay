@@ -166,6 +166,10 @@ Done so far: removed the unused chat-format helper (`RSPnlChat.format_msg`,
 `set_click_through` (PR #23). `test/` (manual developer scripts) and `tests/`
 (automated, wrapper-isolated) stay separate, and `docs/TESTING.md` lists what
 each `test/` file is and what a `--script` run needs to stay offline (this PR).
+Post-thanks cleanup (`fix/post-thanks-cleanup`): the config window scrolls
+sideways when scaling makes it too wide, the late height fit no longer moves a
+window the user dragged, `load_settings` prefers a newer `settings.tmp.tres`,
+and smoke covers both (`thanks_settings` width fields, `settings_tmp_newer`).
 
 Candidates (pick what is cheap; skip anything that grows):
 - Resolve the two chat limits: `RSSettings.max_messages_in_chat` (100) is

@@ -15,6 +15,17 @@ var _profile_pic_cache_dir: String:
 func load_settings(p_default: RSSettings = null) -> RSSettings:
 	var path_to_settings_file := RSSettings.get_settings_filepath()
 	if FileAccess.file_exists(path_to_settings_file):
+		# A tmp file only survives a save whose final move failed (see
+		# save_settings), so one at least as new as the main file holds the latest
+		# settings. Modified times have 1 s resolution, hence >=. An older or
+		# unreadable tmp is ignored and the main file is used.
+		var tmp_path := _settings_tmp_filepath()
+		if FileAccess.file_exists(tmp_path) \
+				and FileAccess.get_modified_time(tmp_path) >= FileAccess.get_modified_time(path_to_settings_file):
+			var newer_tmp := _load_settings_tmp()
+			if newer_tmp != null:
+				_log.w("[load_settings] %s is newer than %s, using it" % [tmp_path, path_to_settings_file])
+				return newer_tmp
 		var loaded_settings = ResourceLoader.load(path_to_settings_file)
 		if loaded_settings == null:
 			_log.w("[load_settings] Failed to load settings or was null: %s" % [path_to_settings_file])
@@ -79,7 +90,9 @@ func _load_settings_tmp() -> RSSettings:
 	var tmp_path := _settings_tmp_filepath()
 	if not FileAccess.file_exists(tmp_path):
 		return null
-	var loaded = ResourceLoader.load(tmp_path)
+	# Bypass the resource cache: the tmp file is rewritten on every save, and a
+	# cached copy from an earlier load would hide the new contents.
+	var loaded = ResourceLoader.load(tmp_path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	if loaded is RSSettings:
 		_log.w("[load_settings] Recovered settings from %s" % [tmp_path])
 		return loaded
