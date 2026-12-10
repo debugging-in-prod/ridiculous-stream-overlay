@@ -260,6 +260,55 @@ Shown at boot (config mode). Closing it enters overlay mode
 
 ---
 
+## Viewer thanks (RSThanks)
+
+`classes/RSThanks.gd`, created in code under Modules by
+`RSMain.start_everything` (`RS.thanks`). Generic (not behind
+`kevin_channel_extras`, although the power-ups and SKUs it credits are).
+
+- What: a short banner, `<name> cheered!` or `<name> unleashed <label>!`, with
+  a second line `Thank you!`. Pops in (scale + fade), holds, fades out. No sound,
+  never the Bits amount.
+- Who is credited (hooks in `RSCustom`, after the relay-id dedupe, so a
+  duplicate id never makes a second banner):
+  - cheers (`on_cheered`, relay or direct Twitch path). Anonymous cheers read
+    `Anonymous`. Cheers below `thanks_min_bits` get no banner.
+  - power-ups (`on_power_up`) and extension SKUs (`on_extension_interaction`),
+    credited when their effect starts: the entry's run callable credits first
+    (`RSCustom._add_paid` / `_thanks_first`), so a queued jumpscare's banner
+    comes when that scare starts, not while the earlier one shows. Unmapped,
+    gate-closed or dropped purchases never run, so they get no banner. The label
+    is the entry's `Entry.label`: `mullion beanz` ("A mullion beanz"),
+    `a jumpscare` ("jumpscare" and "jumpscare_woman"), `beans` ("test_beans").
+    Extension purchases always read `A viewer`.
+  - Not channel-point redemptions, not slots.
+  - Replays after a restart are credited like live events.
+- Names: `RSSlots.slots_clean_text` (control, zero-width and bidi characters
+  dropped, trimmed, cut to 24 chars with an ellipsis); empty -> `A viewer`.
+- Queue: its own `RSEffects.Queue` `"thanks"`, one banner at a time, at most 8
+  waiting, 0.2 s gap, no age skip (at the default 3.5 s a full queue clears in
+  about 33 s), the newest credit beyond the cap dropped (queue warning). It is
+  separate from the paid jumpscare queue, so a banner never delays or skips a
+  paid effect.
+- Where: its own CanvasLayer (103: above event alerts 100, cheerleaders 101 and
+  slots 102; below the jumpscare 128), a 900x120 box 48 px above the bottom edge.
+  `bottom_center` (default) is centred, `lower_right` is 48 px from the right
+  edge. At 1920x1080: (510, 912) and (972, 912), y 912..1032, clear of the
+  event alerts (top band, y 80..440) and the slots corner (y 0..346). It draws
+  over the cheerleaders when both show. It never evicts an event alert.
+- Settings (config window, below "Kevin channel extras"; each change calls
+  `RS.mark_settings_dirty()`): `thanks_enabled` (on), `thanks_position`
+  (`bottom_center`), `thanks_duration_s` (3.5, clamped 2..8), `thanks_min_bits`
+  (0), and a Preview button (`RS.thanks.preview()`, shows a sample banner even
+  when the banner is off). The window content scrolls vertically (a
+  `ScrollContainer` built in `win_config.gd`) when the boot fit makes the
+  window shorter than its rows.
+- Counters (read by tests): `shown`, `credited`, `suppressed` (off or below min
+  Bits), `dropped` (= `queue.dropped`).
+- Headless: covered by `thanks_banner`, `thanks_queue`, `thanks_paid_hooks` and
+  `thanks_settings` (see [TESTING.md](TESTING.md)). By eye: the look of the pop
+  and the text on a real overlay.
+
 ## Manual by-eye checklist
 
 Run the overlay for real (not headless), with a desktop and something busy

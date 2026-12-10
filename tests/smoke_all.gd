@@ -249,6 +249,10 @@ func _run() -> void:
 	_report("boot", relay_off and twitch_off and RS.cheer_source() == RS.twitcher,
 		"relay_enabled=%s twitch_connected=%s cheer_source=%s" % [not relay_off, not twitch_off, RS.cheer_source().name])
 	var user := _inject_smoke_user()
+	# The viewer thanks banner (RSThanks, on by default) stays off for the checks
+	# that predate it, so they run exactly as before; the thanks_* checks at the
+	# end turn it on themselves.
+	RS.settings.thanks_enabled = false
 
 	await _test_config_window()
 	await _test_settings_autosave()
@@ -315,6 +319,13 @@ func _run() -> void:
 	if zero_g_started:
 		await _test_zero_g_restored()
 	await _test_menu_nuke()
+
+	# --- viewer thanks banner (RSThanks); last, so its cheer name bodies and
+	# banners can't touch the checks above ---
+	await _test_thanks_banner()
+	await _test_thanks_queue()
+	await _test_thanks_paid_hooks()
+	await _test_thanks_settings()
 
 	_finish()
 
@@ -2312,3 +2323,385 @@ func _test_menu_nuke() -> void:
 	var laser_gone: bool = not is_instance_valid(RS.physic_scene.laser_scene) or RS.physic_scene.laser_scene.is_queued_for_deletion()
 	_report("menu_nuke", nuking and cleared and laser_gone, "is_nuking=%s bodies %d -> %d fire_shown=%s laser_freed=%s" % [
 		nuking, before, RS.physic_scene.bodies.get_child_count(), fire, laser_gone])
+
+
+# ============================ viewer thanks ===================================
+# RSThanks (RS.thanks): banners are shortened with RSThanks.seconds_override.
+# Each check saves the thanks_* settings it changes and restores them.
+
+## Live thanks banners: CanvasLayers in RSThanks.THANKS_GROUP not being freed.
+func _thanks_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(RSThanks.THANKS_GROUP):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+func _thanks_idle(timeout_s: float = 10.0) -> bool:
+	return await _until(func(): return not RS.thanks.queue.is_busy() and _thanks_layers().is_empty(), timeout_s)
+
+
+func _thanks_save() -> Dictionary:
+	var s: RSSettings = RS.settings
+	return {"thanks_enabled": s.thanks_enabled, "thanks_position": s.thanks_position,
+		"thanks_duration_s": s.thanks_duration_s, "thanks_min_bits": s.thanks_min_bits,
+		"kevin_channel_extras": s.kevin_channel_extras}
+
+
+func _thanks_restore(saved: Dictionary) -> void:
+	for k: String in saved:
+		RS.settings.set(k, saved[k])
+	RS.thanks.seconds_override = 0.0
+
+
+## True if `path` is inside RSO_SMOKE_DATA_DIR (case-insensitive on Windows).
+func _in_smoke_dir(path: String) -> bool:
+	var root := OS.get_environment("RSO_SMOKE_DATA_DIR").replace("\\", "/").trim_suffix("/")
+	var p := path.replace("\\", "/")
+	if root.is_empty():
+		return false
+	if OS.get_name() == "Windows":
+		return p.to_lower().begins_with(root.to_lower())
+	return p.begins_with(root)
+
+
+## preview() shows "viewer123 unleashed Beans!" + "Thank you!" on its own
+## click-through layer and hides after the duration; names are sanitised and
+## cut (RSSlots.slots_clean_text, 24 chars); "Anonymous" / "A viewer" texts;
+## both presets sit inside the viewport and clear of the event-alert band and
+## the slots corner (1920x1080 and 1280x720), and the live banner is placed at
+## region() of the current viewport.
+func _test_thanks_banner() -> void:
+	var idle_before: bool = await _thanks_idle()
+	_begin()
+	var t: RSThanks = RS.thanks
+	var saved := _thanks_save()
+	RS.settings.thanks_enabled = true
+	RS.settings.thanks_position = RSThanks.PRESET_BOTTOM_CENTER
+	t.seconds_override = 0.8
+
+	var t0 := Time.get_ticks_msec()
+	t.preview()
+	var showing: bool = await _until(func(): return t.is_showing(), 1.0)
+	var preview_text := t.current_text()
+	var layers := _thanks_layers()
+	var text_ok: bool = showing and preview_text == "viewer123 unleashed Beans!" and layers.size() == 1
+	var line_ok := false
+	var click_through := false
+	var placed := false
+	if layers.size() == 1:
+		var root := layers[0].get_node_or_null("thanks_root") as Control
+		var lb_line := layers[0].find_child("lb_thanks_line", true, false) as Label
+		line_ok = lb_line != null and lb_line.text == RSThanks.THANKS_LINE
+		click_through = root != null and root.mouse_filter == Control.MOUSE_FILTER_IGNORE and not root.is_in_group("UI") \
+			and (layers[0] as CanvasLayer).layer == RSThanks.THANKS_LAYER
+		placed = root != null and root.position.is_equal_approx(t.current_region().position)
+	var hidden: bool = await _until(func(): return not t.is_showing() and _thanks_layers().is_empty(), 2.0)
+	var held_s := (Time.get_ticks_msec() - t0) / 1000.0
+	var hide_ok: bool = hidden and held_s >= 0.7 and t.current_text() == ""
+
+	# Sanitising + truncation, through the queue: bidi / zero-width / control
+	# characters dropped, trimmed, cut to 23 chars + an ellipsis.
+	var odd := String.chr(0x202e) + "  Evil" + String.chr(0x200b) + "Name" + "x".repeat(40) + String.chr(0x07) + " "
+	var odd_want := "EvilName" + "x".repeat(15) + String.chr(0x2026) + " cheered!"
+	t.seconds_override = 0.3
+	t.credit(RSThanks.KIND_CHEER, odd, "", 100)
+	await _until(func(): return t.is_showing(), 1.0)
+	var odd_got := t.current_text()
+	var sanitised: bool = odd_got == odd_want
+	var texts_ok: bool = RSThanks.banner_text(RSThanks.KIND_CHEER, RSThanks.ANONYMOUS, "") == "Anonymous cheered!" \
+		and RSThanks.banner_text(RSThanks.KIND_EXTENSION, "", "Jumpscare") == "A viewer unleashed Jumpscare!" \
+		and RSThanks.banner_text(RSThanks.KIND_EXTENSION, "SomeName", "Jumpscare") == "A viewer unleashed Jumpscare!" \
+		and RSThanks.banner_text(RSThanks.KIND_POWER_UP, " " + String.chr(0x200b) + " ", "Beans") == "A viewer unleashed Beans!"
+
+	# Regions: inside the viewport, clear of the alert band and the slots glow.
+	var regions_ok := true
+	var region_desc: PackedStringArray = []
+	for vp: Vector2 in [Vector2(1920, 1080), Vector2(1280, 720)]:
+		var alerts := Rect2(0.0, RSEventAlerts.EVENT_ALERT_TOP, vp.x,
+			RSEventAlerts.EVENT_ALERT_MAX_SLOTS * RSEventAlerts.EVENT_ALERT_SPACING)
+		var glow: Rect2 = RSSlots.slots_layout(vp)["glow"]
+		for p: String in RSThanks.PRESETS:
+			var r := RSThanks.region(p, vp)
+			var ok_r: bool = Rect2(Vector2.ZERO, vp).encloses(r) and not r.intersects(alerts) and not r.intersects(glow)
+			regions_ok = regions_ok and ok_r
+			if vp.x == 1920.0:
+				region_desc.append("%s=(%d,%d %dx%d)" % [p, int(r.position.x), int(r.position.y), int(r.size.x), int(r.size.y)])
+	var idle_after: bool = await _thanks_idle()
+	_thanks_restore(saved)
+	_report("thanks_banner", idle_before and text_ok and line_ok and click_through and placed and hide_ok \
+		and sanitised and texts_ok and regions_ok and idle_after,
+		"preview='%s' thanks_line=%s click_through=%s placed=%s hidden_after=%.1fs(%s) sanitised='%s'(%s) anon/no_name_texts=%s regions_clear=%s %s idle=%s" % [
+		preview_text, line_ok, click_through, placed, held_s, hide_ok, odd_got, sanitised, texts_ok, regions_ok,
+		" ".join(region_desc), idle_after])
+
+
+## A burst of 3 credits shows in order, one banner at a time. A burst of
+## QUEUE_CAP + 2 = 10: one shows, 8 wait, the 10th is dropped (dropped + 1,
+## named in queue.last_dropped_desc); the 9 accepted all show; then idle.
+func _test_thanks_queue() -> void:
+	var idle_before: bool = await _thanks_idle()
+	_begin()
+	var t: RSThanks = RS.thanks
+	var saved := _thanks_save()
+	RS.settings.thanks_enabled = true
+	t.seconds_override = 0.25
+	var seen: Array[String] = []
+	var grab := func(text: String) -> void: seen.append(text)
+	t.banner_shown.connect(grab)
+
+	var shown0 := t.shown
+	var acc3 := 0
+	for who: String in ["first", "second", "third"]:
+		if t.credit(RSThanks.KIND_POWER_UP, who, "Probe"):
+			acc3 += 1
+	var max_live := 0
+	var deadline := Time.get_ticks_msec() + 6000
+	while (t.queue.is_busy() or not _thanks_layers().is_empty()) and Time.get_ticks_msec() < deadline:
+		max_live = maxi(max_live, _thanks_layers().size())
+		await get_tree().process_frame
+	var want3: Array[String] = ["first unleashed Probe!", "second unleashed Probe!", "third unleashed Probe!"]
+	var order_ok: bool = acc3 == 3 and seen == want3 and max_live == 1 and t.shown - shown0 == 3
+
+	seen.clear()
+	t.seconds_override = 0.1
+	var burst := RSThanks.QUEUE_CAP + 2
+	var dropped0 := t.dropped
+	var shown1 := t.shown
+	var accepted := 0
+	for i in burst:
+		if t.credit(RSThanks.KIND_POWER_UP, "v%d" % (i + 1), "Probe"):
+			accepted += 1
+	var waiting_full: bool = t.queue.waiting_count() == RSThanks.QUEUE_CAP
+	var drop_ok: bool = accepted == burst - 1 and t.dropped - dropped0 == 1 \
+		and t.queue.last_dropped_desc.contains("v%d unleashed" % burst)
+	var idle_after: bool = await _thanks_idle(burst * 1.0 + 3.0)
+	var all_shown: bool = t.shown - shown1 == burst - 1 and seen.size() == burst - 1 \
+		and seen[0] == "v1 unleashed Probe!" and seen[seen.size() - 1] == "v%d unleashed Probe!" % (burst - 1)
+	t.banner_shown.disconnect(grab)
+	_thanks_restore(saved)
+	_report("thanks_queue", idle_before and order_ok and waiting_full and drop_ok and all_shown and idle_after,
+		"burst3_in_order=%s max_on_screen=%d burst%d accepted=%d waiting_at_cap=%s dropped=%d all_shown=%s idle=%s" % [
+		order_ok, max_live, burst, accepted, waiting_full, t.dropped - dropped0, all_shown, idle_after])
+
+
+## Through real relay frames (kevin extras on): a mapped power-up with an id is
+## credited once with its registry label, the same id again is not; an
+## extension SKU reads "A viewer"; a cheer id twice -> one banner; an anonymous
+## cheer reads "Anonymous"; gate closed -> the power-up isn't credited; banner
+## off -> the effect still runs but no banner; thanks_min_bits filters a small
+## cheer and lets a bigger one through. A named cheer reads "<name> cheered!".
+## The real paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman") show
+## their friendly label, never the raw key, and the queued one is credited only
+## when its scare starts. No banner shows a Bits amount.
+func _test_thanks_paid_hooks() -> void:
+	var idle_before: bool = await _thanks_idle()
+	await _settle()
+	_begin()
+	var t: RSThanks = RS.thanks
+	var c: RSCustom = RS.custom
+	var saved := _thanks_save()
+	RS.settings.thanks_enabled = true
+	RS.settings.thanks_min_bits = 0
+	RS.settings.kevin_channel_extras = true
+	t.seconds_override = 0.1
+	const PROBE := "smoke_thanks_probe"
+	const LABEL := "Smoke Probe"
+	var runs := {"power_up": 0, "extension": 0}
+	# Added like the real paid entries (_add_paid): credited when the run starts.
+	c._add_paid(c.power_up_effects, RSThanks.KIND_POWER_UP, PROBE, LABEL, func(_u, _d): runs["power_up"] += 1)
+	c._add_paid(c.extension_effects, RSThanks.KIND_EXTENSION, PROBE, LABEL, func(_u, _d): runs["extension"] += 1)
+	var seen: Array[String] = []
+	var grab := func(text: String) -> void: seen.append(text)
+	t.banner_shown.connect(grab)
+	# In smoke the relay is not the cheer source: bind on_cheered to it for this
+	# check only (as in paid_dedupe_cheer).
+	var relay: RSNivekRelay = RS.nivek_relay
+	var was_bound: bool = relay.cheered.is_connected(c.on_cheered)
+	if not was_bound:
+		relay.cheered.connect(c.on_cheered)
+	var pu := {"power_up_id": "smoke", "power_up_title": PROBE, "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	var ext := {"product_sku": PROBE, "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	# Anonymous cheers; the one named cheer (below) turns the name text off.
+	var anon := {"user_login": "", "user_name": "", "is_anonymous": true, "bits": 100, "message": "smoke"}
+	var steps: PackedStringArray = []
+
+	var n0 := t.credited
+	_relay_frame("power_up", pu, "", "smoke-thanks-pu-1")
+	_relay_frame("power_up", pu, "", "smoke-thanks-pu-1")
+	var pu_once: bool = t.credited - n0 == 1 and runs["power_up"] == 1
+	steps.append("power_up_id_twice=%s" % pu_once)
+
+	n0 = t.credited
+	_relay_frame("extension", ext, "", "smoke-thanks-ext-1")
+	var ext_ok: bool = t.credited - n0 == 1 and runs["extension"] == 1
+	steps.append("extension=%s" % ext_ok)
+
+	n0 = t.credited
+	_relay_frame("cheer", anon, "", "smoke-thanks-cheer-1")
+	_relay_frame("cheer", anon, "", "smoke-thanks-cheer-1")
+	var cheer_once: bool = t.credited - n0 == 1
+	steps.append("cheer_id_twice=%s" % cheer_once)
+
+	n0 = t.credited
+	_relay_frame("cheer", anon)
+	var anon_ok: bool = t.credited - n0 == 1
+	steps.append("anonymous=%s" % anon_ok)
+
+	n0 = t.credited
+	RS.settings.kevin_channel_extras = false
+	_relay_frame("power_up", pu, "", "smoke-thanks-pu-gated")
+	var gated_ok: bool = t.credited - n0 == 0 and runs["power_up"] == 1
+	RS.settings.kevin_channel_extras = true
+	steps.append("gate_off_not_credited=%s" % gated_ok)
+
+	n0 = t.credited
+	var sup0 := t.suppressed
+	RS.settings.thanks_enabled = false
+	_relay_frame("power_up", pu, "", "smoke-thanks-pu-off")
+	var off_ok: bool = t.credited - n0 == 0 and t.suppressed - sup0 == 1 and runs["power_up"] == 2
+	RS.settings.thanks_enabled = true
+	steps.append("disabled_effect_only=%s" % off_ok)
+
+	n0 = t.credited
+	RS.settings.thanks_min_bits = 500
+	_relay_frame("cheer", anon) # 100 bits: below the minimum
+	var small_filtered: bool = t.credited - n0 == 0
+	var big := anon.duplicate()
+	big["bits"] = 600
+	_relay_frame("cheer", big)
+	var big_ok: bool = t.credited - n0 == 1
+	steps.append("min_bits_filters=%s/%s" % [small_filtered, big_ok])
+	RS.settings.thanks_min_bits = 0
+
+	# A named cheer through on_cheered. Its name text (destructibles_names) is
+	# skipped with the existing names_on_screen_enabled switch: that label
+	# renderer has no texture headless. The banner is credited before it.
+	var names_was: bool = RS.settings.names_on_screen_enabled
+	RS.settings.names_on_screen_enabled = false
+	n0 = t.credited
+	var named := {"user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "is_anonymous": false, "bits": 100, "message": "smoke"}
+	_relay_frame("cheer", named, "", "smoke-thanks-cheer-named")
+	var named_ok: bool = t.credited - n0 == 1
+	RS.settings.names_on_screen_enabled = names_was
+
+	# The REAL paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman"),
+	# shortened with jumpscare_seconds_override. Credited when each scare starts:
+	# the power-up at once, the SKU (queued behind it) only when its turn comes.
+	var q: RSEffects.Queue = c.jumpscare_queue
+	var js_idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 5.0)
+	c.jumpscare_seconds_override = 0.2
+	n0 = t.credited
+	var js_pu := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	var js_sku := {"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	_relay_frame("power_up", js_pu, "", "smoke-thanks-js-pu")
+	_relay_frame("extension", js_sku, "", "smoke-thanks-js-sku")
+	# (Normally at once; _until only covers the queue's gap after an earlier scare.)
+	var js_n0: int = n0
+	await _until(func(): return t.credited - js_n0 >= 1, 3.0)
+	var real_pu_ok: bool = t.credited - n0 == 1 and q.waiting_count() == 1
+	var js_drained: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 5.0)
+	var real_sku_ok: bool = js_idle and js_drained and t.credited - n0 == 2
+	c.jumpscare_seconds_override = 0.0
+
+	var idle_after: bool = await _thanks_idle()
+	var want: Array[String] = ["RsoSmokeUser unleashed Smoke Probe!", "A viewer unleashed Smoke Probe!",
+		"Anonymous cheered!", "Anonymous cheered!", "Anonymous cheered!", "RsoSmokeUser cheered!",
+		"RsoSmokeUser unleashed a jumpscare!", "A viewer unleashed a jumpscare!"]
+	var texts_ok: bool = seen == want
+	var raw_key_absent := true
+	for s: String in seen:
+		if s.contains("jumpscare_woman") or s.contains("unleashed jumpscare!"):
+			raw_key_absent = false
+	var no_bits := true
+	for s: String in seen:
+		if s.contains("100") or s.contains("600") or s.to_lower().contains("bits"):
+			no_bits = false
+	t.banner_shown.disconnect(grab)
+	if not was_bound:
+		relay.cheered.disconnect(c.on_cheered)
+	c.power_up_effects._entries.erase(PROBE)
+	c.extension_effects._entries.erase(PROBE)
+	_thanks_restore(saved)
+	_report("thanks_paid_hooks", idle_before and pu_once and ext_ok and cheer_once and anon_ok and gated_ok and off_ok \
+		and small_filtered and big_ok and texts_ok and no_bits and idle_after \
+		and named_ok and real_pu_ok and real_sku_ok and raw_key_absent,
+		"%s texts=%s no_bits_shown=%s idle=%s named_cheer=%s real_power_up_credited_at_start=%s real_sku_credited_when_run=%s raw_key_absent=%s" % [
+		" ".join(steps), seen, no_bits, idle_after, named_ok, real_pu_ok, real_sku_ok, raw_key_absent])
+
+
+## Each config-panel control sets its RSSettings field and marks settings dirty
+## (debounced save pending, no direct save: RS.save_settings() would clear the
+## dirty flag), and the settings file lives in the smoke data dir. The position
+## preset moves a banner that is showing to the new region. The Preview button
+## shows a banner.
+func _test_thanks_settings() -> void:
+	var idle_before: bool = await _thanks_idle()
+	_begin()
+	var t: RSThanks = RS.thanks
+	var wc: RSWinConfig = RS.win_config
+	var saved := _thanks_save()
+	var in_smoke_dir: bool = _in_smoke_dir(RSSettings.get_settings_filepath())
+	var controls: bool = wc.ck_thanks != null and wc.opt_thanks_position != null and wc.sp_thanks_duration != null \
+		and wc.sp_thanks_min_bits != null and wc.btn_thanks_preview != null
+	var marks: PackedStringArray = []
+	# Dirty and the debounce timer running right after the call = marked, not saved.
+	var pending := func() -> bool: return RS._settings_dirty and not RS._tmr_settings_save.is_stopped()
+
+	RS._settings_dirty = false
+	wc._on_ck_thanks_toggled(false)
+	var toggle_ok: bool = RS.settings.thanks_enabled == false and pending.call()
+	wc._on_ck_thanks_toggled(true)
+	toggle_ok = toggle_ok and RS.settings.thanks_enabled == true
+	marks.append("toggle=%s" % toggle_ok)
+
+	RS._settings_dirty = false
+	wc._on_sp_thanks_duration_changed(5.0)
+	var dur_ok: bool = is_equal_approx(RS.settings.thanks_duration_s, 5.0) and pending.call()
+	wc._on_sp_thanks_duration_changed(20.0)
+	dur_ok = dur_ok and is_equal_approx(RS.settings.thanks_duration_s, RSThanks.DURATION_MAX_S)
+	marks.append("duration=%s" % dur_ok)
+
+	RS._settings_dirty = false
+	wc._on_sp_thanks_min_bits_changed(250.0)
+	var bits_ok: bool = RS.settings.thanks_min_bits == 250 and pending.call()
+	marks.append("min_bits=%s" % bits_ok)
+
+	# Position: a banner showing at bottom_center moves when lower_right is picked.
+	t.seconds_override = 1.5
+	RS._settings_dirty = false
+	wc._on_opt_thanks_position_selected(0)
+	var pos_ok: bool = RS.settings.thanks_position == RSThanks.PRESET_BOTTOM_CENTER and pending.call()
+	var shown0 := t.shown
+	wc._on_btn_thanks_preview_pressed()
+	var preview_ok: bool = await _until(func(): return t.is_showing() and t.shown == shown0 + 1, 1.0)
+	var vp := get_viewport().get_visible_rect().size
+	var layers := _thanks_layers()
+	var root: Control = layers[0].get_node_or_null("thanks_root") as Control if preview_ok and layers.size() == 1 else null
+	var pos_a: Vector2 = root.position if root != null else Vector2(-1, -1)
+	RS._settings_dirty = false
+	wc._on_opt_thanks_position_selected(1)
+	pos_ok = pos_ok and RS.settings.thanks_position == RSThanks.PRESET_LOWER_RIGHT and pending.call()
+	var pos_b: Vector2 = root.position if root != null and is_instance_valid(root) else Vector2(-1, -1)
+	var moved: bool = root != null and pos_a.is_equal_approx(RSThanks.region(RSThanks.PRESET_BOTTOM_CENTER, vp).position) \
+		and pos_b.is_equal_approx(RSThanks.region(RSThanks.PRESET_LOWER_RIGHT, vp).position) and not pos_a.is_equal_approx(pos_b)
+	marks.append("position=%s moved=%s preview=%s" % [pos_ok, moved, preview_ok])
+
+	# Layout: no row's minimum width pushes the panel past the window (it would
+	# grow and shift left, clipping every row), and the height measured after
+	# layout fits the content. Minimum sizes only, so it holds headless and hidden.
+	var pnl := wc.get_node(^"pnl_config") as Control
+	var pnl_min_w: float = pnl.get_combined_minimum_size().x
+	var width_ok: bool = pnl_min_w <= wc.size.x and pnl.position.x >= 0.0
+	var content_h: int = wc.content_height()
+	var height_ok: bool = wc.natural_height > 0 and wc.natural_height >= content_h
+	marks.append("width=%s(min %d win %d x %.1f) height=%s(natural %d content %d)" % [
+		width_ok, int(pnl_min_w), wc.size.x, pnl.position.x, height_ok, wc.natural_height, content_h])
+
+	t.hide_now()
+	var idle_after: bool = await _thanks_idle()
+	_thanks_restore(saved)
+	_report("thanks_settings", idle_before and controls and toggle_ok and dur_ok and bits_ok and pos_ok and moved \
+		and preview_ok and width_ok and height_ok and in_smoke_dir and idle_after,
+		"controls=%s %s settings_in_smoke_dir=%s idle=%s" % [controls, " ".join(marks), in_smoke_dir, idle_after])

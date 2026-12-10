@@ -107,6 +107,15 @@ const RS_SFX_FOLDER = "sfx/"
 ## Must match the Twitch reward title exactly. Empty means the default,
 ## RSCustom.CHEER_REWARD_TITLE ("Cheer!"). Change it in settings.tres.
 @export var cheer_reward_title := "Cheer!"
+## Viewer thanks banner (RSThanks): "<name> cheered!" / "<name> unleashed
+## <effect>!" + "Thank you!" for cheers, power-ups and extension purchases.
+@export var thanks_enabled := true
+## Where the banner goes: "bottom_center" or "lower_right" (RSThanks.PRESETS).
+@export var thanks_position := "bottom_center"
+## Seconds each banner stays up; RSThanks clamps it to 2..8.
+@export var thanks_duration_s := 3.5
+## Cheers below this many Bits get no banner (0 = every cheer).
+@export var thanks_min_bits := 0
 
 @export var auto_connect : bool = false
 @export var max_messages_in_chat : int = 100

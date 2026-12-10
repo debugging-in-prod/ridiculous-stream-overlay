@@ -224,9 +224,11 @@ func _build_effects() -> void:
 	# Power-ups and SKUs are paid (true): they may queue, never age-skip.
 	var p := RSEffects.new(RSEffects.GATE_KEVIN, true)
 	# Test power-up: same behavior as the "!b 69" chat command, 11 times over.
-	p.add("A mullion beanz", func(_u, _d): _mullion_beanz())
+	# Paid entries are added with _add_paid: label = the banner's "<name> unleashed
+	# <label>!", credited when the effect starts (see _thanks_first).
+	_add_paid(p, RSThanks.KIND_POWER_UP, "A mullion beanz", "mullion beanz", func(_u, _d): _mullion_beanz())
 	# Awaited by jumpscare_queue: returns once the scare is hidden.
-	p.add("jumpscare", func(_u, _d): await jumpscare_woman())
+	_add_paid(p, RSThanks.KIND_POWER_UP, "jumpscare", "a jumpscare", func(_u, _d): await jumpscare_woman())
 	p.use_queue("jumpscare", jumpscare_queue)
 	# Watchdog only: a scare abandoned while showing is hidden so the next one plays.
 	p.set_abort("jumpscare", abort_jumpscare)
@@ -236,10 +238,10 @@ func _build_effects() -> void:
 	# redistributable.)
 	var x := RSEffects.new(RSEffects.GATE_KEVIN, true)
 	# Test product: same behavior as the "!b 69" chat command (69 fake beans).
-	x.add("test_beans", func(_u, _d): spawn_fake_beans("", null, PackedStringArray(["69"])))
+	_add_paid(x, RSThanks.KIND_EXTENSION, "test_beans", "beans", func(_u, _d): spawn_fake_beans("", null, PackedStringArray(["69"])))
 	# Bits reward: a centered scary image + a scream (see jumpscare_woman).
 	# Same queue as the power-up, so the two never overlap.
-	x.add("jumpscare_woman", func(_u, _d): await jumpscare_woman())
+	_add_paid(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", "a jumpscare", func(_u, _d): await jumpscare_woman())
 	x.use_queue("jumpscare_woman", jumpscare_queue)
 	x.set_abort("jumpscare_woman", abort_jumpscare)
 	extension_effects = x
@@ -374,6 +376,8 @@ func on_cheered(data: RSTwitchEventData):
 		_log.i("Cheer: %d bits from %s: duplicate id %s (seq %d), skipped" % [data.bits, who, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Cheer: %d bits from %s (anon=%s)" % [data.bits, who, data.is_anonymous])
+	# Viewer credit, after the dedupe so a duplicate id gets no second banner.
+	_credit_thanks(RSThanks.KIND_CHEER, RSThanks.ANONYMOUS if data.is_anonymous else who, "", data.bits)
 	# Starter reaction so a cheer visibly does something on the overlay. Spawns the
 	# cheerer's name as physics text, roughly scaled by bits. TODO(kevin): art-direct
 	# this into the real cheer alert (dedicated scene/animation/sfx).
@@ -399,6 +403,7 @@ func on_power_up(data: RSTwitchEventData):
 	if e == null:
 		_log.i("Unmapped power-up '%s' -- add an entry in RSCustom._build_effects()" % data.power_up_title)
 		return
+	# Viewer credit comes from the run callable itself (_thanks_first), when it starts.
 	_paid_run("power_up", e, data)
 
 
@@ -439,6 +444,34 @@ func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> voi
 		kind, e.key, RSEffects.RunResult.keys()[r], data.relay_event_id])
 
 
+# Adds a paid entry whose run callable credits the viewer first (_thanks_first).
+# `label` is the entry's display label and the banner's "unleashed <label>".
+func _add_paid(t: RSEffects, kind: StringName, key: String, label: String, fn: Callable) -> void:
+	t.add(key, _thanks_first(kind, label, fn), false, null, label)
+
+
+# Wraps a paid run callable (user, data) so the viewer credit banner (RSThanks)
+# is queued when the effect STARTS: when RSEffects.run calls it, or for a queued
+# entry (jumpscare_queue) when the queue reaches it. A trigger dropped by a full
+# queue, refused by its gate or unmapped never runs, so it gets no banner.
+# Awaits `fn`, so the queue still waits for the effect's end and its watchdog
+# still applies. Power-ups name the buyer; extension purchases read "A viewer".
+func _thanks_first(kind: StringName, label: String, fn: Callable) -> Callable:
+	return func(u: RSUser, d: RSTwitchEventData) -> void:
+		var who := ""
+		if d != null:
+			who = d.display_name if not d.display_name.is_empty() else d.username
+		_credit_thanks(kind, who, label)
+		await fn.call(u, d)
+
+
+# Viewer credit banner (RSThanks, RS.thanks). Never touches the paid effect: the
+# banners have their own queue ("thanks"), independent of jumpscare_queue.
+func _credit_thanks(kind: StringName, who: String, label: String, bits: int = 0) -> void:
+	if RS.thanks:
+		RS.thanks.credit(kind, who, label, bits)
+
+
 # 11 unawaited "!b 69" spawns, so the 11 coroutines interleave.
 func _mullion_beanz() -> void:
 	for _i: int in 11:
@@ -461,6 +494,7 @@ func on_extension_interaction(data: RSTwitchEventData):
 	if e == null:
 		_log.i("Unmapped SKU '%s' -- add an entry in RSCustom._build_effects()" % data.product_sku)
 		return
+	# Viewer credit comes from the run callable itself (_thanks_first), when it starts.
 	_paid_run("extension", e, data)
 
 func add_notification_scene(user: RSUser) -> void:

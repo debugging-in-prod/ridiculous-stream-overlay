@@ -303,6 +303,21 @@ Work items:
     the warning. Queued scares live only in memory: a waiting backlog (up to
     5, ~7 s) is lost for good on quit or crash, because the cursor has
     already advanced past them.
+- Feature A, viewer credit on premium effects (`feat/rsthanks`):
+  - A1, done: `RSThanks` (`RS.thanks`) shows `<name> cheered!` /
+    `<name> unleashed <label>!` + `Thank you!` for cheers, accepted power-ups
+    and accepted extension SKUs, hooked after the relay-id dedupe. Names go
+    through `RSSlots.slots_clean_text`; anonymous cheers read `Anonymous`,
+    extension purchases `A viewer`. Its own queue (`"thanks"`, cap 8, 0.2 s
+    gap, no age skip), separate from the paid queue. Bottom band, clear of the
+    event alerts and the slots corner. Smoke: `thanks_banner`, `thanks_queue`,
+    `thanks_paid_hooks`.
+  - A2, done: config window controls (on/off, position `bottom_center` /
+    `lower_right`, duration 2-8 s, min Bits for cheers, Preview), saved through
+    `RS.mark_settings_dirty()`. Smoke: `thanks_settings`.
+  - Later: credit slots spins and channel-point redemptions; art-direct the pop
+    (particles); not using `RSSummaryMng` (it still double counts duplicate
+    relay cheers, see above).
 
 ### M5: Copyright-safe content
 
