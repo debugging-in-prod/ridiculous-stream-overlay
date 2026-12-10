@@ -533,8 +533,43 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
-All 52 checks are expected to pass (52 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 52 features OK`).
+Viewer thanks banner (`RSThanks`, `RS.thanks`, see
+[FEATURES.md](FEATURES.md#viewer-thanks-rsthanks)). `_run` turns
+`thanks_enabled` off (in memory) right after boot, so every older check runs
+exactly as before; the four `thanks_*` checks run last (after `menu_nuke`), turn
+it on themselves, shorten banners with `RS.thanks.seconds_override` and restore
+every `thanks_*` setting (and `kevin_channel_extras`) they change:
+- `thanks_banner`: `preview()` shows `viewer123 unleashed Beans!` with the
+  `Thank you!` line, on layer 103, click-through (`MOUSE_FILTER_IGNORE`, not in
+  "UI"), placed at `current_region()`, gone after the duration. A name with bidi,
+  zero-width and control characters is cleaned and cut to 23 chars + an
+  ellipsis (through the queue). `banner_text` gives `Anonymous cheered!`, and
+  `A viewer unleashed ...` for an extension (with or without a name) and for an
+  empty name. Both presets at 1920x1080 and 1280x720 sit inside the viewport and
+  don't intersect the event-alert band (`EVENT_ALERT_TOP` + 4 x
+  `EVENT_ALERT_SPACING`) or the slots glow (`RSSlots.slots_layout`).
+- `thanks_queue`: 3 credits show in order, never more than one banner at a
+  time. A burst of `QUEUE_CAP + 2` (10): 9 accepted (1 showing + 8 waiting), the
+  10th dropped (`dropped` + 1, named in `queue.last_dropped_desc`); all 9 show,
+  then the queue is idle.
+- `thanks_paid_hooks` (real relay frames, extras on, a probe power-up / SKU with
+  label `Smoke Probe`, `on_cheered` bound to the relay for this check only): a
+  power-up id sent twice -> one credit `RsoSmokeUser unleashed Smoke Probe!`;
+  the SKU -> `A viewer unleashed Smoke Probe!`; a cheer id sent twice -> one
+  `RsoSmokeUser cheered!`; an anonymous cheer -> `Anonymous cheered!`; extras
+  off -> the power-up is not credited (and doesn't run); `thanks_enabled` off ->
+  the power-up still runs, no banner (`suppressed` + 1); `thanks_min_bits` 500
+  filters a 100-Bit cheer and credits a 600-Bit one. No banner contains a Bits
+  amount.
+- `thanks_settings`: the config-window handlers (toggle, duration spin, clamped
+  to 8, min Bits spin, position option) each set their `RSSettings` field and
+  leave settings dirty with the debounce timer running (marked, not saved
+  directly); the settings file is inside `RSO_SMOKE_DATA_DIR`. The Preview
+  button shows a banner, and switching to `lower_right` moves the banner on
+  screen to `region(lower_right)`.
+
+All 56 checks are expected to pass (56 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 56 features OK`).
 
 ## Turning failures into GitHub issues
 

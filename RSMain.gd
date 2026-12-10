@@ -32,6 +32,8 @@ var nivek_relay: RSNivekRelay
 var event_alerts: RSEventAlerts
 var cheer: RSCheer
 var slots: RSSlots
+# Viewer credit banner for cheers, power-ups and extension purchases (RSThanks).
+var thanks: RSThanks
 
 # Control nodes
 @onready var btn_floating_menu: RSFloatingMenu = %btn_floating_menu
@@ -145,9 +147,13 @@ func start_everything() -> void:
 	slots = RSSlots.new()
 	slots.name = &"RSSlots"
 	$Modules.add_child(slots)
+	thanks = RSThanks.new()
+	thanks.name = &"RSThanks"
+	$Modules.add_child(thanks)
 	custom.start()
 	cheer.start()
 	slots.start()
+	thanks.start()
 	vetting.start()
 	shoutout_mng.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.

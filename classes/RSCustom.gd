@@ -374,6 +374,8 @@ func on_cheered(data: RSTwitchEventData):
 		_log.i("Cheer: %d bits from %s: duplicate id %s (seq %d), skipped" % [data.bits, who, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Cheer: %d bits from %s (anon=%s)" % [data.bits, who, data.is_anonymous])
+	# Viewer credit, after the dedupe so a duplicate id gets no second banner.
+	_credit_thanks(RSThanks.KIND_CHEER, RSThanks.ANONYMOUS if data.is_anonymous else who, "", data.bits)
 	# Starter reaction so a cheer visibly does something on the overlay. Spawns the
 	# cheerer's name as physics text, roughly scaled by bits. TODO(kevin): art-direct
 	# this into the real cheer alert (dedicated scene/animation/sfx).
@@ -399,7 +401,10 @@ func on_power_up(data: RSTwitchEventData):
 	if e == null:
 		_log.i("Unmapped power-up '%s' -- add an entry in RSCustom._build_effects()" % data.power_up_title)
 		return
-	_paid_run("power_up", e, data)
+	# Credited only when the effect was accepted (started or queued).
+	if _paid_run("power_up", e, data):
+		var who := data.display_name if not data.display_name.is_empty() else data.username
+		_credit_thanks(RSThanks.KIND_POWER_UP, who, e.label)
 
 
 # True when this paid relay event (kind + relay_event_id) was handled before;
@@ -428,15 +433,26 @@ func _seen_for(kind: String) -> RSEffects.SeenIds:
 # cursor has already moved past it, so a normal reconnect replay won't resend
 # it; the drop warning (RSEffects.Queue.push) is what lets it be refunded or
 # replayed by hand. Gate-closed and unmapped triggers keep their id: a resend
-# would be refused the same way.
-func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> void:
+# would be refused the same way. Returns true if the effect was accepted (the
+# caller then credits the viewer, RSThanks).
+func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> bool:
 	var r: RSEffects.RunResult = RSEffects.run(e, null, data)
-	if RSEffects.accepted(r) or data.relay_event_id.is_empty():
-		return
+	if RSEffects.accepted(r):
+		return true
+	if data.relay_event_id.is_empty():
+		return false
 	_seen_for(kind).forget("%s:%s" % [kind, data.relay_event_id])
 	paid_released += 1
 	_log.i("Paid %s '%s' not played (%s): id %s released for a resend" % [
 		kind, e.key, RSEffects.RunResult.keys()[r], data.relay_event_id])
+	return false
+
+
+# Viewer credit banner (RSThanks, RS.thanks). Never touches the paid effect:
+# its own queue, called after the effect was started or queued.
+func _credit_thanks(kind: StringName, who: String, label: String, bits: int = 0) -> void:
+	if RS.thanks:
+		RS.thanks.credit(kind, who, label, bits)
 
 
 # 11 unawaited "!b 69" spawns, so the 11 coroutines interleave.
@@ -461,7 +477,9 @@ func on_extension_interaction(data: RSTwitchEventData):
 	if e == null:
 		_log.i("Unmapped SKU '%s' -- add an entry in RSCustom._build_effects()" % data.product_sku)
 		return
-	_paid_run("extension", e, data)
+	# Credited only when accepted; extension purchases read "A viewer".
+	if _paid_run("extension", e, data):
+		_credit_thanks(RSThanks.KIND_EXTENSION, "", e.label)
 
 func add_notification_scene(user: RSUser) -> void:
 	if not RS.settings.chat_notifications_enabled: return
