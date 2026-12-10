@@ -13,6 +13,35 @@ extends RefCounted
 
 const GATE_NONE := &""
 const GATE_KEVIN := &"kevin_channel_extras"
+## Paid relay event ids remembered for dedupe (RSCustom.paid_seen), like
+## RSSlots.SLOTS_SEEN_CAP.
+const PAID_SEEN_CAP := 256
+
+
+## Bounded set of ids already handled: insertion-ordered, the oldest forgotten
+## first once more than `cap` are remembered. Generalises RSSlots._slots_seen
+## (which keeps its own copy for now; it could move onto this later).
+class SeenIds:
+	var cap: int
+	var _ids: Dictionary = {} # id -> true, in insertion order
+
+	func _init(p_cap: int) -> void:
+		cap = p_cap
+
+	## True if `id` was already recorded (a duplicate). Otherwise records it and
+	## returns false. An empty id is never recorded and never a duplicate.
+	func check_and_record(id: String) -> bool:
+		if id.is_empty():
+			return false
+		if _ids.has(id):
+			return true
+		_ids[id] = true
+		while _ids.size() > cap:
+			_ids.erase(_ids.keys()[0])
+		return false
+
+	func size() -> int:
+		return _ids.size()
 
 
 class Entry:

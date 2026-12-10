@@ -186,15 +186,21 @@ func _settle(timeout_s: float = 4.0) -> void:
 
 
 ## Feeds one relay event frame; `ts` (the server timestamp on the event, an
-## RFC 3339 string) is only sent when given.
-func _relay_frame(kind: String, data: Dictionary, ts: String = "") -> int:
-	_seq += 1
-	var ev := {"seq": _seq, "kind": kind, "data": data}
+## RFC 3339 string) and `id` (the envelope id) are only sent when given. The
+## frame gets the next seq from _seq unless an explicit `seq` > 0 is given (then
+## _seq is left alone). Returns the seq sent.
+func _relay_frame(kind: String, data: Dictionary, ts: String = "", id: String = "", seq: int = 0) -> int:
+	if seq <= 0:
+		_seq += 1
+		seq = _seq
+	var ev := {"seq": seq, "kind": kind, "data": data}
 	if not ts.is_empty():
 		ev["ts"] = ts
+	if not id.is_empty():
+		ev["id"] = id
 	var frame := {"type": "event", "event": ev}
 	RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
-	return _seq
+	return seq
 
 
 func _eventsub(type: String, body: Dictionary) -> void:
@@ -260,6 +266,8 @@ func _run() -> void:
 	RS.settings.kevin_channel_extras = true
 	await _test_relay_extension_beans()
 	await _test_relay_cursor()
+	await _test_paid_dedupe()
+	await _test_relay_cursor_skip()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
@@ -578,6 +586,109 @@ func _test_relay_cursor() -> void:
 	var persisted := f.get_as_text().strip_edges() if f else "<missing>"
 	_report("relay_ready_and_cursor", ready_ok and persisted == str(seq),
 		"ready=%s cursor_file=%s expected=%d" % [ready_ok, persisted, seq])
+
+
+## Paid relay events (power_up, extension) carrying the same envelope id run
+## once (RSCustom.paid_seen, paid_duplicates); without an id they are never
+## deduped; the same id string under the other kind is not a duplicate. Runs are
+## counted with a probe entry added to the real tables for this check (removed
+## afterwards): bean counts drift and the jumpscare guard would hide a second
+## run. The real test_beans SKU is then sent twice with one id.
+func _test_paid_dedupe() -> void:
+	await _settle()
+	_begin()
+	var c: RSCustom = RS.custom
+	var relay: RSNivekRelay = RS.nivek_relay
+	const PROBE := "smoke_paid_probe"
+	var runs := {"power_up": 0, "extension": 0}
+	c.power_up_effects.add(PROBE, func(_u, _d): runs["power_up"] += 1)
+	c.extension_effects.add(PROBE, func(_u, _d): runs["extension"] += 1)
+	var got: Array[RSTwitchEventData] = []
+	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
+	relay.power_up_redeemed.connect(grab)
+	var pu := {"power_up_id": "smoke", "power_up_title": PROBE, "bits": 1, "user_login": SMOKE_USER}
+	var ext := {"product_sku": PROBE, "bits": 1, "user_login": SMOKE_USER}
+	var dup_before: int = c.paid_duplicates
+
+	# Same id twice per kind: one run each. The extension reuses the power-up's
+	# id string, which must not count as a duplicate across kinds.
+	var first_seq := _relay_frame("power_up", pu, "", "smoke-paid-1")
+	_relay_frame("power_up", pu, "", "smoke-paid-1")
+	_relay_frame("extension", ext, "", "smoke-paid-1")
+	_relay_frame("extension", ext, "", "smoke-paid-1")
+	var same_id_once: bool = runs["power_up"] == 1 and runs["extension"] == 1 and c.paid_duplicates - dup_before == 2
+	var ids_ok: bool = got.size() == 2 and got[0].relay_event_id == "smoke-paid-1" and got[0].relay_seq == first_seq
+	# No id: never deduped, both run.
+	_relay_frame("power_up", pu)
+	_relay_frame("power_up", pu)
+	_relay_frame("extension", ext)
+	_relay_frame("extension", ext)
+	var no_id_runs: bool = runs["power_up"] == 3 and runs["extension"] == 3 and c.paid_duplicates - dup_before == 2
+	relay.power_up_redeemed.disconnect(grab)
+	c.power_up_effects._entries.erase(PROBE)
+	c.extension_effects._entries.erase(PROBE)
+
+	# The real test_beans SKU twice with one id: the second is a duplicate. Both
+	# frames still advance the cursor.
+	var before := _bodies()
+	var beans := {"product_sku": "test_beans", "bits": 1, "user_login": SMOKE_USER}
+	_relay_frame("extension", beans, "", "smoke-paid-beans")
+	var seq := _relay_frame("extension", beans, "", "smoke-paid-beans")
+	var beans_dup: bool = c.paid_duplicates - dup_before == 3
+	var flowing: bool = await _until(func(): return _bodies() >= before + 10, 4.0)
+	var cursor_ok: bool = relay._last_seq == seq
+	var bounded: bool = c.paid_seen.size() <= RSEffects.PAID_SEEN_CAP
+
+	_report("paid_dedupe", same_id_once and ids_ok and no_id_runs and beans_dup and flowing and cursor_ok and bounded,
+		"same_id_once=%s id_on_data=%s no_id_runs_twice=%s runs=%s duplicates=%d test_beans_dup=%s beans_flowing=%s cursor=%s seen=%d (cap %d)" % [
+		same_id_once, ids_ok, no_id_runs, runs, c.paid_duplicates - dup_before, beans_dup, flowing, cursor_ok,
+		c.paid_seen.size(), RSEffects.PAID_SEEN_CAP])
+
+
+## An event frame whose seq is at or below the relay cursor was already handled:
+## it is skipped (no emit, cursor and cursor file unchanged,
+## RSNivekRelay.events_skipped + 1). A higher seq is delivered and advances the
+## cursor; a frame without seq is delivered and leaves it alone. With no cursor
+## (0, a fresh relay like a first connect) nothing is skipped; that fresh relay
+## shares the cursor file, which is restored afterwards.
+func _test_relay_cursor_skip() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	# Unmapped title: delivered frames only log "Unmapped power-up".
+	var probe := {"power_up_id": "smoke", "power_up_title": "smoke_cursor_probe", "bits": 1, "user_login": SMOKE_USER}
+	var emits := [0]
+	var count := func(_d: RSTwitchEventData) -> void: emits[0] += 1
+	relay.power_up_redeemed.connect(count)
+
+	var cursor := _relay_frame("power_up", probe)
+	var delivered: bool = emits[0] == 1 and relay._last_seq == cursor
+	var skipped_before: int = relay.events_skipped
+	_relay_frame("power_up", probe, "", "", cursor) # same seq again
+	_relay_frame("power_up", probe, "", "", cursor - 5) # older
+	var skipped: bool = emits[0] == 1 and relay.events_skipped - skipped_before == 2 \
+		and relay._last_seq == cursor and _slots_cursor_file() == str(cursor)
+	var next := _relay_frame("power_up", probe)
+	var newer: bool = emits[0] == 2 and relay._last_seq == next and _slots_cursor_file() == str(next)
+	# No seq (0): never skipped, cursor untouched.
+	relay._on_message(JSON.stringify({"type": "event", "event": {"kind": "power_up", "data": probe}}).to_utf8_buffer())
+	var no_seq: bool = emits[0] == 3 and relay._last_seq == next and relay.events_skipped - skipped_before == 2
+	relay.power_up_redeemed.disconnect(count)
+
+	# Cursor 0: a fresh relay (not in the tree, not connected to RSCustom).
+	var fresh := RSNivekRelay.new()
+	fresh._ready_seen = true
+	var fresh_emits := [0]
+	fresh.power_up_redeemed.connect(func(_d: RSTwitchEventData) -> void: fresh_emits[0] += 1)
+	var low := {"type": "event", "event": {"seq": 3, "kind": "power_up", "data": probe}}
+	fresh._on_message(JSON.stringify(low).to_utf8_buffer())
+	var zero_ok: bool = fresh_emits[0] == 1 and fresh.events_skipped == 0 and fresh._last_seq == 3
+	fresh.free()
+	relay._persist_cursor() # the fresh relay wrote "3" to the shared cursor file
+	var restored: bool = _slots_cursor_file() == str(relay._last_seq)
+
+	_report("relay_cursor_skip", delivered and skipped and newer and no_seq and zero_ok and restored,
+		"delivered=%s at_or_below_skipped=%s (skips %d) newer_delivered=%s no_seq_delivered=%s cursor0_delivers=%s file_restored=%s cursor=%d" % [
+		delivered, skipped, relay.events_skipped - skipped_before, newer, no_seq, zero_ok, restored, relay._last_seq])
 
 
 # ------------------------- slot machine widget --------------------------------

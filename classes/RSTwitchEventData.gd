@@ -24,6 +24,13 @@ var is_gift: bool
 var power_up_id: String
 var power_up_title: String
 var product_sku: String
+# Set by RSNivekRelay for relay events (cheer, power_up, extension); empty/0 on
+# the direct-Twitch path. relay_event_id is nivek's envelope `id`: for power_up
+# (and cheer) the Twitch EventSub message id, for extension the Bits
+# transaction id. One purchase = one id, so paid handlers dedupe on it
+# (RSCustom.paid_seen). relay_seq is the per-broadcaster relay log seq.
+var relay_event_id: String
+var relay_seq: int
 
 
 static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchEventData:
