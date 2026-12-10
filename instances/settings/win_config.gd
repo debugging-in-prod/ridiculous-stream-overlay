@@ -334,9 +334,12 @@ func _fit_height_to_content() -> void:
 ## Sets the height without moving the window, clamped to the usable screen area.
 func _resize_in_place(p_height: int) -> void:
 	size.y = p_height
-	if DisplayServer.get_name() == "Wayland":
-		return  # layer-shell positions are output-relative; RSUtl handles those
 	var usable := DisplayServer.screen_get_usable_rect(current_screen)
+	if DisplayServer.get_name() == "Wayland":
+		# As in RSUtl.fit_and_center_window_to_display: current_screen is always 0
+		# on Wayland and layer-shell positions are output-relative, so clamp to
+		# the overlay output's full size with origin (0, 0).
+		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
 	if usable.size.x <= 0 or usable.size.y <= 0:
 		return  # headless / no screen info
 	var deco_h: int = get_size_with_decorations().y - size.y

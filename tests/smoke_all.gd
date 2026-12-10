@@ -257,7 +257,7 @@ func _run() -> void:
 	await _test_config_window()
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
-	await _test_settings_tmp_newer()
+	await _test_settings_tmp_fallback_only()
 	_test_settings_obs_port_invalid()
 	await _test_overlay_mode()
 	await _test_panels()
@@ -327,6 +327,7 @@ func _run() -> void:
 	await _test_thanks_queue()
 	await _test_thanks_paid_hooks()
 	await _test_thanks_settings()
+	await _test_config_late_fit()
 
 	_finish()
 
@@ -414,58 +415,89 @@ func _test_settings_tmp_fallback() -> void:
 
 
 ## load_settings() picks between settings.tres and settings.tmp.tres (both in
-## the smoke data dir): an older tmp is ignored, a newer one wins, the main file
-## alone loads, and a tmp alone loads. Modified times have 1 s resolution, hence
-## the waits. The save-side rename retry (save_settings) is not covered: making
-## the move fail on purpose behaves differently on Linux and Windows.
-func _test_settings_tmp_newer() -> void:
+## the smoke data dir): a main file that loads always wins over any tmp (same
+## or newer mtime, or truncated but still loadable), and the tmp is used only
+## when the main file is missing or unreadable. The tmp is marked by an unusual
+## thanks_min_bits (a non-default value, so the saver writes it). The save-side
+## rename retry (save_settings) is not covered: making the move fail on purpose
+## behaves differently on Linux and Windows.
+func _test_settings_tmp_fallback_only() -> void:
 	_begin()
+	const NAME := "settings_tmp_fallback_only"
+	const MARK := 987654
 	var path := RSSettings.get_settings_filepath()
 	var tmp := path.get_basename() + ".tmp.tres"
-	var in_smoke_dir: bool = _in_smoke_dir(path)
+	var in_smoke_dir: bool = _in_smoke_dir(path) and _in_smoke_dir(tmp)
 	if not in_smoke_dir:
-		_report("settings_tmp_newer", false, "settings path not in the smoke data dir: %s" % path)
+		_report(NAME, false, "settings path not in the smoke data dir: %s" % path)
 		return
-	var marker: bool = not RS.settings.kevin_channel_extras
+	var main_differs: bool = RS.settings.thanks_min_bits != MARK
 	var copy := RS.settings.duplicate() as RSSettings
-	copy.kevin_channel_extras = marker
+	copy.thanks_min_bits = MARK
 	var pick := func() -> String:
 		var s: RSSettings = RS.loader.load_settings(null)
 		if s == null:
 			return "null"
-		return "tmp" if s.kevin_channel_extras == marker else "main"
+		return "tmp" if s.thanks_min_bits == MARK else "main"
 
-	# Older tmp: written, then the main file 1.2 s later -> main.
-	var tmp_saved: bool = ResourceSaver.save(copy, tmp) == OK
-	await _wait(1.2)
+	# Main, then a tmp right after it: same (or newer) mtime -> main.
 	var main_saved: bool = ResourceSaver.save(RS.settings, path) == OK
-	var t_old: int = FileAccess.get_modified_time(tmp)
-	var t_main: int = FileAccess.get_modified_time(path)
-	var older: String = pick.call()
-	# Newer tmp: rewritten 1.2 s after the main file -> tmp.
+	var tmp_saved: bool = ResourceSaver.save(copy, tmp) == OK
+	var same_mtime: bool = FileAccess.get_modified_time(tmp) == FileAccess.get_modified_time(path)
+	var same: String = pick.call()
+	# Tmp rewritten 1.2 s later (mtimes have 1 s resolution): newer -> main.
 	await _wait(1.2)
 	tmp_saved = tmp_saved and ResourceSaver.save(copy, tmp) == OK
-	var t_new: int = FileAccess.get_modified_time(tmp)
+	var tmp_is_newer: bool = FileAccess.get_modified_time(tmp) > FileAccess.get_modified_time(path)
 	var newer: String = pick.call()
+	# Truncated tmp: cut right after the marker line. Godot's text loader still
+	# loads it (the case that used to clobber credentials) -> main.
+	var full_text := FileAccess.get_file_as_string(tmp)
+	var cut: int = full_text.find("\nthanks_min_bits = %d" % MARK)
+	var truncated_written := false
+	if cut >= 0:
+		var line_end: int = full_text.find("\n", cut + 1)
+		var f := FileAccess.open(tmp, FileAccess.WRITE)
+		if f != null:
+			f.store_string(full_text if line_end < 0 else full_text.substr(0, line_end + 1))
+			f.close()
+			truncated_written = true
+	var trunc_loaded: Resource = ResourceLoader.load(tmp, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var truncated_loads: bool = truncated_written and trunc_loaded is RSSettings \
+		and (trunc_loaded as RSSettings).thanks_min_bits == MARK
+	trunc_loaded = null
+	var truncated: String = pick.call()
 	# Main only -> main.
 	var tmp_removed: bool = DirAccess.remove_absolute(tmp) == OK
 	var main_only: String = pick.call()
-	# Tmp only -> tmp.
+	# Main unreadable (garbage text) next to a good tmp -> tmp.
 	tmp_saved = tmp_saved and ResourceSaver.save(copy, tmp) == OK
+	var cached: bool = ResourceLoader.has_cached(path)
+	var garbage_written := false
+	var g := FileAccess.open(path, FileAccess.WRITE)
+	if g != null:
+		g.store_string("this is not a resource file\n")
+		g.close()
+		garbage_written = true
+	var main_garbage: String = pick.call()
+	# Main missing -> tmp.
 	var main_removed: bool = DirAccess.remove_absolute(path) == OK
 	var tmp_only: String = pick.call()
-	var untouched: bool = RS.settings.kevin_channel_extras != marker
+	var untouched: bool = RS.settings.thanks_min_bits != MARK
 	# Restore: rewrite settings.tres from RS.settings; the rename consumes the tmp.
 	RS.save_settings()
-	var restored: bool = FileAccess.file_exists(path) and not FileAccess.file_exists(tmp)
-	var times_ok: bool = t_old < t_main and t_new > t_main
-	var ok: bool = tmp_saved and main_saved and tmp_removed and main_removed and times_ok \
-		and older == "main" and newer == "tmp" and main_only == "main" and tmp_only == "tmp" \
-		and untouched and restored
-	_report("settings_tmp_newer", ok,
-		"older_tmp->%s newer_tmp->%s main_only->%s tmp_only->%s mtimes(tmp_old %d main %d tmp_new %d)=%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
-		older, newer, main_only, tmp_only, t_old, t_main, t_new, times_ok, tmp_saved and main_saved,
-		tmp_removed and main_removed, untouched, restored, in_smoke_dir])
+	var reloaded: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var restored: bool = FileAccess.file_exists(path) and not FileAccess.file_exists(tmp) \
+		and reloaded is RSSettings and (reloaded as RSSettings).thanks_min_bits != MARK
+	reloaded = null
+	var ok: bool = main_differs and main_saved and tmp_saved and tmp_is_newer and truncated_loads \
+		and garbage_written and tmp_removed and main_removed \
+		and same == "main" and newer == "main" and truncated == "main" and main_only == "main" \
+		and main_garbage == "tmp" and tmp_only == "tmp" and untouched and restored
+	_report(NAME, ok,
+		"same_or_newer_tmp->%s(same_mtime=%s) newer_tmp->%s(newer=%s) truncated_tmp->%s(loads=%s) main_only->%s main_garbage->%s(cached=%s) tmp_only->%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
+		same, same_mtime, newer, tmp_is_newer, truncated, truncated_loads, main_only, main_garbage, cached,
+		tmp_only, main_saved and tmp_saved, tmp_removed and main_removed, untouched, restored, in_smoke_dir])
 
 
 ## An empty or invalid OBS port field keeps the previous port and doesn't mark
@@ -2757,7 +2789,8 @@ func _test_thanks_settings() -> void:
 	var view_w: float = wc.scroll_viewport_width()
 	var fits_w: bool = view_w > 0.0 and content_min_w <= view_w
 	var hbar_visible: bool = wc.scr_config.get_h_scroll_bar().visible
-	var width_ok: bool = pnl_min_w <= wc.size.x and pnl.position.x >= 0.0 and h_auto and fits_w
+	var width_ok: bool = pnl_min_w <= wc.size.x and pnl.position.x >= 0.0 and h_auto and fits_w \
+		and not hbar_visible
 	var content_h: int = wc.content_height()
 	var height_ok: bool = wc.natural_height > 0 and wc.natural_height >= content_h
 	marks.append("width=%s(min %d win %d x %.1f) height=%s(natural %d content %d) h_scroll_auto=%s content_min_w=%.1f scroll_view_w=%.1f fits=%s hbar_visible=%s" % [
@@ -2770,3 +2803,72 @@ func _test_thanks_settings() -> void:
 	_report("thanks_settings", idle_before and controls and toggle_ok and dur_ok and bits_ok and pos_ok and moved \
 		and preview_ok and width_ok and height_ok and in_smoke_dir and idle_after,
 		"controls=%s %s settings_in_smoke_dir=%s idle=%s" % [controls, " ".join(marks), in_smoke_dir, idle_after])
+
+
+## The config window's late height fit (_fit_height_to_content, two frames after
+## start): a window the user moved since the boot fit keeps its top-left
+## (pulled up only if it would pass the bottom of the screen) and gets the
+## content height, capped to the usable screen; an unmoved window gets the
+## content height and is re-centred by RSUtl when screen info exists. Headless
+## has no screen info, so the cap/centre parts only run on a real display.
+## Position, size and the boot-fit state are restored afterwards.
+func _test_config_late_fit() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var saved_pos: Vector2i = wc.position
+	var saved_size: Vector2i = wc.size
+	var saved_noted: bool = wc._boot_fit_noted
+	var saved_boot_pos: Vector2i = wc._boot_fit_position
+	var saved_natural: int = wc.natural_height
+	var content_h: int = maxi(wc.content_height(), wc.min_size.y)
+	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
+	if DisplayServer.get_name() == "Wayland":
+		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
+	var has_screen: bool = usable.size.x > 0 and usable.size.y > 0
+	var deco_h: int = wc.get_size_with_decorations().y - wc.size.y
+	var cap: int = usable.size.y - deco_h if has_screen else content_h
+	var expect_h: int = maxi(mini(content_h, cap), wc.min_size.y)
+	var bottom: int = usable.position.y + usable.size.y
+
+	# Moved: boot fit noted, then the window is dragged; the late fit resizes in place.
+	wc.note_boot_fit()
+	var moved_to: Vector2i = wc.position + Vector2i(37, 23)
+	if has_screen:
+		moved_to = usable.position + Vector2i(37, deco_h + 23)
+	if moved_to == wc._boot_fit_position:
+		moved_to.x += 1
+	wc.position = moved_to
+	wc.size.y = content_h + 50
+	await wc._fit_height_to_content()
+	var m_pos: Vector2i = wc.position
+	var m_h: int = wc.size.y
+	var x_kept: bool = m_pos.x == moved_to.x
+	# y stays unless the window had to be pulled up to stay on screen.
+	var y_ok: bool = m_pos.y == moved_to.y or (has_screen and m_pos.y < moved_to.y and m_pos.y + m_h <= bottom)
+	var on_screen: bool = not has_screen or m_pos.y + m_h <= bottom
+	var moved_ok: bool = x_kept and y_ok and m_h == expect_h and wc.natural_height == content_h and on_screen
+
+	# Not moved: boot fit noted at the current position; the late fit re-fits.
+	wc.size.y = content_h + 50
+	wc.note_boot_fit()
+	await wc._fit_height_to_content()
+	var n_pos: Vector2i = wc.position
+	var n_h: int = wc.size.y
+	var centred := true
+	if has_screen:
+		var deco := wc.get_size_with_decorations()
+		var expect_pos: Vector2i = usable.position + (usable.size - deco) / 2
+		centred = n_pos == expect_pos
+	var unmoved_ok: bool = n_h == expect_h and centred
+
+	# Restore.
+	wc.size = saved_size
+	wc.position = saved_pos
+	wc._boot_fit_noted = saved_noted
+	wc._boot_fit_position = saved_boot_pos
+	wc.natural_height = saved_natural
+	var restored: bool = wc.position == saved_pos and wc.size == saved_size
+	_report("config_late_fit", moved_ok and unmoved_ok and restored,
+		"moved(to %s -> pos %s h %d expect %d x_kept=%s y_ok=%s on_screen=%s)=%s unmoved(pos %s h %d centred=%s)=%s content_h=%d usable=%s deco_h=%d restored=%s" % [
+		moved_to, m_pos, m_h, expect_h, x_kept, y_ok, on_screen, moved_ok, n_pos, n_h, centred, unmoved_ok,
+		content_h, usable, deco_h, restored])
