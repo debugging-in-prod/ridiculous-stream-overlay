@@ -241,6 +241,7 @@ func _run() -> void:
 	var user := _inject_smoke_user()
 
 	await _test_config_window()
+	await _test_settings_autosave()
 	await _test_overlay_mode()
 	await _test_panels()
 	await _test_eventsub_parse()
@@ -330,6 +331,27 @@ func _test_config_window() -> void:
 		and notif_off and names_off and alerts_off and extras_toggle and still_off and cheer_bound and saved
 	_report("config_window", ok, "shown_at_boot=%s relay_status='%s' twitch_status='%s' toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_still_disabled=%s cheer_on_twitcher=%s settings_saved=%s" % [
 		shown, relay_text.left(40), twitch_text, notif_off, names_off, alerts_off, extras_toggle, still_off, cheer_bound, saved])
+
+
+## A config-window toggle is written to settings.tres (the throwaway one) after
+## the debounce, through the temp file + rename, with no quit needed.
+func _test_settings_autosave() -> void:
+	_begin()
+	var path := RSSettings.get_settings_filepath()
+	var tmp := path.get_basename() + ".tmp.tres"
+	RS.win_config._on_ck_event_alerts_toggled(false)
+	var pending: bool = RS._settings_dirty
+	await _wait(RS.SETTINGS_SAVE_DELAY_S + 0.5)
+	var flushed: bool = not RS._settings_dirty
+	var written: bool = FileAccess.get_file_as_string(path).contains("event_alerts_enabled = false")
+	var no_tmp: bool = not FileAccess.file_exists(tmp)
+	# Restore: the in-memory value for the event-alert tests, the file right away.
+	RS.win_config._on_ck_event_alerts_toggled(true)
+	RS.save_settings()
+	var restored: bool = not RS._settings_dirty \
+		and not FileAccess.get_file_as_string(path).contains("event_alerts_enabled = false")
+	_report("settings_autosave", pending and flushed and written and no_tmp and restored,
+		"pending=%s flushed=%s written=%s tmp_removed=%s restored=%s" % [pending, flushed, written, no_tmp, restored])
 
 
 func _test_overlay_mode() -> void:

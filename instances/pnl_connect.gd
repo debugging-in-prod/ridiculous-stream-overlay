@@ -34,3 +34,4 @@ func _on_btn_retrieve_id_pressed() -> void:
 func _on_btn_connect_at_startup_toggled(toggled_on:bool) -> void:
 	if toggled_on != RS.settings.auto_connect:
 		RS.settings.auto_connect = toggled_on
+		RS.mark_settings_dirty()

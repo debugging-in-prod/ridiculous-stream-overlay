@@ -86,6 +86,9 @@ const RS_SFX_FOLDER = "sfx/"
 @export var debug_mode := false
 
 # Overlay feature toggles, set from the configuration window (RSWinConfig).
+# A UI handler that changes any setting must call RS.mark_settings_dirty()
+# afterwards, or the change is only written on RS.quit(). Plain assignment
+# does not emit `changed` and nothing else watches these fields.
 @export var chat_notifications_enabled := true
 @export var names_on_screen_enabled := true
 ## Text banner + sound for follows, raids and subs (RSCustom.show_event_alert).
