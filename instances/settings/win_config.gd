@@ -13,8 +13,30 @@ class_name RSWinConfig
 @onready var ck_kevin_channel_extras: CheckButton = %ck_kevin_channel_extras
 
 
+## Built in code (not in win_config.tscn): pnl_config/scr wraps the margin
+## container, so every row stays reachable by scrolling when
+## RSUtl.fit_and_center_window_to_display shrinks the window on a small display.
+## Vertical scroll only, and only when the content doesn't fit.
+var scr_config: ScrollContainer
+
+
 func _ready() -> void:
 	close_requested.connect(hide)
+	_wrap_in_scroll()
+
+
+func _wrap_in_scroll() -> void:
+	var pnl := get_node(^"pnl_config") as PanelContainer
+	var mrg := get_node(^"pnl_config/mrg") as MarginContainer
+	scr_config = ScrollContainer.new()
+	scr_config.name = &"scr"
+	scr_config.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scr_config.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	pnl.add_child(scr_config)
+	# reparent() keeps the scene owner, so the %unique names stay valid.
+	mrg.reparent(scr_config, false)
+	mrg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mrg.size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
 ## Populates the controls from the saved settings. Called by RSMain.start_everything()
@@ -220,6 +242,8 @@ func _build_thanks_controls() -> void:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
+	# Full height on large screens (no scrollbar); the boot fit
+	# (RSUtl.fit_and_center_window_to_display) may shrink it, then scr scrolls.
 	size.y += THANKS_EXTRA_H
 
 

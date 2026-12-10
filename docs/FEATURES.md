@@ -274,10 +274,13 @@ Shown at boot (config mode). Closing it enters overlay mode
   - cheers (`on_cheered`, relay or direct Twitch path). Anonymous cheers read
     `Anonymous`. Cheers below `thanks_min_bits` get no banner.
   - power-ups (`on_power_up`) and extension SKUs (`on_extension_interaction`),
-    only when their effect was accepted (`RSEffects.run` returned STARTED or
-    QUEUED). Unmapped, gate-closed or dropped purchases get no banner. The label
-    is the matched `RSEffects` `Entry.label`. Extension purchases always read
-    `A viewer`.
+    credited when their effect starts: the entry's run callable credits first
+    (`RSCustom._add_paid` / `_thanks_first`), so a queued jumpscare's banner
+    comes when that scare starts, not while the earlier one shows. Unmapped,
+    gate-closed or dropped purchases never run, so they get no banner. The label
+    is the entry's `Entry.label`: `mullion beanz` ("A mullion beanz"),
+    `a jumpscare` ("jumpscare" and "jumpscare_woman"), `beans` ("test_beans").
+    Extension purchases always read `A viewer`.
   - Not channel-point redemptions, not slots.
   - Replays after a restart are credited like live events.
 - Names: `RSSlots.slots_clean_text` (control, zero-width and bidi characters
@@ -297,7 +300,9 @@ Shown at boot (config mode). Closing it enters overlay mode
   `RS.mark_settings_dirty()`): `thanks_enabled` (on), `thanks_position`
   (`bottom_center`), `thanks_duration_s` (3.5, clamped 2..8), `thanks_min_bits`
   (0), and a Preview button (`RS.thanks.preview()`, shows a sample banner even
-  when the banner is off).
+  when the banner is off). The window content scrolls vertically (a
+  `ScrollContainer` built in `win_config.gd`) when the boot fit makes the
+  window shorter than its rows.
 - Counters (read by tests): `shown`, `credited`, `suppressed` (off or below min
   Bits), `dropped` (= `queue.dropped`).
 - Headless: covered by `thanks_banner`, `thanks_queue`, `thanks_paid_hooks` and

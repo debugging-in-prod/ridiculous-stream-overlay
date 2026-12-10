@@ -555,12 +555,16 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
 - `thanks_paid_hooks` (real relay frames, extras on, a probe power-up / SKU with
   label `Smoke Probe`, `on_cheered` bound to the relay for this check only): a
   power-up id sent twice -> one credit `RsoSmokeUser unleashed Smoke Probe!`;
-  the SKU -> `A viewer unleashed Smoke Probe!`; a cheer id sent twice -> one
-  `RsoSmokeUser cheered!`; an anonymous cheer -> `Anonymous cheered!`; extras
-  off -> the power-up is not credited (and doesn't run); `thanks_enabled` off ->
-  the power-up still runs, no banner (`suppressed` + 1); `thanks_min_bits` 500
-  filters a 100-Bit cheer and credits a 600-Bit one. No banner contains a Bits
-  amount.
+  the SKU -> `A viewer unleashed Smoke Probe!`; an anonymous cheer id sent
+  twice -> one `Anonymous cheered!`; an anonymous cheer -> `Anonymous cheered!`;
+  extras off -> the power-up is not credited (and doesn't run); `thanks_enabled`
+  off -> the power-up still runs, no banner (`suppressed` + 1); `thanks_min_bits`
+  500 filters a 100-Bit cheer and credits a 600-Bit one; a named cheer (name
+  text off via `names_on_screen_enabled`) -> `RsoSmokeUser cheered!`; the real
+  power-up `jumpscare` -> `RsoSmokeUser unleashed a jumpscare!` at once, and the
+  real SKU `jumpscare_woman` queued behind it -> `A viewer unleashed a
+  jumpscare!` only once its scare starts (never the raw key). No banner
+  contains a Bits amount.
 - `thanks_settings`: the config-window handlers (toggle, duration spin, clamped
   to 8, min Bits spin, position option) each set their `RSSettings` field and
   leave settings dirty with the debounce timer running (marked, not saved

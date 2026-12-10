@@ -2491,7 +2491,10 @@ func _test_thanks_queue() -> void:
 ## extension SKU reads "A viewer"; a cheer id twice -> one banner; an anonymous
 ## cheer reads "Anonymous"; gate closed -> the power-up isn't credited; banner
 ## off -> the effect still runs but no banner; thanks_min_bits filters a small
-## cheer and lets a bigger one through. No banner shows a Bits amount.
+## cheer and lets a bigger one through. A named cheer reads "<name> cheered!".
+## The real paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman") show
+## their friendly label, never the raw key, and the queued one is credited only
+## when its scare starts. No banner shows a Bits amount.
 func _test_thanks_paid_hooks() -> void:
 	var idle_before: bool = await _thanks_idle()
 	await _settle()
@@ -2506,8 +2509,9 @@ func _test_thanks_paid_hooks() -> void:
 	const PROBE := "smoke_thanks_probe"
 	const LABEL := "Smoke Probe"
 	var runs := {"power_up": 0, "extension": 0}
-	c.power_up_effects.add(PROBE, func(_u, _d): runs["power_up"] += 1, false, null, LABEL)
-	c.extension_effects.add(PROBE, func(_u, _d): runs["extension"] += 1, false, null, LABEL)
+	# Added like the real paid entries (_add_paid): credited when the run starts.
+	c._add_paid(c.power_up_effects, RSThanks.KIND_POWER_UP, PROBE, LABEL, func(_u, _d): runs["power_up"] += 1)
+	c._add_paid(c.extension_effects, RSThanks.KIND_EXTENSION, PROBE, LABEL, func(_u, _d): runs["extension"] += 1)
 	var seen: Array[String] = []
 	var grab := func(text: String) -> void: seen.append(text)
 	t.banner_shown.connect(grab)
@@ -2519,9 +2523,7 @@ func _test_thanks_paid_hooks() -> void:
 		relay.cheered.connect(c.on_cheered)
 	var pu := {"power_up_id": "smoke", "power_up_title": PROBE, "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
 	var ext := {"product_sku": PROBE, "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
-	# Every cheer here is anonymous: a named cheer reaches on_cheered ->
-	# destructibles_names, whose label renderer has no texture headless. Named
-	# cheer text is covered by thanks_banner via credit().
+	# Anonymous cheers; the one named cheer (below) turns the name text off.
 	var anon := {"user_login": "", "user_name": "", "is_anonymous": true, "bits": 100, "message": "smoke"}
 	var steps: PackedStringArray = []
 
@@ -2571,11 +2573,47 @@ func _test_thanks_paid_hooks() -> void:
 	_relay_frame("cheer", big)
 	var big_ok: bool = t.credited - n0 == 1
 	steps.append("min_bits_filters=%s/%s" % [small_filtered, big_ok])
+	RS.settings.thanks_min_bits = 0
+
+	# A named cheer through on_cheered. Its name text (destructibles_names) is
+	# skipped with the existing names_on_screen_enabled switch: that label
+	# renderer has no texture headless. The banner is credited before it.
+	var names_was: bool = RS.settings.names_on_screen_enabled
+	RS.settings.names_on_screen_enabled = false
+	n0 = t.credited
+	var named := {"user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "is_anonymous": false, "bits": 100, "message": "smoke"}
+	_relay_frame("cheer", named, "", "smoke-thanks-cheer-named")
+	var named_ok: bool = t.credited - n0 == 1
+	RS.settings.names_on_screen_enabled = names_was
+
+	# The REAL paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman"),
+	# shortened with jumpscare_seconds_override. Credited when each scare starts:
+	# the power-up at once, the SKU (queued behind it) only when its turn comes.
+	var q: RSEffects.Queue = c.jumpscare_queue
+	var js_idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 5.0)
+	c.jumpscare_seconds_override = 0.2
+	n0 = t.credited
+	var js_pu := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	var js_sku := {"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	_relay_frame("power_up", js_pu, "", "smoke-thanks-js-pu")
+	_relay_frame("extension", js_sku, "", "smoke-thanks-js-sku")
+	# (Normally at once; _until only covers the queue's gap after an earlier scare.)
+	var js_n0: int = n0
+	await _until(func(): return t.credited - js_n0 >= 1, 3.0)
+	var real_pu_ok: bool = t.credited - n0 == 1 and q.waiting_count() == 1
+	var js_drained: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 5.0)
+	var real_sku_ok: bool = js_idle and js_drained and t.credited - n0 == 2
+	c.jumpscare_seconds_override = 0.0
 
 	var idle_after: bool = await _thanks_idle()
 	var want: Array[String] = ["RsoSmokeUser unleashed Smoke Probe!", "A viewer unleashed Smoke Probe!",
-		"Anonymous cheered!", "Anonymous cheered!", "Anonymous cheered!"]
+		"Anonymous cheered!", "Anonymous cheered!", "Anonymous cheered!", "RsoSmokeUser cheered!",
+		"RsoSmokeUser unleashed a jumpscare!", "A viewer unleashed a jumpscare!"]
 	var texts_ok: bool = seen == want
+	var raw_key_absent := true
+	for s: String in seen:
+		if s.contains("jumpscare_woman") or s.contains("unleashed jumpscare!"):
+			raw_key_absent = false
 	var no_bits := true
 	for s: String in seen:
 		if s.contains("100") or s.contains("600") or s.to_lower().contains("bits"):
@@ -2587,8 +2625,10 @@ func _test_thanks_paid_hooks() -> void:
 	c.extension_effects._entries.erase(PROBE)
 	_thanks_restore(saved)
 	_report("thanks_paid_hooks", idle_before and pu_once and ext_ok and cheer_once and anon_ok and gated_ok and off_ok \
-		and small_filtered and big_ok and texts_ok and no_bits and idle_after,
-		"%s texts=%s no_bits_shown=%s idle=%s" % [" ".join(steps), seen, no_bits, idle_after])
+		and small_filtered and big_ok and texts_ok and no_bits and idle_after \
+		and named_ok and real_pu_ok and real_sku_ok and raw_key_absent,
+		"%s texts=%s no_bits_shown=%s idle=%s named_cheer=%s real_power_up_credited_at_start=%s real_sku_credited_when_run=%s raw_key_absent=%s" % [
+		" ".join(steps), seen, no_bits, idle_after, named_ok, real_pu_ok, real_sku_ok, raw_key_absent])
 
 
 ## Each config-panel control sets its RSSettings field and marks settings dirty
