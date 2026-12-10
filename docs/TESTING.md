@@ -342,6 +342,35 @@ process tree (`taskkill /T /F`).
   delivered without touching it. A fresh `RSNivekRelay` (cursor 0, like a
   first connect) delivers a seq-3 frame. That relay shares the cursor file, so
   the check rewrites it from `RS.nivek_relay` and checks it.
+- `relay_power_up_jumpscare` / `relay_extension_jumpscare_woman` (extras on)
+  each send one frame and wait for the face to show (1 s) and hide (2.5 s).
+  Both go through `RS.custom.jumpscare_queue`, so the second shows ~0.35 s
+  after it is sent (the 0.3 s gap after the first one's hide, plus the 0.05 s
+  audio lead), well inside its 1 s wait.
+- `paid_jumpscare_queue` (extras on): shows are shortened to 0.2 s with
+  `RS.custom.jumpscare_seconds_override` (the gap stays real). Both paid
+  entries use `jumpscare_queue`, are paid and have no `max_age_s`. A power-up
+  then a SKU jumpscare (different ids) sent back to back: the second waits
+  (`waiting_count()` 1), there are exactly two shows, show/hide alternate
+  (never overlapping), the scream is stopped at each hide, and each hide ->
+  next show is at least `RSCustom.JUMPSCARE_GAP_S` (the real gap is that plus
+  the 0.05 s audio lead, which absorbs the one-frame polling slack). A burst of
+  `JUMPSCARE_QUEUE_CAP` + 2 alternating kinds leaves exactly the cap waiting,
+  drops one (`jumpscare_queue.dropped` + 1), and then plays cap + 1 shows with
+  the same gap and alternation rules.
+- `effect_cooldown` (extras on): every shipped entry (and Cheer!) has
+  `cooldown_s` 0. A probe power-up entry with `cooldown_s` 1 (removed
+  afterwards), fed through relay frames: runs, an immediate trigger and one at
+  0.4 s are skipped (`cooldown_skips` 1, 2), one at >= 1.1 s runs (skips don't
+  extend the window), and one right after that is skipped again.
+- `effect_fifo_policy`: probe tables not wired to any handler, called through
+  `RSEffects.run`. Cosmetic entry, cap 2, `max_age_s` 0.5: four triggers ->
+  one runs, two wait, the fourth is dropped (`dropped` 1); they run in order
+  `[1, 2, 3]`, one at a time. With 0.8 s runs, a second trigger goes stale and
+  is skipped (`stale` 1). A paid entry: `max_age_s` 0.5 is refused (through
+  `use_queue` and set directly; it stays 0 and the expected "max_age_s
+  refused" errors are consumed by the check, any other error fails it), and a
+  trigger that waited 0.8 s still runs (`stale` 0).
 - The slots checks feed nivek relay `slots` frames (the nivek PR #287 payload,
   with a fresh `created_at`) into `RSNivekRelay._on_message`, like
   `relay_ready_and_cursor`, so there is no network and the cursor file is the
@@ -428,7 +457,7 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
-All 41 checks are expected to pass.
+All 44 checks are expected to pass.
 
 ## Turning failures into GitHub issues
 

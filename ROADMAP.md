@@ -254,14 +254,19 @@ Work items:
 - P0.4, paid effects run exactly once:
   - Part 1, done (#38): `RSEffects` registry. Rewards, power-ups and SKUs
     are dispatched as data.
-  - Part 2a, this branch (`feat/relay-event-id-dedupe`): the relay event id
+  - Part 2a (`feat/relay-event-id-dedupe`): the relay event id
     reaches handlers (`relay_event_id`/`relay_seq`), paid power-ups and SKUs
     are deduped by kind + id, and relay events at or below the cursor are
     skipped.
-  - Part 2b, next: queue paid jumpscares (capped) instead of swallowing them
-    under the re-trigger guard, enforce the per-effect cooldown
-    (`RSEffects.Entry.cooldown_s`), and add an opt-in shared FIFO with an age
-    limit, for cosmetic effects only (never for paid ones).
+  - Part 2b, done in this PR (`feat/paid-effect-queue`, stacked on 2a): paid
+    jumpscares (power-up and SKU) share one queue (cap 5 waiting, 0.3 s gap,
+    newest dropped and counted beyond the cap) instead of being swallowed by
+    the re-trigger guard. The per-effect cooldown (`RSEffects.Entry.cooldown_s`,
+    measured from the start, 0 everywhere) is enforced. There is an opt-in
+    shared FIFO (`RSEffects.Queue`) with an optional age limit, which paid
+    entries refuse. Cheer!, slots, event alerts and nuke keep their own logic.
+  - Not covered: a crash between emit and the cursor write can still
+    re-deliver (see 2a), and purchases beyond the jumpscare cap are dropped.
 
 ### M5: Copyright-safe content
 

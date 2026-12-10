@@ -14,6 +14,19 @@ const JUMPSCARE_WOMAN_SECONDS := 1
 # Head start the scream gets before the image is shown, to hide its output
 # latency. Bump this up if the sound still trails, down if it now leads.
 const JUMPSCARE_WOMAN_AUDIO_LEAD := 0.05
+# Paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman") share one queue
+# (jumpscare_queue): a purchase while one is showing waits its turn instead of
+# being swallowed by the visible guard.
+# Cap 5 waiting: a full backlog drains in ~5 x (1.05 s show + 0.3 s gap) ~ 7 s
+# after the current scare, so a relay replay burst after a restart still plays
+# every purchase without the screen flashing for long after the fact. A sixth
+# waiting purchase is dropped (logged, jumpscare_queue.dropped): that only
+# happens with more than 6 scares bought within ~7 s.
+const JUMPSCARE_QUEUE_CAP := 5
+# Pause between queued scares: long enough for the face to clear and the scream
+# to stop, so back-to-back purchases read as separate scares rather than one
+# long flicker; short enough to keep the backlog moving (~0.3 s of 1.35 s).
+const JUMPSCARE_GAP_S := 0.3
 
 # Follow / raid / sub alerts, the "Cheer!" reward and the slot machine widget
 # live in RSEventAlerts, RSCheer and RSSlots (RS.event_alerts, RS.cheer,
@@ -126,6 +139,12 @@ var extension_effects: RSEffects
 var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Paid relay events skipped as duplicates (same kind + id seen before).
 var paid_duplicates: int = 0
+## The one queue both paid jumpscare entries run through (no age skip: paid).
+## Counters: jumpscare_queue.runs / .dropped.
+var jumpscare_queue := RSEffects.Queue.new("jumpscare", JUMPSCARE_QUEUE_CAP, JUMPSCARE_GAP_S)
+## Tests only: > 0 shows each jumpscare for this many seconds instead of
+## JUMPSCARE_WOMAN_SECONDS.
+var jumpscare_seconds_override: float = 0.0
 
 
 func start():
@@ -184,19 +203,24 @@ func _build_effects() -> void:
 	k.add("smoke chirp", func(_u, _d): play_smoke_chirp_sound())
 	kevin_reward_effects = k
 
-	var p := RSEffects.new(RSEffects.GATE_KEVIN)
+	# Power-ups and SKUs are paid (true): they may queue, never age-skip.
+	var p := RSEffects.new(RSEffects.GATE_KEVIN, true)
 	# Test power-up: same behavior as the "!b 69" chat command, 11 times over.
 	p.add("A mullion beanz", func(_u, _d): _mullion_beanz())
-	p.add("jumpscare", func(_u, _d): jumpscare_woman())
+	# Awaited by jumpscare_queue: returns once the scare is hidden.
+	p.add("jumpscare", func(_u, _d): await jumpscare_woman())
+	p.use_queue("jumpscare", jumpscare_queue)
 	power_up_effects = p
 
 	# (Follow-up: move this map out of code into per-broadcaster config so it's
 	# redistributable.)
-	var x := RSEffects.new(RSEffects.GATE_KEVIN)
+	var x := RSEffects.new(RSEffects.GATE_KEVIN, true)
 	# Test product: same behavior as the "!b 69" chat command (69 fake beans).
 	x.add("test_beans", func(_u, _d): spawn_fake_beans("", null, PackedStringArray(["69"])))
 	# Bits reward: a centered scary image + a scream (see jumpscare_woman).
-	x.add("jumpscare_woman", func(_u, _d): jumpscare_woman())
+	# Same queue as the power-up, so the two never overlap.
+	x.add("jumpscare_woman", func(_u, _d): await jumpscare_woman())
+	x.use_queue("jumpscare_woman", jumpscare_queue)
 	extension_effects = x
 
 
@@ -918,7 +942,9 @@ func _on_beer_nye_finished():
 # then cut both after JUMPSCARE_WOMAN_SECONDS. The image and sfx live on their own
 # CanvasLayer (JumpscareLayer, layer=128 in rs_main.tscn) so the image sits above
 # every panel; audio ignores visibility, so the player is stopped by hand. A
-# re-trigger while already showing is ignored (same guard shape as let_it_snow).
+# direct re-trigger while already showing is ignored (same guard shape as
+# let_it_snow). The paid paths never hit that guard: they run through
+# jumpscare_queue, which awaits this function (it returns after the hide).
 #
 # The assets are pre-assigned in _prime_jumpscare() at boot so nothing is loaded
 # or decoded on the hot path -- that decode hitch is what made the scream trail
@@ -944,7 +970,8 @@ func jumpscare_woman() -> void:
 	jumpscare_sfx.play()
 	await get_tree().create_timer(JUMPSCARE_WOMAN_AUDIO_LEAD).timeout
 	jumpscare_image.get_parent().visible = true
-	await get_tree().create_timer(JUMPSCARE_WOMAN_SECONDS).timeout
+	var show_s: float = jumpscare_seconds_override if jumpscare_seconds_override > 0.0 else float(JUMPSCARE_WOMAN_SECONDS)
+	await get_tree().create_timer(show_s).timeout
 	jumpscare_sfx.stop()
 	jumpscare_image.get_parent().visible = false
 
