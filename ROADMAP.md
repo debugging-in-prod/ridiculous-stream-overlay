@@ -276,10 +276,26 @@ Work items:
     - Relay cheers are deduped by id like power-ups (`cheer:<id>`).
       `RSSummaryMng._on_cheered` is not deduped and would still double count
       the bits of a duplicate relay cheer.
-  - Part 2b, next: queue paid jumpscares (capped) instead of swallowing them
-    under the re-trigger guard, enforce the per-effect cooldown
-    (`RSEffects.Entry.cooldown_s`), and add an opt-in shared FIFO with an age
-    limit, for cosmetic effects only (never for paid ones).
+  - Part 2b, done (#40, `feat/paid-effect-queue`): paid
+    jumpscares (power-up and SKU) share one queue (cap 5 waiting, 0.3 s gap,
+    newest dropped and counted beyond the cap) instead of being swallowed by
+    the re-trigger guard. The per-effect cooldown (`RSEffects.Entry.cooldown_s`,
+    measured from the start, 0 everywhere) is enforced. There is an opt-in
+    shared FIFO (`RSEffects.Queue`) with an optional age limit, which paid
+    entries refuse. Cheer!, slots, event alerts and nuke keep their own logic.
+    Review follow-up: a drop is a warning naming the buyer, event id and seq,
+    and the dropped purchase's id leaves `paid_seen` so a resend of it can
+    still play. Paid entries refuse a cooldown too. Each queued run has a
+    watchdog (`Queue.watchdog_s`, 10 s): an effect that never returns is
+    abandoned with an error (`Queue.timeouts`) and the queue moves on.
+  - Not covered: a crash between emit and the cursor write can still
+    re-deliver (see 2a). Purchases beyond the jumpscare cap are dropped: the
+    relay cursor has already moved past them, so a normal reconnect does not
+    resend them; only a nivek resend (crash before the cursor write, cursor
+    file reset) can play them now, otherwise refund or replay by hand from
+    the warning. Queued scares live only in memory: a waiting backlog (up to
+    5, ~7 s) is lost for good on quit or crash, because the cursor has
+    already advanced past them.
 
 ### M5: Copyright-safe content
 
