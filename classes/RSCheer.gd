@@ -175,12 +175,8 @@ func _cheer_run() -> void:
 		bounce.tween_method(func(t: float) -> void: spr.position.y = -height * absf(sin(t)),
 			phase, phase + PI, randf_range(CHEER_BOUNCE_PERIOD_MIN, CHEER_BOUNCE_PERIOD_MAX))
 
-	var player := AudioStreamPlayer.new()
-	player.name = "sfx_cheer"
-	player.stream = _cheer_sfx
-	layer.add_child(player)
-	if _cheer_sfx:
-		player.play()
+	# SFX bus at 0 dB (RSSfx); not started when the applause couldn't be loaded.
+	var player := RSSfx.spawn(layer, "sfx_cheer", _cheer_sfx, 0.0)
 	_log.i("Cheer: run %d (%.2f s, %d sprites)" % [cheer_plays, duration, holders.size()])
 
 	await get_tree().create_timer(duration).timeout
@@ -214,7 +210,9 @@ func _cheer_load_assets() -> void:
 			_cheer_textures.append(tex)
 			_cheer_x.append(xs[i])
 	if _cheer_sfx == null:
-		_cheer_sfx = _cheer_load_sfx(CHEER_SFX)
+		_cheer_sfx = RSSfx.load_stream(CHEER_SFX)
+		if _cheer_sfx == null:
+			_log.e("Cheer: could not load %s" % CHEER_SFX)
 	_cheer_loaded = _cheer_textures.size() == CHEER_GIRL_FILES.size() and _cheer_sfx != null
 
 
@@ -252,23 +250,6 @@ func _cheer_load_texture(path: String) -> Texture2D:
 		var img := Image.load_from_file(path)
 		if img and not img.is_empty():
 			return ImageTexture.create_from_image(img)
-	_log.e("Cheer: could not load %s" % path)
-	return null
-
-
-## Same fallback as _cheer_load_texture, for the MP3.
-func _cheer_load_sfx(path: String) -> AudioStream:
-	if ResourceLoader.exists(path):
-		var snd := ResourceLoader.load(path) as AudioStream
-		if snd:
-			return snd
-	if FileAccess.file_exists(path):
-		var bytes := FileAccess.get_file_as_bytes(path)
-		if not bytes.is_empty():
-			var mp3 := AudioStreamMP3.new()
-			mp3.data = bytes
-			if mp3.get_length() > 0.0:
-				return mp3
 	_log.e("Cheer: could not load %s" % path)
 	return null
 #endregion

@@ -466,18 +466,18 @@ func _slots_start(data: Dictionary) -> void:
 
 	# One player per sound, owned by the layer: _slots_finish stops them and
 	# freeing the layer (end of run, or from outside) stops and frees them too.
-	# Default bus at 0 dB, like the Cheer! applause (no volume setting exists).
-	var sfx_spin := _slots_player("sfx_slots_spin", _slots_spin_sfx)
+	# SFX bus (RSSfx) at SLOTS_SFX_VOLUME_DB (no volume setting exists). A null
+	# stream gives a player that never starts.
+	var sfx_spin := RSSfx.make_player("sfx_slots_spin", _slots_spin_sfx, SLOTS_SFX_VOLUME_DB)
 	layer.add_child(sfx_spin)
 	var sfx_win: AudioStreamPlayer = null
 	if win:
-		sfx_win = _slots_player("sfx_slots_win", _slots_win_sfx)
+		sfx_win = RSSfx.make_player("sfx_slots_win", _slots_win_sfx, SLOTS_SFX_VOLUME_DB)
 		layer.add_child(sfx_win)
 	# The reels start now; the clunks baked into spin.ogg match SLOTS_REEL_STOPS
 	# at k = 1 (the sound is not stretched when tests shorten the timeline).
 	slots_spin_sfx_plays += 1
-	if sfx_spin.stream:
-		sfx_spin.play()
+	RSSfx.play(sfx_spin)
 
 	var tw := layer.create_tween()
 	tw.tween_property(root, "position:x", x_shown, SLOTS_IN * k) \
@@ -574,8 +574,7 @@ func _slots_reveal(lb_name: Label, lb_amount: Label, name_text: String, amount_t
 func _slots_win_fx(sfx_spin: AudioStreamPlayer, sfx_win: AudioStreamPlayer, sparkles: CPUParticles2D) -> void:
 	sfx_spin.stop()
 	slots_win_sfx_plays += 1
-	if sfx_win.stream:
-		sfx_win.play()
+	RSSfx.play(sfx_win)
 	sparkles.emitting = true
 
 
@@ -631,39 +630,16 @@ static func _slots_px(base: float) -> int:
 func _slots_load_sfx() -> void:
 	if _slots_sfx_loaded:
 		return
+	# RSSfx.load_stream: imported stream, else the .ogg decoded directly.
 	if _slots_spin_sfx == null:
-		_slots_spin_sfx = _slots_load_ogg(SLOTS_SFX_SPIN)
+		_slots_spin_sfx = RSSfx.load_stream(SLOTS_SFX_SPIN)
+		if _slots_spin_sfx == null:
+			_log.w("Slots: could not load %s, playing without it" % SLOTS_SFX_SPIN)
 	if _slots_win_sfx == null:
-		_slots_win_sfx = _slots_load_ogg(SLOTS_SFX_WIN)
+		_slots_win_sfx = RSSfx.load_stream(SLOTS_SFX_WIN)
+		if _slots_win_sfx == null:
+			_log.w("Slots: could not load %s, playing without it" % SLOTS_SFX_WIN)
 	_slots_sfx_loaded = _slots_spin_sfx != null and _slots_win_sfx != null
-
-
-## Same fallback as _cheer_load_sfx: the imported stream when Godot has imported
-## the file, otherwise (a checkout whose .godot cache predates it) the Ogg file
-## is decoded directly.
-func _slots_load_ogg(path: String) -> AudioStream:
-	if ResourceLoader.exists(path):
-		var snd := ResourceLoader.load(path) as AudioStream
-		if snd:
-			return snd
-	if FileAccess.file_exists(path):
-		var bytes := FileAccess.get_file_as_bytes(path)
-		if not bytes.is_empty():
-			var ogg := AudioStreamOggVorbis.load_from_buffer(bytes)
-			if ogg and ogg.get_length() > 0.0:
-				return ogg
-	_log.w("Slots: could not load %s, playing without it" % path)
-	return null
-
-
-## A stopped player for `stream` (may be null: then it never plays), at
-## SLOTS_SFX_VOLUME_DB.
-func _slots_player(node_name: String, stream: AudioStream) -> AudioStreamPlayer:
-	var player := AudioStreamPlayer.new()
-	player.name = node_name
-	player.stream = stream
-	player.volume_db = SLOTS_SFX_VOLUME_DB
-	return player
 
 
 ## Additive blending for the back-light and the sparkles.
