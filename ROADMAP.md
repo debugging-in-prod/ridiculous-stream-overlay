@@ -265,8 +265,19 @@ Work items:
     measured from the start, 0 everywhere) is enforced. There is an opt-in
     shared FIFO (`RSEffects.Queue`) with an optional age limit, which paid
     entries refuse. Cheer!, slots, event alerts and nuke keep their own logic.
+    Review follow-up: a drop is a warning naming the buyer, event id and seq,
+    and the dropped purchase's id leaves `paid_seen` so a resend of it can
+    still play. Paid entries refuse a cooldown too. Each queued run has a
+    watchdog (`Queue.watchdog_s`, 10 s): an effect that never returns is
+    abandoned with an error (`Queue.timeouts`) and the queue moves on.
   - Not covered: a crash between emit and the cursor write can still
-    re-deliver (see 2a), and purchases beyond the jumpscare cap are dropped.
+    re-deliver (see 2a). Purchases beyond the jumpscare cap are dropped: the
+    relay cursor has already moved past them, so a normal reconnect does not
+    resend them; only a nivek resend (crash before the cursor write, cursor
+    file reset) can play them now, otherwise refund or replay by hand from
+    the warning. Queued scares live only in memory: a waiting backlog (up to
+    5, ~7 s) is lost for good on quit or crash, because the cursor has
+    already advanced past them.
 
 ### M5: Copyright-safe content
 

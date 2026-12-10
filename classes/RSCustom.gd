@@ -20,8 +20,10 @@ const JUMPSCARE_WOMAN_AUDIO_LEAD := 0.05
 # Cap 5 waiting: a full backlog drains in ~5 x (1.05 s show + 0.3 s gap) ~ 7 s
 # after the current scare, so a relay replay burst after a restart still plays
 # every purchase without the screen flashing for long after the fact. A sixth
-# waiting purchase is dropped (logged, jumpscare_queue.dropped): that only
-# happens with more than 6 scares bought within ~7 s.
+# waiting purchase is dropped (warning naming the buyer, event id and seq;
+# jumpscare_queue.dropped; its id leaves paid_seen, see _paid_run): that only
+# happens with more than 6 scares bought within ~7 s. The waiting scares live in
+# memory only, so a quit or crash loses them.
 const JUMPSCARE_QUEUE_CAP := 5
 # Pause between queued scares: long enough for the face to clear and the scream
 # to stop, so back-to-back purchases read as separate scares rather than one
@@ -139,8 +141,12 @@ var extension_effects: RSEffects
 var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Paid relay events skipped as duplicates (same kind + id seen before).
 var paid_duplicates: int = 0
+## Paid relay events that did not play (RSEffects.run not accepted, e.g. the
+## jumpscare queue was full) and whose id was forgotten again (_paid_run).
+var paid_released: int = 0
 ## The one queue both paid jumpscare entries run through (no age skip: paid).
-## Counters: jumpscare_queue.runs / .dropped.
+## Counters: jumpscare_queue.runs / .dropped / .timeouts (watchdog, default
+## RSEffects.QUEUE_WATCHDOG_S against a ~1.05 s scare).
 var jumpscare_queue := RSEffects.Queue.new("jumpscare", JUMPSCARE_QUEUE_CAP, JUMPSCARE_GAP_S)
 ## Tests only: > 0 shows each jumpscare for this many seconds instead of
 ## JUMPSCARE_WOMAN_SECONDS.
@@ -373,7 +379,7 @@ func on_power_up(data: RSTwitchEventData):
 	if e == null:
 		_log.i("Unmapped power-up '%s' -- add an entry in RSCustom._build_effects()" % data.power_up_title)
 		return
-	RSEffects.run(e, null, data)
+	_paid_run("power_up", e, data)
 
 
 # True when this paid relay event (kind + relay_event_id) was handled before;
@@ -386,6 +392,24 @@ func _paid_duplicate(kind: String, data: RSTwitchEventData) -> bool:
 		return false
 	paid_duplicates += 1
 	return true
+
+
+# Runs a paid entry. If it was not accepted (dropped by a full queue; or on
+# cooldown, which paid entries refuse, so that can't happen today) the purchase
+# did not play, so its id leaves paid_seen: a resend of the same event (nivek
+# re-sending it) then plays instead of being skipped as a duplicate. The relay
+# cursor has already moved past it, so a normal reconnect replay won't resend
+# it; the drop warning (RSEffects.Queue.push) is what lets it be refunded or
+# replayed by hand. Gate-closed and unmapped triggers keep their id: a resend
+# would be refused the same way.
+func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> void:
+	var r: RSEffects.RunResult = RSEffects.run(e, null, data)
+	if RSEffects.accepted(r) or data.relay_event_id.is_empty():
+		return
+	paid_seen.forget("%s:%s" % [kind, data.relay_event_id])
+	paid_released += 1
+	_log.i("Paid %s '%s' not played (%s): id %s released for a resend" % [
+		kind, e.key, RSEffects.RunResult.keys()[r], data.relay_event_id])
 
 
 # 11 unawaited "!b 69" spawns, so the 11 coroutines interleave.
@@ -410,7 +434,7 @@ func on_extension_interaction(data: RSTwitchEventData):
 	if e == null:
 		_log.i("Unmapped SKU '%s' -- add an entry in RSCustom._build_effects()" % data.product_sku)
 		return
-	RSEffects.run(e, null, data)
+	_paid_run("extension", e, data)
 
 func add_notification_scene(user: RSUser) -> void:
 	if not RS.settings.chat_notifications_enabled: return

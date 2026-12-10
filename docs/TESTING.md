@@ -359,10 +359,11 @@ process tree (`taskkill /T /F`).
   drops one (`jumpscare_queue.dropped` + 1), and then plays cap + 1 shows with
   the same gap and alternation rules.
 - `effect_cooldown` (extras on): every shipped entry (and Cheer!) has
-  `cooldown_s` 0. A probe power-up entry with `cooldown_s` 1 (removed
-  afterwards), fed through relay frames: runs, an immediate trigger and one at
-  0.4 s are skipped (`cooldown_skips` 1, 2), one at >= 1.1 s runs (skips don't
-  extend the window), and one right after that is skipped again.
+  `cooldown_s` 0. A probe entry with `cooldown_s` 1 on a fresh non-paid
+  `RSEffects` table (paid entries refuse a cooldown), called through
+  `RSEffects.run`: runs, an immediate trigger and one at 0.4 s are skipped
+  (`cooldown_skips` 1, 2, `RunResult.ON_COOLDOWN`), one at >= 1.1 s runs
+  (skips don't extend the window), and one right after that is skipped again.
 - `effect_fifo_policy`: probe tables not wired to any handler, called through
   `RSEffects.run`. Cosmetic entry, cap 2, `max_age_s` 0.5: four triggers ->
   one runs, two wait, the fourth is dropped (`dropped` 1); they run in order
@@ -371,6 +372,28 @@ process tree (`taskkill /T /F`).
   `use_queue` and set directly; it stays 0 and the expected "max_age_s
   refused" errors are consumed by the check, any other error fails it), and a
   trigger that waited 0.8 s still runs (`stale` 0).
+- `paid_drop_forget` (extras on): shows shortened to 0.2 s. A burst of
+  `JUMPSCARE_QUEUE_CAP` + 2 power-up jumpscares with distinct ids: one is
+  dropped (`jumpscare_queue.dropped` + 1, `RS.custom.paid_released` + 1); its
+  `power_up:<id>` key is not in `RS.custom.paid_seen` while the played and
+  queued ones are; `jumpscare_queue.last_dropped_desc` (the drop warning text)
+  names the buyer's display name, the event id and the seq. After the queue
+  drains, re-sending the dropped id (fresh seq) shows the face and runs once
+  more without counting a duplicate; a further re-send is a duplicate.
+- `effect_queue_watchdog`: probe queue (watchdog 0.5 s, gap 0.1 s) not wired
+  to any handler. An effect that awaits a signal that never fires is abandoned
+  after ~0.5 s (the next entry starts 0.5-1.5 s after it, `timeouts` 1, one
+  "did not return" error consumed by the check). Emitting that signal while
+  the next run plays (late return) doesn't release it: the third entry still
+  waits. Two more entries then run in order, one at a time, and their watchdog
+  timers firing after they finished change nothing (`timeouts` stays 1,
+  queue idle). Also checks the default `watchdog_s` is
+  `RSEffects.QUEUE_WATCHDOG_S`.
+- `paid_cooldown_refused`: every shipped power-up / SKU entry is paid with
+  `cooldown_s` 0. On a probe paid entry `cooldown_s = 1.0` is refused (stays
+  0, exactly one "cooldown_s refused" error, consumed); setting 0 raises
+  nothing; a non-paid entry accepts 1.0; two back-to-back triggers on the paid
+  entry both run (`RunResult.STARTED`).
 - The slots checks feed nivek relay `slots` frames (the nivek PR #287 payload,
   with a fresh `created_at`) into `RSNivekRelay._on_message`, like
   `relay_ready_and_cursor`, so there is no network and the cursor file is the
@@ -457,7 +480,7 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
-All 44 checks are expected to pass.
+All 47 checks are expected to pass.
 
 ## Turning failures into GitHub issues
 
