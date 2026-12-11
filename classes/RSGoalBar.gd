@@ -19,7 +19,8 @@ class_name RSGoalBar
 ## The unlock moment (flash + "UNLOCKED!", emits unlock_moment) plays once per
 ## goal id, only for a live goal_unlocked that is not older than
 ## UNLOCK_STALE_S, while the goal is on screen. Visual only: no sound, and no
-## effect runs here (B5 will hook unlock_moment to the effect registry). Not an
+## effect runs here (RSGoalUnlock listens to unlock_moment and runs the unlock
+## effects and the thank-you banner through the effect registry). Not an
 ## RSEffects entry or queue: the bar is state, not an event to serialise.
 ##
 ## Off (RSSettings.goal_bar_enabled): nothing is drawn and no unlock moment
@@ -31,7 +32,7 @@ class_name RSGoalBar
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSGoalBar")
 
-## A live unlock moment played for this goal (B5 hooks effects here).
+## A live unlock moment played for this goal (RSGoalUnlock hooks effects here).
 ## effect_key is the goal's effect_key from nivek ("" when none).
 signal unlock_moment(effect_key: String)
 
@@ -203,6 +204,14 @@ func is_showing() -> bool:
 	return is_instance_valid(_layer) and not _layer.is_queued_for_deletion()
 
 
+## A copy of the stored goal (the last accepted frame, goal_parse shape incl.
+## an optional top_contributor; raw title), {} before the first frame. Read by
+## RSGoalUnlock inside its unlock_moment handler, which runs synchronously from
+## on_goal_unlocked, so it is the unlocked frame.
+func current_goal() -> Dictionary:
+	return _goal.duplicate(true)
+
+
 ## The stored goal (the last accepted frame), shown or not. Title is cleaned.
 func current_goal_id() -> int:
 	return int(_goal.get("id", 0))
@@ -313,6 +322,10 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 		return false
 	_goal = {"id": id, "title": str(data.get("title", "")), "current": current, "target": target,
 		"status": status, "effect_key": str(data.get("effect_key", ""))}
+	# Optional, goal_unlocked frames from newer nivek only (RSNivekRelay
+	# .top_contributor_parse); read by RSGoalUnlock through current_goal().
+	if data.get("top_contributor") is Dictionary:
+		_goal["top_contributor"] = (data["top_contributor"] as Dictionary).duplicate()
 	_goal_stale = false
 	updates += 1
 	_log.i("Goal %d '%s': %d / %d (%s)" % [id, current_title(), current, target, status])

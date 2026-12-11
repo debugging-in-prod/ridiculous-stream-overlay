@@ -256,6 +256,10 @@ func _run() -> void:
 	# Same for the group goal bar (RSGoalBar): the goal_bar_* checks at the very
 	# end turn it on themselves. No goal frame is sent before them anyway.
 	RS.settings.goal_bar_enabled = false
+	# And the goal unlock effects / thanks (RSGoalUnlock): the goal_unlock_*
+	# checks at the very end turn them on themselves.
+	RS.settings.goal_unlock_effects_enabled = false
+	RS.settings.goal_unlock_thanks_enabled = false
 
 	await _test_config_window()
 	await _test_settings_autosave()
@@ -339,6 +343,13 @@ func _run() -> void:
 	await _test_goal_bar_replay_seq0()
 	await _test_goal_bar_settings()
 	await _test_goal_bar_stale_replay()
+
+	# --- goal unlock effects and thanks (RSGoalUnlock); last, after the goal bar
+	# checks, since they need the bar on and run physics effects ---
+	await _test_goal_unlock_chaos()
+	await _test_goal_unlock_generic()
+	await _test_goal_unlock_thanks()
+	await _test_goal_unlock_settings()
 
 	_finish()
 
@@ -3231,3 +3242,286 @@ func _test_goal_bar_stale_replay() -> void:
 		and unlocked_stored and recent_drawn,
 		"stale_active_stored_hidden=%s toggle_stays_hidden=%s seq0_draws=%s cursor_untouched=%s stale_unlocked_hidden=%s recent_replay_drawn=%s stale_replays=%d" % [
 		active_stored, toggle_hidden, seq0_draws, cursor_untouched, unlocked_stored, recent_drawn, g.stale_replays - st0])
+
+
+# ============================ goal unlock =====================================
+# RSGoalUnlock (RS.goal_unlock): bundles are shortened with seconds_scale, the
+# chaos beans with beans_override. Each check saves what it changes.
+
+## A live unlock for goal `id` (fresh ts unless ts_offset_s): active 90/100,
+## the unlocked state, then goal_unlocked, with `top` as its top_contributor
+## unless top is null.
+func _unlock_frames(id: int, title: String, key: String, top: Variant = null, ts_offset_s: int = 0) -> void:
+	var done := _goal_body(id, title, 100, 100, "unlocked", key)
+	var unlocked := done.duplicate()
+	if top != null:
+		unlocked["top_contributor"] = top
+	_relay_frame("goal", _goal_body(id, title, 90, 100, "active", key), _slots_time(ts_offset_s), "goal:%d:90" % id)
+	_relay_frame("goal", done, _slots_time(ts_offset_s), "goal:%d:100" % id)
+	_relay_frame("goal_unlocked", unlocked, _slots_time(ts_offset_s), "goal_unlocked:%d" % id)
+
+
+func _unlock_save() -> Dictionary:
+	var s: RSSettings = RS.settings
+	return {"settings": {"goal_bar_enabled": s.goal_bar_enabled,
+		"goal_unlock_effects_enabled": s.goal_unlock_effects_enabled,
+		"goal_unlock_thanks_enabled": s.goal_unlock_thanks_enabled,
+		"thanks_enabled": s.thanks_enabled, "thanks_min_bits": s.thanks_min_bits},
+		"relay": _goal_relay_save()}
+
+
+func _unlock_restore(saved: Dictionary) -> void:
+	var st: Dictionary = saved["settings"]
+	for k: String in st:
+		RS.settings.set(k, st[k])
+	_goal_relay_restore(saved["relay"])
+	RS.goal_bar.hold_override = 0.0
+	RS.goal_bar.hide_now()
+	RS.goal_bar.apply_settings()
+	RS.goal_unlock.seconds_scale = 1.0
+	RS.goal_unlock.beans_override = 0
+	RS.thanks.seconds_override = 0.0
+
+
+## Live unlock with effect_key "chaos" (bundle scaled to 0.15 = 2.4 s, 8 beans):
+## the "chaos" entry runs once through the registry (accepted, queue busy),
+## speed lines + snow show, zero-G starts, every step of the plan runs in order,
+## the bundle ends within its bounded duration (effect_finished), visuals are
+## cleared, beans spawned and the body count stays within the cap. The same
+## unlock again (relay frame, then the handler directly) runs nothing; with the
+## setting off an unlock runs nothing. Nuke lockout: with is_nuking set, the
+## beans / zero-G / shake steps are skipped and no body spawns. Gravity is back
+## to default before the check ends.
+func _test_goal_unlock_chaos() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var ps: RSPhysicsScene = RS.physic_scene
+	var saved := _unlock_save()
+	var calm: bool = await _until(func(): return not ps.is_nuking and not RS.manadono_snow.visible and not u.is_busy(), 15.0)
+	RS.settings.goal_bar_enabled = true
+	RS.settings.goal_unlock_effects_enabled = true
+	RS.settings.goal_unlock_thanks_enabled = false
+	RS.goal_bar.hold_override = 0.5
+	RS.nivek_relay._ready_seen = true
+	u.seconds_scale = 0.15
+	u.beans_override = 8
+	var finished: Array[String] = []
+	var on_finished := func(k: String) -> void: finished.append(k)
+	u.effect_finished.connect(on_finished)
+	var c0 := u.chaos_runs
+	var a0 := u.accepted
+	var b0 := _bodies()
+	var t0 := Time.get_ticks_msec()
+
+	_unlock_frames(911, "Chaos goal", RSGoalUnlock.KEY_CHAOS)
+	var started: bool = u.chaos_runs == c0 + 1 and u.accepted == a0 + 1 and u.is_busy()
+	var visuals_on: bool = u.is_speed_lines_showing() and RS.manadono_snow.visible
+	var zero_g: bool = await _until(func(): return is_zero_approx(_gravity()), u.chaos_s())
+	var done: bool = await _until(func(): return finished.size() == 1 and not u.is_busy(), u.chaos_s() + 3.0)
+	var secs := (Time.get_ticks_msec() - t0) / 1000.0
+	var bounded: bool = done and finished[0] == RSGoalUnlock.KEY_CHAOS and secs <= u.chaos_s() + 1.0
+	var want := PackedStringArray(["speed_lines", "snow", "beans", "zero_g", "shake", "shake", "shake"])
+	var steps_ok: bool = u.last_steps == want and u.last_skipped.is_empty()
+	var steps_desc := ",".join(u.last_steps)
+	var cleared: bool = not u.is_speed_lines_showing() and not RS.manadono_snow.visible
+	await _settle()
+	var b1 := _bodies()
+	var bodies_ok: bool = b1 > b0 and b1 <= ps.SHARD_BODIES_CAP
+
+	var runs1 := u.chaos_runs
+	var d0 := u.duplicates
+	_relay_frame("goal_unlocked", _goal_body(911, "Chaos goal", 100, 100, "unlocked", RSGoalUnlock.KEY_CHAOS), _slots_time(), "goal_unlocked:911")
+	u.on_unlock_moment(RSGoalUnlock.KEY_CHAOS)
+	var no_rerun: bool = u.chaos_runs == runs1 and u.duplicates == d0 + 1 and not u.is_busy()
+
+	RS.settings.goal_unlock_effects_enabled = false
+	var s0 := u.suppressed
+	_unlock_frames(912, "Off goal", RSGoalUnlock.KEY_CHAOS)
+	var off_ok: bool = u.suppressed == s0 + 1 and u.chaos_runs == runs1 and not u.is_busy() and not u.is_speed_lines_showing()
+	RS.settings.goal_unlock_effects_enabled = true
+
+	ps.is_nuking = true
+	var nb := _bodies()
+	u.play(RSGoalUnlock.KEY_CHAOS)
+	var nuke_done: bool = await _until(func(): return finished.size() == 2 and not u.is_busy(), u.chaos_s() + 3.0)
+	ps.is_nuking = false
+	var locked := 0
+	for s: String in u.last_skipped:
+		if s.ends_with("nuke running"):
+			locked += 1
+	var lockout: bool = nuke_done and u.chaos_runs == runs1 + 1 and locked == 5 \
+		and u.last_steps == PackedStringArray(["speed_lines", "snow"]) and _bodies() <= nb
+
+	var gravity_back: bool = await _until(func(): return is_equal_approx(_gravity(), ps.default_gravity), 10.0)
+	u.effect_finished.disconnect(on_finished)
+	_unlock_restore(saved)
+	_report("goal_unlock_chaos", calm and started and visuals_on and zero_g and bounded and steps_ok and cleared \
+		and bodies_ok and no_rerun and off_ok and lockout and gravity_back,
+		"calm=%s started_via_registry=%s visuals_on=%s zero_g=%s ended_in=%.2fs (bundle %.2fs) bounded=%s steps=%s(%s) cleared=%s bodies %d -> %d (cap %d)=%s duplicate_no_rerun=%s off_runs_nothing=%s nuke_lockout=%s (skipped %d) gravity_back=%s" % [
+		calm, started, visuals_on, zero_g, secs, u.chaos_s(), bounded, steps_desc, steps_ok, cleared, b0, b1,
+		ps.SHARD_BODIES_CAP, bodies_ok, no_rerun, off_ok, lockout, locked, gravity_back])
+
+
+## Unknown effect_key and empty effect_key -> the generic celebration (snow for
+## celebration_s(), scaled to 1 s), each logged as unknown, no chaos run, the
+## snow off again after each; resolve_key is case / space tolerant and exact.
+func _test_goal_unlock_generic() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var saved := _unlock_save()
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy(), 15.0)
+	RS.settings.goal_bar_enabled = true
+	RS.settings.goal_unlock_effects_enabled = true
+	RS.settings.goal_unlock_thanks_enabled = false
+	RS.goal_bar.hold_override = 0.5
+	RS.nivek_relay._ready_seen = true
+	u.seconds_scale = 0.2
+	var finished: Array[String] = []
+	var on_finished := func(k: String) -> void: finished.append(k)
+	u.effect_finished.connect(on_finished)
+	var c0 := u.chaos_runs
+	var cel0 := u.celebrations
+	var k0 := u.unknown_keys
+
+	_unlock_frames(913, "Generic goal", "smoke_unknown_effect")
+	var unknown_started: bool = u.celebrations == cel0 + 1 and u.unknown_keys == k0 + 1 \
+		and RS.manadono_snow.visible and u.last_steps == PackedStringArray(["snow"])
+	var unknown_done: bool = await _until(func(): return finished.size() == 1 and not u.is_busy(), u.celebration_s() + 2.0)
+	var snow_off1: bool = not RS.manadono_snow.visible
+	_unlock_frames(914, "Empty key goal", "")
+	var empty_started: bool = await _until(func(): return u.celebrations == cel0 + 2 and RS.manadono_snow.visible, 2.0)
+	var empty_done: bool = await _until(func(): return finished.size() == 2 and not u.is_busy(), u.celebration_s() + 2.0)
+	var snow_off2: bool = not RS.manadono_snow.visible
+	var keys_ok: bool = finished.size() == 2 and finished[0] == RSGoalUnlock.KEY_CELEBRATION \
+		and finished[1] == RSGoalUnlock.KEY_CELEBRATION and u.unknown_keys == k0 + 2 and u.chaos_runs == c0
+	var resolve_ok: bool = RSGoalUnlock.resolve_key(" Chaos ") == RSGoalUnlock.KEY_CHAOS \
+		and RSGoalUnlock.resolve_key("chaos mode") == RSGoalUnlock.KEY_CELEBRATION \
+		and RSGoalUnlock.resolve_key("") == RSGoalUnlock.KEY_CELEBRATION
+
+	u.effect_finished.disconnect(on_finished)
+	_unlock_restore(saved)
+	_report("goal_unlock_generic", calm and unknown_started and unknown_done and snow_off1 and empty_started \
+		and empty_done and snow_off2 and keys_ok and resolve_ok,
+		"calm=%s unknown_key_celebrates=%s done=%s snow_off=%s empty_key_celebrates=%s done=%s snow_off=%s finished=%s no_chaos=%s resolve_key=%s" % [
+		calm, unknown_started, unknown_done, snow_off1, empty_started, empty_done, snow_off2, finished,
+		u.chaos_runs == c0, resolve_ok])
+
+
+## Thank-you banners (effects off, banner 0.3 s): top_contributor named /
+## anonymous / empty name / absent / malformed / below thanks_min_bits -> the
+## expected main line and second line, in order. Nothing for a stale live
+## unlock (ts 600 s old), a replayed unlock, or with goal_unlock_thanks_enabled
+## off. top_contributor_parse accepts / refuses shapes, and goal_parse without
+## it keeps its six keys.
+func _test_goal_unlock_thanks() -> void:
+	var idle_before: bool = await _thanks_idle()
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var t: RSThanks = RS.thanks
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved := _unlock_save()
+	RS.settings.goal_bar_enabled = true
+	RS.settings.goal_unlock_effects_enabled = false
+	RS.settings.goal_unlock_thanks_enabled = true
+	RS.settings.thanks_enabled = true
+	RS.settings.thanks_min_bits = 0
+	RS.goal_bar.hold_override = 0.5
+	relay._ready_seen = true
+	t.seconds_override = 0.3
+	var shown: Array[String] = []
+	var on_shown := func(text: String) -> void:
+		var line: String = str(t._layer.get_meta("thanks_line", "?")) if is_instance_valid(t._layer) else "?"
+		shown.append("%s | %s" % [text, line])
+	t.banner_shown.connect(on_shown)
+	var tc0 := u.thanks_credited
+	var ts0 := u.thanks_suppressed
+
+	_unlock_frames(915, "Big Hype", "", {"name": "viewer123", "bits": 500, "anonymous": false})
+	_unlock_frames(916, "Big Hype", "", {"name": "Anonymous", "bits": 100, "anonymous": true})
+	_unlock_frames(917, "Big Hype", "", {"name": "", "bits": 50, "anonymous": false})
+	_unlock_frames(918, "Big Hype", "")
+	_unlock_frames(919, "Big Hype", "", {"name": 5, "bits": "lots"})
+	RS.settings.thanks_min_bits = 200
+	_unlock_frames(920, "Big Hype", "", {"name": "smallfry", "bits": 100, "anonymous": false})
+	RS.settings.thanks_min_bits = 0
+	var credited_ok: bool = u.thanks_credited == tc0 + 6
+
+	var top := {"name": "late", "bits": 999, "anonymous": false}
+	var m0 := RS.goal_bar.unlock_moments
+	_unlock_frames(921, "Old goal", "", top, -600)
+	relay._reset_connection_state()
+	_unlock_frames(922, "Replayed goal", "", top)
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	var no_stale: bool = RS.goal_bar.unlock_moments == m0 and u.thanks_credited == tc0 + 6
+	RS.settings.goal_unlock_thanks_enabled = false
+	_unlock_frames(923, "Quiet goal", "", top)
+	var off_ok: bool = u.thanks_suppressed == ts0 + 1 and u.thanks_credited == tc0 + 6
+	RS.settings.goal_unlock_thanks_enabled = true
+
+	var idle_after: bool = await _thanks_idle()
+	var want: Array[String] = [
+		"viewer123 topped the Big Hype goal with 500 Bits! | Thank you!",
+		"An anonymous cheerer topped the Big Hype goal with 100 Bits! | Thank you!",
+		"A viewer topped the Big Hype goal with 50 Bits! | Thank you!",
+		"Goal unlocked: Big Hype! | Thanks, chat!",
+		"Goal unlocked: Big Hype! | Thanks, chat!",
+		"Goal unlocked: Big Hype! | Thanks, chat!",
+	]
+	var texts_ok: bool = shown == want
+
+	var p_ok: bool = RSNivekRelay.top_contributor_parse({"name": "a", "bits": 5}) == {"name": "a", "bits": 5, "anonymous": false} \
+		and RSNivekRelay.top_contributor_parse({"name": "Anonymous", "bits": 7.0, "anonymous": true}) == {"name": "Anonymous", "bits": 7, "anonymous": true} \
+		and RSNivekRelay.top_contributor_parse(null).is_empty() \
+		and RSNivekRelay.top_contributor_parse({"bits": 5}).is_empty() \
+		and RSNivekRelay.top_contributor_parse({"name": "a", "bits": -1}).is_empty() \
+		and RSNivekRelay.top_contributor_parse({"name": "a", "bits": 5, "anonymous": "yes"}).is_empty() \
+		and RSNivekRelay.top_contributor_parse("a").is_empty()
+	var plain := RSNivekRelay.goal_parse(_goal_body(1, "x", 1, 2))
+	var bad := RSNivekRelay.goal_parse(_goal_body(1, "x", 1, 2).merged({"top_contributor": {"name": 5}}))
+	var good := RSNivekRelay.goal_parse(_goal_body(1, "x", 1, 2).merged({"top_contributor": {"name": "a", "bits": 1}}))
+	var parse_ok: bool = p_ok and plain.size() == 6 and bad.size() == 6 and good.size() == 7 \
+		and good["top_contributor"] == {"name": "a", "bits": 1, "anonymous": false}
+
+	t.banner_shown.disconnect(on_shown)
+	_unlock_restore(saved)
+	_report("goal_unlock_thanks", idle_before and credited_ok and no_stale and off_ok and idle_after and texts_ok and parse_ok,
+		"credited=%d no_stale_or_replay=%s off_ok=%s idle=%s texts_ok=%s parse_ok=%s shown=%s" % [
+		u.thanks_credited - tc0, no_stale, off_ok, idle_after, texts_ok, parse_ok, shown])
+
+
+## Config rows: both toggles exist right below the goal bar rows, set their
+## RSSettings field and leave settings dirty with the debounce running; both
+## default on; the rows fit the config window's scroll width.
+func _test_goal_unlock_settings() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var saved := _unlock_save()
+	var controls: bool = wc.ck_goal_unlock_effects != null and wc.ck_goal_unlock_thanks != null
+	var pending := func() -> bool: return RS._settings_dirty and not RS._tmr_settings_save.is_stopped()
+
+	RS._settings_dirty = false
+	wc._on_ck_goal_unlock_effects_toggled(false)
+	var eff_off: bool = not RS.settings.goal_unlock_effects_enabled and pending.call()
+	RS._settings_dirty = false
+	wc._on_ck_goal_unlock_effects_toggled(true)
+	var eff_on: bool = RS.settings.goal_unlock_effects_enabled and pending.call()
+	RS._settings_dirty = false
+	wc._on_ck_goal_unlock_thanks_toggled(false)
+	var thx_off: bool = not RS.settings.goal_unlock_thanks_enabled and pending.call()
+	RS._settings_dirty = false
+	wc._on_ck_goal_unlock_thanks_toggled(true)
+	var thx_on: bool = RS.settings.goal_unlock_thanks_enabled and pending.call()
+	var fresh := RSSettings.new()
+	var defaults: bool = fresh.goal_unlock_effects_enabled and fresh.goal_unlock_thanks_enabled
+
+	var row_goal: Control = (wc.opt_goal_bar_position.get_parent() as Control) if controls else null
+	var placed: bool = controls and wc.ck_goal_unlock_effects.get_index() == row_goal.get_index() + 1 \
+		and wc.ck_goal_unlock_thanks.get_index() == row_goal.get_index() + 2
+	var rows_w: float = maxf(wc.ck_goal_unlock_effects.get_combined_minimum_size().x,
+		wc.ck_goal_unlock_thanks.get_combined_minimum_size().x) if controls else 9999.0
+	var width_ok: bool = rows_w < 400.0 and wc.content_min_width() <= wc.scroll_viewport_width()
+
+	_unlock_restore(saved)
+	_report("goal_unlock_settings", controls and eff_off and eff_on and thx_off and thx_on and defaults and placed and width_ok,
+		"controls=%s effects_toggle=%s/%s thanks_toggle=%s/%s defaults_on=%s placed=%s rows_min_w=%.1f width_ok=%s" % [
+		controls, eff_off, eff_on, thx_off, thx_on, defaults, placed, rows_w, width_ok])

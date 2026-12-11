@@ -36,6 +36,9 @@ var slots: RSSlots
 var thanks: RSThanks
 # Group goal bar for the relay's "goal" / "goal_unlocked" frames (RSGoalBar).
 var goal_bar: RSGoalBar
+# Goal unlock effects ("chaos" bundle / celebration) and the top contributor
+# thank-you, hooked to RSGoalBar.unlock_moment (RSGoalUnlock).
+var goal_unlock: RSGoalUnlock
 
 # Control nodes
 @onready var btn_floating_menu: RSFloatingMenu = %btn_floating_menu
@@ -155,11 +158,15 @@ func start_everything() -> void:
 	goal_bar = RSGoalBar.new()
 	goal_bar.name = &"RSGoalBar"
 	$Modules.add_child(goal_bar)
+	goal_unlock = RSGoalUnlock.new()
+	goal_unlock.name = &"RSGoalUnlock"
+	$Modules.add_child(goal_unlock)
 	custom.start()
 	cheer.start()
 	slots.start()
 	thanks.start()
 	goal_bar.start()
+	goal_unlock.start()
 	vetting.start()
 	shoutout_mng.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.

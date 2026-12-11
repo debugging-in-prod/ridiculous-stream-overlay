@@ -629,13 +629,39 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   draws it, with the cursor and cursor file untouched. Goal 909 unlocked + its
   `goal_unlocked` replayed: stored, the bar showing 908 is hidden, no moment,
   no hold. Goal 910 replayed 120 s ago still draws as before.
+- `goal_unlock_chaos` (goal unlock, `RSGoalUnlock`; its two settings are off
+  for every check above, so those run as before): bundle scaled to 2.4 s
+  (`seconds_scale` 0.15) and 8 beans (`beans_override`). A live unlock with
+  `effect_key` `chaos` runs the `chaos` registry entry once (accepted, queue
+  busy); the speed lines and snow show; zero-G starts; the steps run in plan
+  order (speed lines, snow, beans, zero-G, 3 shakes) with none skipped; the
+  bundle ends within its length + 1 s (`effect_finished`); the visuals are
+  cleared; bodies were added and stay within `SHARD_BODIES_CAP`. The same
+  unlock again (relay frame, then the handler directly) runs nothing, and with
+  the setting off an unlock runs nothing. Nuke lockout: with `is_nuking` set,
+  beans, zero-G and the shakes are skipped and no body spawns. Gravity is back
+  to default before it ends.
+- `goal_unlock_generic`: an unknown `effect_key` and an empty one each play
+  the celebration (snow, scaled to 1 s), are counted as unknown, run no chaos,
+  and the snow is off again after each. `resolve_key` is checked.
+- `goal_unlock_thanks` (effects off, banners 0.3 s): `top_contributor`
+  named, anonymous, empty name, absent, malformed, and below
+  `thanks_min_bits` show the expected main and second lines in order. A stale
+  live unlock (ts 600 s old), a replayed unlock and an unlock with
+  `goal_unlock_thanks_enabled` off show nothing.
+  `RSNivekRelay.top_contributor_parse` accepts and refuses shapes, and
+  `goal_parse` without the field keeps its six keys.
+- `goal_unlock_settings`: both toggles sit right below the goal bar rows, set
+  their field, leave settings dirty with the debounce running, default on,
+  are under 400 px wide, and the content fits the scroll width.
 
-The config window has two more rows since the goal bar, so the measured
-heights printed by `thanks_settings` and `config_late_fit` are larger than
-before; their checks and line formats are unchanged.
+The config window has two more rows since the goal bar, and two more since the
+goal unlock toggles, so the measured heights printed by `thanks_settings` and
+`config_late_fit` are larger than before; their checks and line formats are
+unchanged.
 
-All 65 checks are expected to pass (65 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 65 features OK`).
+All 69 checks are expected to pass (69 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 69 features OK`).
 
 ## Turning failures into GitHub issues
 

@@ -10,7 +10,10 @@ class_name RSThanks
 ## power-ups / extension SKUs whose effect was accepted (RSEffects.run returned
 ## STARTED or QUEUED). Not channel-point redemptions, not slots. Replays after a
 ## restart are credited like live events, same as the effects they credit.
-## Never shows the Bits amount, plays no sound.
+## Never shows the Bits amount, plays no sound. One exception (Feature B5,
+## credit_goal): the group goal banner names nivek's top contributor with their
+## Bits total, or thanks chat when there is none; RSGoalUnlock calls it once per
+## live, fresh unlock (never for a replayed one).
 ##
 ## Banners run one at a time through their own RSEffects.Queue ("thanks"), so a
 ## burst lines up instead of overlapping. It is separate from the paid queues,
@@ -27,6 +30,8 @@ signal banner_shown(text: String)
 const KIND_CHEER := &"cheer"
 const KIND_POWER_UP := &"power_up"
 const KIND_EXTENSION := &"extension"
+## Group goal unlocked (credit_goal).
+const KIND_GOAL := &"goal"
 
 ## Position presets (RSSettings.thanks_position). Unknown values fall back to
 ## PRESET_BOTTOM_CENTER.
@@ -43,6 +48,14 @@ const NAME_MAX := RSSlots.SLOTS_TEXT_MAX # same cut as the slots widget
 const LABEL_MAX := 32
 const PREVIEW_NAME := "viewer123"
 const PREVIEW_LABEL := "Beans"
+## Goal banner (credit_goal): name shown for an anonymous top cheer, and the
+## second line when there is no top contributor to name.
+const GOAL_ANONYMOUS := "An anonymous cheerer"
+const GOAL_CHAT_LINE := "Thanks, chat!"
+## Goal banner main line: up to this many characters at THANKS_FONT_SIZE;
+## longer text shrinks the font (not below GOAL_FONT_MIN) before the ellipsis.
+const GOAL_FIT_CHARS := 36
+const GOAL_FONT_MIN := 28
 
 const THANKS_GROUP := &"rs_thanks"
 # Above the event alerts (100), the cheerleaders (101) and slots (102), below
@@ -120,6 +133,23 @@ func credit(kind: StringName, who: String, label: String = "", bits: int = 0) ->
 	return _enqueue(kind, banner_text(kind, who, label))
 
 
+## Thanks for an unlocked group goal (RSGoalUnlock): names the top contributor
+## (RSNivekRelay.top_contributor_parse shape, {} = none) with their Bits, or
+## thanks chat (goal_banner). Off when thanks_enabled is off. A top contributor
+## below thanks_min_bits is not named (the chat banner shows instead). True if
+## the banner was queued.
+func credit_goal(title: String, top: Dictionary) -> bool:
+	if not RS.settings.thanks_enabled:
+		suppressed += 1
+		_log.i("Thanks (goal) not shown: thanks_enabled is off")
+		return false
+	if not top.is_empty() and int(top.get("bits", 0)) < RS.settings.thanks_min_bits:
+		_log.i("Goal top contributor below thanks_min_bits (%d), not named" % RS.settings.thanks_min_bits)
+		top = {}
+	var t := goal_banner(title, top)
+	return _enqueue(KIND_GOAL, t[0], t[1])
+
+
 ## The config panel's "Preview" button (and screenshot harnesses): queues a
 ## sample banner "<name> unleashed Beans!" even when the banner is turned off.
 func preview(viewer_name: String = PREVIEW_NAME) -> bool:
@@ -187,6 +217,30 @@ static func banner_text(kind: StringName, who: String, label: String) -> String:
 	return "%s unleashed %s!" % [n, l]
 
 
+## [main line, second line] of the goal banner. title is cleaned and cut to
+## LABEL_MAX ("" -> RSGoalBar.TITLE_FALLBACK). top = {name, bits, anonymous}
+## or {} (none):
+##   "<name> topped the <title> goal with <bits> Bits!" / THANKS_LINE
+##   (anonymous -> GOAL_ANONYMOUS, name "" -> NO_NAME, name cleaned)
+##   no top: "Goal unlocked: <title>!" / GOAL_CHAT_LINE
+static func goal_banner(title: String, top: Dictionary) -> PackedStringArray:
+	var g := RSSlots.slots_clean_text(title, LABEL_MAX)
+	if g.is_empty():
+		g = RSGoalBar.TITLE_FALLBACK
+	if top.is_empty():
+		return PackedStringArray(["Goal unlocked: %s!" % g, GOAL_CHAT_LINE])
+	var n := GOAL_ANONYMOUS if bool(top.get("anonymous", false)) else clean_name(str(top.get("name", "")))
+	return PackedStringArray(["%s topped the %s goal with %d Bits!" % [n, g, maxi(int(top.get("bits", 0)), 0)], THANKS_LINE])
+
+
+## Main line font size for a goal banner: THANKS_FONT_SIZE up to GOAL_FIT_CHARS
+## characters, then shrunk in proportion, not below GOAL_FONT_MIN.
+static func goal_font_size(text: String) -> int:
+	if text.length() <= GOAL_FIT_CHARS:
+		return THANKS_FONT_SIZE
+	return maxi(GOAL_FONT_MIN, floori(float(THANKS_FONT_SIZE * GOAL_FIT_CHARS) / float(text.length())))
+
+
 static func preset_or_default(preset: String) -> String:
 	return preset if PRESETS.has(preset) else PRESET_BOTTOM_CENTER
 
@@ -210,8 +264,9 @@ static func region(preset: String, vp: Vector2) -> Rect2:
 #region Queue and banner
 # One Entry per credit (the text is baked into its callable). The event data
 # only names the banner in the queue's drop warning (RSEffects.describe).
-func _enqueue(kind: StringName, text: String) -> bool:
-	var e := RSEffects.Entry.new("thanks_%s" % kind, func(_u, _d): await _show(text))
+func _enqueue(kind: StringName, text: String, line: String = THANKS_LINE) -> bool:
+	var font_size := goal_font_size(text) if kind == KIND_GOAL else THANKS_FONT_SIZE
+	var e := RSEffects.Entry.new("thanks_%s" % kind, func(_u, _d): await _show(text, line, font_size))
 	e.queue = queue
 	e.abort = hide_now
 	var d := RSTwitchEventData.new()
@@ -223,13 +278,14 @@ func _enqueue(kind: StringName, text: String) -> bool:
 
 
 # Awaited by the queue: shows one banner and returns when it is gone.
-func _show(text: String) -> void:
+func _show(text: String, line: String = THANKS_LINE, font_size: int = THANKS_FONT_SIZE) -> void:
 	hide_now()
 	var dur := duration_s()
 	var r := current_region()
 	var layer := RSOnScreen.make_layer(THANKS_LAYER, "ThanksLayer")
 	layer.add_to_group(THANKS_GROUP)
 	layer.set_meta("thanks_text", text)
+	layer.set_meta("thanks_line", line)
 
 	var root := Control.new()
 	root.name = "thanks_root"
@@ -239,14 +295,14 @@ func _show(text: String) -> void:
 	root.pivot_offset = r.size / 2.0
 
 	var main_h := r.size.y * 0.6
-	var lb := RSOnScreen.make_outlined_label("lb_thanks", text, THANKS_FONT_SIZE,
+	var lb := RSOnScreen.make_outlined_label("lb_thanks", text, font_size,
 		THANKS_COLOR, Color.BLACK, 14, HORIZONTAL_ALIGNMENT_CENTER, TextServer.OVERRUN_TRIM_ELLIPSIS)
 	lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	lb.clip_text = true
 	lb.position = Vector2.ZERO
 	lb.size = Vector2(r.size.x, main_h)
 	root.add_child(lb)
-	var lb_line := RSOnScreen.make_outlined_label("lb_thanks_line", THANKS_LINE, THANKS_LINE_FONT_SIZE,
+	var lb_line := RSOnScreen.make_outlined_label("lb_thanks_line", line, THANKS_LINE_FONT_SIZE,
 		THANKS_LINE_COLOR, Color.BLACK, 10, HORIZONTAL_ALIGNMENT_CENTER)
 	lb_line.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	lb_line.position = Vector2(0.0, main_h)
