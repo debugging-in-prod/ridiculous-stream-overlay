@@ -324,6 +324,17 @@ Work items:
   - Later: credit slots spins and channel-point redemptions; art-direct the pop
     (particles); not using `RSSummaryMng` (it still double counts duplicate
     relay cheers, see above).
+- Feature B, group goals (nivek decides and counts; the overlay draws):
+  - B4, done (`feat/goal-bar`): `RSGoalBar` (`RS.goal_bar`) draws the relay's
+    `goal` / `goal_unlocked` frames: title, tweened bar, `current / target`.
+    Replayed goal frames are held and only the newest state applies at
+    `ready`; nivek's seq-0 state frame never touches the cursor. Unlocked:
+    full bar, a visual unlock moment once per goal (live and fresh only),
+    15 s hold, fade out. Settings `goal_bar_enabled` (on), `goal_bar_position`
+    (`top_left` / `mid_left`). Smoke: `goal_bar_frames`, `goal_bar_unlock`,
+    `goal_bar_replay_seq0`, `goal_bar_settings`.
+  - B5, open: run the goal's `effect_key` on `RSGoalBar.unlock_moment`
+    through the effect registry (and decide the sound).
 
 ### M5: Copyright-safe content
 

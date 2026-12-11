@@ -34,6 +34,8 @@ var cheer: RSCheer
 var slots: RSSlots
 # Viewer credit banner for cheers, power-ups and extension purchases (RSThanks).
 var thanks: RSThanks
+# Group goal bar for the relay's "goal" / "goal_unlocked" frames (RSGoalBar).
+var goal_bar: RSGoalBar
 
 # Control nodes
 @onready var btn_floating_menu: RSFloatingMenu = %btn_floating_menu
@@ -150,10 +152,14 @@ func start_everything() -> void:
 	thanks = RSThanks.new()
 	thanks.name = &"RSThanks"
 	$Modules.add_child(thanks)
+	goal_bar = RSGoalBar.new()
+	goal_bar.name = &"RSGoalBar"
+	$Modules.add_child(goal_bar)
 	custom.start()
 	cheer.start()
 	slots.start()
 	thanks.start()
+	goal_bar.start()
 	vetting.start()
 	shoutout_mng.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.

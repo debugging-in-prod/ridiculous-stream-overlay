@@ -592,9 +592,42 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   height and is re-centred. Headless has no screen info, so the cap and
   centring parts only run on a real display. Position, size and boot-fit state
   are restored.
+- `goal_bar_frames` (group goal bar, `RSGoalBar`; the bar is off for every
+  check above): no goal frame before it, so the bar was never built. Live
+  `goal` frames: active 250/1000 shows the title, `250 / 1000` and ratio 0.25;
+  600 updates; 400 for the same goal is ignored (`ignored`); the same envelope
+  id again on a new seq is applied (not deduped like a paid event); goal 902
+  replaces it; every Control ignores the mouse and none is in `UI`;
+  `cancelled` hides the bar at once.
+- `goal_bar_unlock`: an unlocked frame plus a fresh live `goal_unlocked` with
+  an unknown `effect_key` play one unlock moment (`unlock_moment` emitted with
+  the key, text `UNLOCKED!`, ratio 1); a duplicate `goal_unlocked` plays
+  nothing; the bar hides after the shortened hold (`hold_override` 0.5 s); a
+  later seq-0 state frame for the finished goal does not bring it back.
+- `goal_bar_replay_seq0`: a simulated reconnect replays goal 904 (10, 50) and
+  goal 905 unlocked + its `goal_unlocked` before `ready`: nothing is drawn
+  until `ready`, the cursor and its file advance as usual, and at `ready` only
+  905 (complete) applies, with no unlock moment. Then seq-0 state frames for
+  goal 906 (always below the cursor): each applies, also twice in a row with
+  the same envelope id, while the cursor, the cursor file, `_conn_seq`,
+  `events_skipped` and `cursor_resets` stay unchanged. Malformed payloads (no
+  target, target 0, `current` as a string) raise `goal_frames_invalid` and
+  change nothing.
+- `goal_bar_settings`: the toggle and position handlers set their field and
+  leave settings dirty with the debounce running; off hides the bar and frames
+  only update the stored goal (`suppressed`), on again shows the latest goal;
+  `mid_left` moves the bar to `region(mid_left)`. Each preset at 1920x1080 and
+  1280x720 is on screen and clear of the event alert band (y 80..440), the
+  slots glow and both thanks regions. The new rows are under 400 px wide and
+  the content fits the scroll width; the settings file is in the smoke data
+  dir.
 
-All 60 checks are expected to pass (60 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 60 features OK`).
+The config window has two more rows since the goal bar, so the measured
+heights printed by `thanks_settings` and `config_late_fit` are larger than
+before; their checks and line formats are unchanged.
+
+All 64 checks are expected to pass (64 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 64 features OK`).
 
 ## Turning failures into GitHub issues
 

@@ -309,6 +309,58 @@ Shown at boot (config mode). Closing it enters overlay mode
   `thanks_settings` (see [TESTING.md](TESTING.md)). By eye: the look of the pop
   and the text on a real overlay.
 
+## Group goal bar (RSGoalBar)
+
+`classes/RSGoalBar.gd`, created under Modules by `RSMain.start_everything`
+(`RS.goal_bar`). Draws nivek's group goal (Feature B4). Generic, not behind
+`kevin_channel_extras`.
+
+- Source: relay kinds `goal` and `goal_unlocked` (`RSNivekRelay`). The relay
+  checks the payload (`RSNivekRelay.goal_parse`: `id`, `current`, `target`
+  numbers, a string `title`, `status` `active`/`unlocked`/`cancelled`,
+  `target` > 0, negative `current` clamped to 0, `effect_key` "" when missing).
+  A bad payload is logged (`... event (seq N) with a missing or invalid payload
+  (...), ignored`), counted in `goal_frames_invalid`, and the cursor still
+  advances. Good frames are emitted as `goal_updated(data, meta)` /
+  `goal_unlocked(data, meta)`, meta `{replay, seq, id, ts}`.
+- Full state, never deltas: the bar draws the latest frame. A lower `current`
+  for the same goal is ignored; another goal id replaces the bar; `cancelled`
+  hides it at once. Envelope ids are not deduped (no paid-event dedupe).
+- Replay: goal frames before `ready` are held and only the newest state is
+  applied at `ready` (same goal: highest `current`; else highest seq). A
+  replayed `goal_unlocked` marks the goal done without the unlock moment.
+- nivek's post-ready state frame (`seq` 0, id `goal_state:<id>:<current>`):
+  drawn like a live frame; it never moves or writes the cursor, never moves
+  `_conn_seq`, and is never skipped by the seq rules.
+- Look: title (cleaned with `RSSlots.slots_clean_text`, 40 chars) over a bar
+  that tweens to `current / target`, text `current / target` on the bar. Its
+  own CanvasLayer 99 (below every transient effect), built with `RSOnScreen`,
+  click-through. Nothing is drawn before the first goal frame.
+- Unlock: `unlocked` fills the bar (gold), holds it for 15 s
+  (`UNLOCKED_HOLD_S`), then fades it out. A live, fresh (ts at most 120 s old)
+  `goal_unlocked` plays the unlock moment once per goal: a flash, a pulse and
+  `UNLOCKED!`, and the signal `unlock_moment(effect_key)`. No sound, no effect
+  (Feature B5 hooks the signal later). A finished goal (faded out or
+  cancelled) is not shown again by a later frame, e.g. a reconnect's state
+  frame.
+- Positions (`goal_bar_position`), same at 1920x1080 and 1280x720:
+  `top_left` (default) (24, 8, 460, 64), above the event alerts (y 80..440)
+  and left of the slots glow (x >= 512 at 720p); `mid_left` (24, 456, 460, 64),
+  between the event alerts and the thanks banner (y >= 552 at 720p).
+- Settings (config window, below the thanks rows; each change calls
+  `RS.mark_settings_dirty()`): `goal_bar_enabled` (on) and
+  `goal_bar_position` (`top_left`). Off hides the bar and plays no unlock
+  moment; frames still update the stored goal, so turning it on again shows
+  the latest goal if it is still active.
+- Counters (read by tests): `shown`, `updates`, `ignored`, `unlock_moments`,
+  `suppressed` (frames while off). Test hooks: `hold_override`, `hide_now()`,
+  `preview(title, current, target, status)`, `is_showing()`,
+  `current_title()`, `current_value()`, `current_target()`,
+  `progress_ratio()`, `is_unlocked()`, `value_text()`.
+- Headless: `goal_bar_frames`, `goal_bar_unlock`, `goal_bar_replay_seq0`,
+  `goal_bar_settings` (see [TESTING.md](TESTING.md)). By eye: the look on a
+  real overlay.
+
 ## Manual by-eye checklist
 
 Run the overlay for real (not headless), with a desktop and something busy

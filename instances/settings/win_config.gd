@@ -56,6 +56,7 @@ func start() -> void:
 	ck_slots_widget.set_pressed_no_signal(RS.settings.slots_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	_build_thanks_controls()
+	_build_goal_bar_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
 	if RS.nivek_relay:
 		RS.nivek_relay.status_changed.connect(refresh_relay_status)
@@ -384,4 +385,67 @@ func _on_sp_thanks_min_bits_changed(value: float) -> void:
 func _on_btn_thanks_preview_pressed() -> void:
 	if RS.thanks:
 		RS.thanks.preview()
+#endregion
+
+
+#region Group goal bar (RSGoalBar)
+# Built in code right below the thanks rows, with the same rules (see the
+# Viewer thanks region): one setting per row, short texts, each row's minimum
+# width well under ~400 px. Called from start() right after
+# _build_thanks_controls(), whose _fit_height_to_content() measures two frames
+# later, so these rows are part of the measured height.
+## Pre-layout estimate of the added height (two rows plus separations).
+const GOAL_BAR_EXTRA_H := 102
+var ck_goal_bar: CheckButton
+var opt_goal_bar_position: OptionButton
+
+
+func _build_goal_bar_controls() -> void:
+	if ck_goal_bar != null:
+		return
+	var row_after := sp_thanks_min_bits.get_parent() as Control
+	var vb := row_after.get_parent() as Container
+	var at: int = row_after.get_index() + 1
+
+	ck_goal_bar = CheckButton.new()
+	ck_goal_bar.name = &"ck_goal_bar"
+	ck_goal_bar.text = "Group goal bar"
+	ck_goal_bar.tooltip_text = "Progress bar for the group goal from nivek. Shows only while a goal is running."
+	ck_goal_bar.set_pressed_no_signal(RS.settings.goal_bar_enabled)
+	ck_goal_bar.toggled.connect(_on_ck_goal_bar_toggled)
+
+	var row_pos := HBoxContainer.new()
+	row_pos.name = &"hb_goal_bar_position"
+	opt_goal_bar_position = OptionButton.new()
+	opt_goal_bar_position.name = &"opt_goal_bar_position"
+	opt_goal_bar_position.add_item("Top left")
+	opt_goal_bar_position.add_item("Middle left")
+	opt_goal_bar_position.select(maxi(RSGoalBar.PRESETS.find(RSGoalBar.preset_or_default(RS.settings.goal_bar_position)), 0))
+	opt_goal_bar_position.item_selected.connect(_on_opt_goal_bar_position_selected)
+	row_pos.add_child(_thanks_caption("Goal bar position"))
+	row_pos.add_child(opt_goal_bar_position)
+
+	for n: Control in [ck_goal_bar, row_pos]:
+		vb.add_child(n)
+		vb.move_child(n, at)
+		at += 1
+	size.y += GOAL_BAR_EXTRA_H
+
+
+## Off hides the bar at once; on shows the latest goal if it is still active.
+func _on_ck_goal_bar_toggled(toggled_on: bool) -> void:
+	RS.settings.goal_bar_enabled = toggled_on
+	if RS.goal_bar:
+		RS.goal_bar.apply_settings()
+	RS.mark_settings_dirty()
+
+
+## index = position in RSGoalBar.PRESETS. Moves the bar if it is showing.
+func _on_opt_goal_bar_position_selected(index: int) -> void:
+	var preset: String = RSGoalBar.PRESETS[clampi(index, 0, RSGoalBar.PRESETS.size() - 1)]
+	if RS.goal_bar:
+		RS.goal_bar.set_position_preset(preset)
+	else:
+		RS.settings.goal_bar_position = preset
+	RS.mark_settings_dirty()
 #endregion

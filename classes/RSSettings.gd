@@ -116,6 +116,11 @@ const RS_SFX_FOLDER = "sfx/"
 @export var thanks_duration_s := 3.5
 ## Cheers below this many Bits get no banner (0 = every cheer).
 @export var thanks_min_bits := 0
+## Group goal bar (RSGoalBar) for nivek's goal frames. Nothing shows until
+## nivek sends a goal, so it is on by default.
+@export var goal_bar_enabled := true
+## Where the bar goes: "top_left" or "mid_left" (RSGoalBar.PRESETS).
+@export var goal_bar_position := "top_left"
 
 @export var auto_connect : bool = false
 @export var max_messages_in_chat : int = 100
