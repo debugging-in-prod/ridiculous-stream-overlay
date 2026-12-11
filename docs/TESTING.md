@@ -621,13 +621,21 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   slots glow and both thanks regions. The new rows are under 400 px wide and
   the content fits the scroll width; the settings file is in the smoke data
   dir.
+- `goal_bar_stale_replay`: replayed frames with a server ts an hour old (past
+  `REPLAY_STALE_S`, 600 s), each after a simulated reconnect. Goal 908 active
+  replayed before `ready`: at `ready` its state is stored (id, `current`) but
+  not drawn, no unlock moment, counted in `stale_replays` (not `suppressed`);
+  the bar off and on again does not show it; a seq-0 state frame for 908 then
+  draws it, with the cursor and cursor file untouched. Goal 909 unlocked + its
+  `goal_unlocked` replayed: stored, the bar showing 908 is hidden, no moment,
+  no hold. Goal 910 replayed 120 s ago still draws as before.
 
 The config window has two more rows since the goal bar, so the measured
 heights printed by `thanks_settings` and `config_late_fit` are larger than
 before; their checks and line formats are unchanged.
 
-All 64 checks are expected to pass (64 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 64 features OK`).
+All 65 checks are expected to pass (65 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 65 features OK`).
 
 ## Turning failures into GitHub issues
 

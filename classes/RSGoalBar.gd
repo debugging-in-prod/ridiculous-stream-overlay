@@ -12,6 +12,9 @@ class_name RSGoalBar
 ## fades it out. A goal that finished that way (or was cancelled) is not brought
 ## back by a later frame for it, e.g. nivek's seq-0 state frame on reconnect.
 ## The bar never shows before the first goal frame (no empty frame).
+## A replayed frame older than REPLAY_STALE_S is stored but never drawn (no
+## hold, no moment) and hides whatever the bar showed; an unlocked one is also
+## finished. A later live or seq-0 frame for an active goal draws it as usual.
 ##
 ## The unlock moment (flash + "UNLOCKED!", emits unlock_moment) plays once per
 ## goal id, only for a live goal_unlocked that is not older than
@@ -76,20 +79,30 @@ const PULSE_SCALE := 1.08
 const UNLOCKED_HOLD_S := 15.0
 ## A goal_unlocked whose server ts is older than this plays no unlock moment.
 const UNLOCK_STALE_S := 120.0
+## A replayed goal frame whose server ts is older than this is stored but never
+## drawn (matches nivek's GoalStateUnlockedWindow: nivek's seq-0 state frame
+## after ready covers any goal that is active or unlocked within it).
+const REPLAY_STALE_S := 600.0
 const PREVIEW_ID := -1
 
 ## Bars built, goal frames accepted, frames ignored (lower current for the
-## same goal, or a finished goal), unlock moments played, and frames accepted
-## while the bar is off (state stored, nothing drawn).
+## same goal, or a finished goal), unlock moments played, frames accepted
+## while the bar is off (state stored, nothing drawn), and stale replayed
+## frames (older than REPLAY_STALE_S: state stored, nothing drawn; counted
+## here, not in suppressed).
 var shown := 0
 var updates := 0
 var ignored := 0
 var unlock_moments := 0
 var suppressed := 0
+var stale_replays := 0
 ## Tests only: > 0 replaces UNLOCKED_HOLD_S.
 var hold_override := 0.0
 
 var _goal: Dictionary = {}
+# The stored goal came from a stale replayed frame: apply_settings does not
+# draw it. Cleared by the next accepted frame.
+var _goal_stale := false
 # Goal ids that finished (unlocked and faded out, or cancelled): later frames
 # for them are ignored.
 var _finished_ids: Dictionary = {}
@@ -166,8 +179,17 @@ func apply_settings() -> void:
 		hide_now()
 		return
 	if not is_showing() and not _goal.is_empty() and str(_goal["status"]) == STATUS_ACTIVE \
-			and not _finished_ids.has(current_goal_id()):
+			and not _finished_ids.has(current_goal_id()) and not _goal_stale:
 		_draw(false)
+
+
+## True for a replayed frame (meta.replay) whose server ts (meta.ts, unix
+## seconds) is older than REPLAY_STALE_S. No ts (-1 or <= 0) is never stale;
+## live and seq-0 frames (replay false) never are.
+static func is_stale_replay(meta: Dictionary) -> bool:
+	var ts := float(meta.get("ts", -1.0))
+	return bool(meta.get("replay", false)) and ts > 0.0 \
+		and Time.get_unix_time_from_system() - ts > REPLAY_STALE_S
 
 
 ## Sets RS.settings.goal_bar_position (unknown -> top_left) and moves the bar
@@ -271,7 +293,7 @@ static func region(preset: String, vp: Vector2) -> Rect2:
 #region State and drawing
 # Applies one normalised goal frame. force (preview) draws even when the bar is
 # off. True if the frame was accepted.
-func _apply(data: Dictionary, _meta: Dictionary, force: bool) -> bool:
+func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 	var id := int(data.get("id", 0))
 	var current := maxi(int(data.get("current", 0)), 0)
 	var target := int(data.get("target", 0))
@@ -291,6 +313,7 @@ func _apply(data: Dictionary, _meta: Dictionary, force: bool) -> bool:
 		return false
 	_goal = {"id": id, "title": str(data.get("title", "")), "current": current, "target": target,
 		"status": status, "effect_key": str(data.get("effect_key", ""))}
+	_goal_stale = false
 	updates += 1
 	_log.i("Goal %d '%s': %d / %d (%s)" % [id, current_title(), current, target, status])
 	if status == STATUS_CANCELLED:
@@ -298,6 +321,19 @@ func _apply(data: Dictionary, _meta: Dictionary, force: bool) -> bool:
 		_cancel_hold()
 		hide_now()
 		_log.i("Goal %d cancelled, bar hidden" % id)
+		return true
+	if not force and is_stale_replay(meta):
+		# Stored, never drawn: nivek's seq-0 state frame after ready redraws the
+		# goal if it is still active. Whatever the bar shows is older than this
+		# frame (replays come after the cursor), so it goes too.
+		stale_replays += 1
+		_goal_stale = true
+		if status == STATUS_UNLOCKED:
+			# Done long ago: no hold, and no late pop-up for it.
+			_finished_ids[id] = true
+		_cancel_hold()
+		hide_now()
+		_log.i("Goal %d: replayed frame older than %.0f s, state stored, not drawn" % [id, REPLAY_STALE_S])
 		return true
 	if not force and not RS.settings.goal_bar_enabled:
 		suppressed += 1

@@ -329,6 +329,12 @@ Shown at boot (config mode). Closing it enters overlay mode
 - Replay: goal frames before `ready` are held and only the newest state is
   applied at `ready` (same goal: highest `current`; else highest seq). A
   replayed `goal_unlocked` marks the goal done without the unlock moment.
+  A replayed frame whose server ts is older than 10 minutes
+  (`REPLAY_STALE_S`, nivek's `GoalStateUnlockedWindow`) is stored but never
+  drawn (no hold, no moment, counted in `stale_replays`) and hides whatever
+  the bar showed; turning the bar on again does not show it, and nivek's seq-0
+  state frame draws the goal if it is still active. Frames without a ts are
+  never stale.
 - nivek's post-ready state frame (`seq` 0, id `goal_state:<id>:<current>`):
   drawn like a live frame; it never moves or writes the cursor, never moves
   `_conn_seq`, and is never skipped by the seq rules.
@@ -353,12 +359,12 @@ Shown at boot (config mode). Closing it enters overlay mode
   moment; frames still update the stored goal, so turning it on again shows
   the latest goal if it is still active.
 - Counters (read by tests): `shown`, `updates`, `ignored`, `unlock_moments`,
-  `suppressed` (frames while off). Test hooks: `hold_override`, `hide_now()`,
+  `suppressed` (frames while off), `stale_replays`. Test hooks: `hold_override`, `hide_now()`,
   `preview(title, current, target, status)`, `is_showing()`,
   `current_title()`, `current_value()`, `current_target()`,
   `progress_ratio()`, `is_unlocked()`, `value_text()`.
 - Headless: `goal_bar_frames`, `goal_bar_unlock`, `goal_bar_replay_seq0`,
-  `goal_bar_settings` (see [TESTING.md](TESTING.md)). By eye: the look on a
+  `goal_bar_settings`, `goal_bar_stale_replay` (see [TESTING.md](TESTING.md)). By eye: the look on a
   real overlay.
 
 ## Manual by-eye checklist

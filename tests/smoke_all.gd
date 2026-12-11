@@ -338,6 +338,7 @@ func _run() -> void:
 	await _test_goal_bar_unlock()
 	await _test_goal_bar_replay_seq0()
 	await _test_goal_bar_settings()
+	await _test_goal_bar_stale_replay()
 
 	_finish()
 
@@ -3165,3 +3166,68 @@ func _test_goal_bar_settings() -> void:
 		"controls=%s toggle_on=%s drawn=%s off_hides=%s off_stores_state=%s back_on_shows_latest=%s position=%s moved=%s regions_ok=%s%s rows_min_w=%.1f width_ok=%s settings_in_smoke_dir=%s" % [
 		controls, on_ok, drawn, off_hides, off_ignored, back_on, pos_ok, moved, regions_ok,
 		"" if regions_ok else " (%s)" % ",".join(clashes), rows_w, width_ok, in_smoke_dir])
+
+
+## Stale replays (server ts an hour old, past RSGoalBar.REPLAY_STALE_S), each
+## after a simulated reconnect: (a) goal 908 active replayed before ready -> at
+## ready its state is stored (id, current) but not drawn, no unlock moment,
+## counted in stale_replays (not suppressed); (e) the bar off and on again does
+## not show it; (d) nivek's seq-0 state frame for 908 draws it, cursor and
+## cursor file untouched; (b) goal 909 unlocked plus its goal_unlocked replayed
+## -> stored, the bar showing 908 is hidden, no moment, no hold; (c) goal 910
+## replayed 120 s ago still draws as before.
+func _test_goal_bar_stale_replay() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved_enabled: bool = RS.settings.goal_bar_enabled
+	var saved_relay := _goal_relay_save()
+	RS.settings.goal_bar_enabled = true
+	g.hold_override = 0.5
+	g.hide_now()
+	var m0 := g.unlock_moments
+	var st0 := g.stale_replays
+	var sup0 := g.suppressed
+	var send_ready := func() -> void: relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+
+	relay._reset_connection_state()
+	_relay_frame("goal", _goal_body(908, "Stale goal", 10, 100), _slots_time(-3700), "goal:908:10")
+	_relay_frame("goal", _goal_body(908, "Stale goal", 40, 100), _slots_time(-3600), "goal:908:40")
+	send_ready.call()
+	var active_stored: bool = g.current_goal_id() == 908 and g.current_value() == 40 and not g.is_unlocked() \
+		and not g.is_showing() and g.stale_replays == st0 + 1 and g.unlock_moments == m0 and g.suppressed == sup0
+	RS.settings.goal_bar_enabled = false
+	g.apply_settings()
+	RS.settings.goal_bar_enabled = true
+	g.apply_settings()
+	var toggle_hidden: bool = not g.is_showing() and g.current_goal_id() == 908
+
+	var cursor1 := relay._last_seq
+	var file1 := _slots_cursor_file()
+	_goal_state_frame(_goal_body(908, "Stale goal", 40, 100))
+	var seq0_draws: bool = g.is_showing() and g.current_goal_id() == 908 and g.value_text() == "40 / 100"
+	var cursor_untouched: bool = relay._last_seq == cursor1 and _slots_cursor_file() == file1 and cursor1 > 0
+
+	relay._reset_connection_state()
+	var done := _goal_body(909, "Stale done", 100, 100, "unlocked", "smoke_stale_effect")
+	_relay_frame("goal", done, _slots_time(-3600), "goal:909:100")
+	_relay_frame("goal_unlocked", done, _slots_time(-3600), "goal_unlocked:909")
+	send_ready.call()
+	var unlocked_stored: bool = g.current_goal_id() == 909 and g.is_unlocked() and not g.is_showing() \
+		and g.unlock_moments == m0 and g._holding_id != 909 and g.stale_replays == st0 + 2
+
+	relay._reset_connection_state()
+	_relay_frame("goal", _goal_body(910, "Recent goal", 30, 100), _slots_time(-120), "goal:910:30")
+	send_ready.call()
+	var recent_drawn: bool = g.is_showing() and g.current_goal_id() == 910 and g.value_text() == "30 / 100" \
+		and g.stale_replays == st0 + 2
+
+	g.hold_override = 0.0
+	g.hide_now()
+	RS.settings.goal_bar_enabled = saved_enabled
+	g.apply_settings()
+	_goal_relay_restore(saved_relay)
+	_report("goal_bar_stale_replay", active_stored and toggle_hidden and seq0_draws and cursor_untouched \
+		and unlocked_stored and recent_drawn,
+		"stale_active_stored_hidden=%s toggle_stays_hidden=%s seq0_draws=%s cursor_untouched=%s stale_unlocked_hidden=%s recent_replay_drawn=%s stale_replays=%d" % [
+		active_stored, toggle_hidden, seq0_draws, cursor_untouched, unlocked_stored, recent_drawn, g.stale_replays - st0])
