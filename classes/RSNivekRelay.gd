@@ -13,6 +13,15 @@ class_name RSNivekRelay
 ## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers). See
 ## ~/code/nivek cmd/core-api overlay relay.
 ##
+## Group goals (kinds "goal" and "goal_unlocked") are full-state frames,
+## validated here (goal_parse) and emitted as normalised Dictionaries
+## (goal_updated / goal_unlocked) for RSGoalBar. Replayed ones are held and only
+## the newest state is emitted at "ready" (_flush_replayed_goal). nivek also
+## sends one "goal" state frame with seq 0 after ready (the active goal, or one
+## unlocked in the last 10 minutes): it is not in the replay log, so it never
+## meets the skip rules below, never moves _conn_seq and never moves or writes
+## the cursor.
+##
 ## Which seqs are skipped (_handle_event; a missing seq (0) or no cursor yet (0)
 ## skips nothing beyond the first rule):
 ##   1. seq at or below the highest seq already seen on THIS connection
@@ -65,6 +74,19 @@ signal extension_interaction(data: RSTwitchEventData)
 ## drive them directly.
 signal slots_spun(data: Dictionary, ctx: Dictionary)
 
+## A group goal's full state (kind "goal"): `data` is goal_parse's normalised
+## {id: int, title: String, current: int, target: int, status: String,
+## effect_key: String}; `meta` is {replay: bool, seq: int (0 for the post-ready
+## state frame), id: String (envelope id), ts: float (-1.0 if absent)}. Never a
+## delta: draw from the latest frame. Replayed frames are held until the
+## backlog is over and only the newest is emitted (replay = true).
+signal goal_updated(data: Dictionary, meta: Dictionary)
+
+## The goal frame just before this one unlocked the goal (kind
+## "goal_unlocked", same data and meta shape as goal_updated). A cue to play
+## the unlock moment once; a replayed one (meta.replay) must not play it.
+signal goal_unlocked(data: Dictionary, meta: Dictionary)
+
 ## Emitted whenever the connection state changes (opened, closed, caught up).
 ## The config window listens so it can show whether the device token works.
 signal status_changed
@@ -82,6 +104,10 @@ const _KIND_REDEMPTION := "redemption"
 const _KIND_POWER_UP := "power_up"
 const _KIND_EXTENSION := "extension"
 const _KIND_SLOTS := "slots"
+const _KIND_GOAL := "goal"
+const _KIND_GOAL_UNLOCKED := "goal_unlocked"
+## Goal statuses nivek sends (goal_parse rejects anything else).
+const GOAL_STATUSES: Array[String] = ["active", "unlocked", "cancelled"]
 
 # Persisted delivery cursor: the highest per-user seq we have handled. Kept in a
 # tiny standalone file rather than settings.tres so a per-cheer write never races
@@ -106,6 +132,14 @@ var _newest_ts: float = -1.0
 # judged against the newest ts of the WHOLE replay, not just the events before
 # it. Their seq is already in the cursor; only the animation waits.
 var _replayed_slots: Array[Dictionary] = []
+# Goal frames replayed before "ready": only the newest state ({data, meta}, see
+# _hold_replayed_goal) and the newest goal_unlocked are kept; emitted together
+# by _flush_replayed_goal when the backlog is over. {} when none.
+var _replayed_goal: Dictionary = {}
+var _replayed_goal_unlocked: Dictionary = {}
+## Goal frames dropped because the payload failed goal_parse (read by the
+## smoke test). The cursor still advances past them.
+var goal_frames_invalid: int = 0
 ## Event frames dropped as already handled (rules 1 and 2 in the class doc). See
 ## _handle_event; read by the smoke test.
 var events_skipped: int = 0
@@ -152,6 +186,7 @@ func restart() -> void:
 		_ws.queue_free()
 		_ws = null
 	_flush_replayed_slots()
+	_flush_replayed_goal()
 	_reset_connection_state()
 	status_changed.emit()
 	start()
@@ -272,6 +307,7 @@ func _on_closed() -> void:
 	# Closed mid-replay: their seqs are already in the cursor, so judge the held
 	# spins now with what this connection saw rather than lose them silently.
 	_flush_replayed_slots()
+	_flush_replayed_goal()
 	status_changed.emit()
 
 
@@ -289,6 +325,7 @@ func _on_message(bytes: PackedByteArray) -> void:
 			_newest_ts = maxf(_newest_ts, frame_ts(frame))
 			_log.i("nivek relay caught up (ready) at seq %d" % _last_seq)
 			_flush_replayed_slots()
+			_flush_replayed_goal()
 			status_changed.emit()
 		_MSG_EVENT:
 			_handle_event(frame.get("event", {}))
@@ -305,6 +342,11 @@ func _handle_event(event: Variant) -> void:
 	var kind := str(ev.get("kind", ""))
 	# Skip rules 1-3 from the class doc. A missing seq (0) skips nothing; no
 	# cursor yet (0) only leaves rule 1.
+	# seq 0 (or below) = not in the replay log, e.g. nivek's post-ready goal
+	# state frame "goal_state:<goalId>:<current>". Guard: it must never be
+	# skipped by rules 1-3 (they compare log positions it doesn't have), never
+	# set _conn_seq (a later seq-0 frame would then look re-sent), and never
+	# reset the cursor (rule 3). All of that lives inside this `seq > 0` block.
 	if seq > 0:
 		if seq <= _conn_seq:
 			# 1. Re-sent on this connection.
@@ -367,6 +409,25 @@ func _handle_event(event: Variant) -> void:
 				_replayed_slots.append({"data": payload, "ts": ts})
 			else:
 				slots_spun.emit(payload, {"replay": false, "ts": ts, "newest_ts": _newest_ts})
+		_KIND_GOAL, _KIND_GOAL_UNLOCKED:
+			# Full state, never a delta (see goal_updated). No envelope-id dedupe
+			# here or in RSCustom.paid_seen: ids are "goal:<id>:<current>",
+			# "goal_unlocked:<id>" and, for the seq-0 state frame,
+			# "goal_state:<id>:<current>", and RSGoalBar judges frames by goal id
+			# and current instead. Invalid payloads are dropped with a warning;
+			# the cursor below still advances past them (seq 0: it doesn't).
+			var goal := goal_parse(payload)
+			if goal.is_empty():
+				goal_frames_invalid += 1
+				_log.w("nivek relay: %s event (seq %d) with a missing or invalid payload (%s), ignored" % [kind, seq, str(payload).left(200)])
+			else:
+				var meta := {"replay": replay, "seq": seq, "id": event_id, "ts": ts}
+				if replay:
+					_hold_replayed_goal(kind, goal, meta)
+				elif kind == _KIND_GOAL:
+					goal_updated.emit(goal, meta)
+				else:
+					goal_unlocked.emit(goal, meta)
 		_:
 			# Includes legacy "command" frames from the old chat-through-nivek
 			# design: logged and dropped, but the cursor below still advances.
@@ -376,7 +437,8 @@ func _handle_event(event: Variant) -> void:
 	# frames we ignore, unknown kinds, and slots spins that are invalid, duplicate,
 	# stale or hidden -- so a reconnect never replays them. Persist after handling
 	# so a crash mid-emit re-delivers rather than skips.
-	if seq > _last_seq:
+	# Guard: a seq-0 frame (goal state) never moves or writes the cursor.
+	if seq > 0 and seq > _last_seq:
 		_last_seq = seq
 		_persist_cursor()
 
@@ -398,6 +460,87 @@ func _flush_replayed_slots() -> void:
 	for entry: Dictionary in held:
 		var data: Dictionary = entry["data"]
 		slots_spun.emit(data, {"replay": true, "ts": entry["ts"], "newest_ts": _newest_ts})
+
+
+## A goal payload normalised to {id: int, title: String, current: int,
+## target: int, status: String, effect_key: String}, or {} when unusable: not
+## an object, id / current / target not numbers (a string "12" is refused),
+## title not a string, status not in GOAL_STATUSES, or target <= 0. A negative
+## current is clamped to 0; a missing or non-string effect_key reads "". The
+## title is passed on raw (RSGoalBar cleans it for display).
+static func goal_parse(payload: Variant) -> Dictionary:
+	if typeof(payload) != TYPE_DICTIONARY:
+		return {}
+	var d: Dictionary = payload
+	var id_v: Variant = d.get("id")
+	var cur_v: Variant = d.get("current")
+	var tgt_v: Variant = d.get("target")
+	var title_v: Variant = d.get("title")
+	var status_v: Variant = d.get("status")
+	if not (_is_number(id_v) and _is_number(cur_v) and _is_number(tgt_v)):
+		return {}
+	if typeof(title_v) != TYPE_STRING or typeof(status_v) != TYPE_STRING:
+		return {}
+	var status: String = status_v
+	if not GOAL_STATUSES.has(status):
+		return {}
+	var target := int(tgt_v)
+	if target <= 0:
+		return {}
+	var key_v: Variant = d.get("effect_key")
+	return {
+		"id": int(id_v),
+		"title": str(title_v),
+		"current": maxi(int(cur_v), 0),
+		"target": target,
+		"status": status,
+		"effect_key": str(key_v) if typeof(key_v) == TYPE_STRING else "",
+	}
+
+
+static func _is_number(v: Variant) -> bool:
+	return typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT
+
+
+# Keeps only the newest replayed goal state: for the same goal id the higher
+# (or equal, later) current wins, otherwise the higher (or equal, later) seq.
+# A replayed goal_unlocked is also a state candidate (same data) and is kept
+# so the flush can tell RSGoalBar the goal is already done.
+func _hold_replayed_goal(kind: String, goal: Dictionary, meta: Dictionary) -> void:
+	var cand := {"data": goal, "meta": meta}
+	var newer := _replayed_goal.is_empty()
+	if not newer:
+		var held_data: Dictionary = _replayed_goal["data"]
+		var held_meta: Dictionary = _replayed_goal["meta"]
+		if int(goal["id"]) == int(held_data["id"]):
+			newer = int(goal["current"]) >= int(held_data["current"])
+		else:
+			newer = int(meta["seq"]) >= int(held_meta["seq"])
+	if newer:
+		_replayed_goal = cand
+	if kind == _KIND_GOAL_UNLOCKED:
+		_replayed_goal_unlocked = cand
+
+
+## Emits the newest goal state held during a replay (goal_updated, replay =
+## true), then the held goal_unlocked if it is for that same goal (replay =
+## true: RSGoalBar marks it done without the unlock moment). Called at ready,
+## when the socket closes, and on restart.
+func _flush_replayed_goal() -> void:
+	if _replayed_goal.is_empty() and _replayed_goal_unlocked.is_empty():
+		return
+	var held := _replayed_goal
+	var held_unlock := _replayed_goal_unlocked
+	_replayed_goal = {}
+	_replayed_goal_unlocked = {}
+	if held.is_empty():
+		return
+	var data: Dictionary = held["data"]
+	goal_updated.emit(data, held["meta"])
+	if not held_unlock.is_empty():
+		var unlock_data: Dictionary = held_unlock["data"]
+		if int(unlock_data["id"]) == int(data["id"]):
+			goal_unlocked.emit(unlock_data, held_unlock["meta"])
 
 
 ## Unix time of a frame's or event's server timestamp `ts`: an RFC 3339 string

@@ -253,6 +253,9 @@ func _run() -> void:
 	# that predate it, so they run exactly as before; the thanks_* checks at the
 	# end turn it on themselves.
 	RS.settings.thanks_enabled = false
+	# Same for the group goal bar (RSGoalBar): the goal_bar_* checks at the very
+	# end turn it on themselves. No goal frame is sent before them anyway.
+	RS.settings.goal_bar_enabled = false
 
 	await _test_config_window()
 	await _test_settings_autosave()
@@ -328,6 +331,13 @@ func _run() -> void:
 	await _test_thanks_paid_hooks()
 	await _test_thanks_settings()
 	await _test_config_late_fit()
+
+	# --- group goal bar (RSGoalBar, relay kinds "goal" / "goal_unlocked"); after
+	# everything else, so its frames and bar can't touch the checks above ---
+	await _test_goal_bar_frames()
+	await _test_goal_bar_unlock()
+	await _test_goal_bar_replay_seq0()
+	await _test_goal_bar_settings()
 
 	_finish()
 
@@ -2869,3 +2879,289 @@ func _test_config_late_fit() -> void:
 		"moved(to %s -> pos %s h %d expect %d x_kept=%s y_ok=%s on_screen=%s)=%s unmoved(pos %s h %d centred=%s)=%s content_h=%d usable=%s deco_h=%d restored=%s" % [
 		moved_to, m_pos, m_h, expect_h, x_kept, y_ok, on_screen, moved_ok, n_pos, n_h, centred, unmoved_ok,
 		content_h, usable, deco_h, restored])
+
+
+# ============================ group goal bar ==================================
+## nivek's goal payload (RSNivekRelay.goal_parse shape).
+func _goal_body(id: int, title: String, current: int, target: int, status: String = "active", key: String = "") -> Dictionary:
+	return {"id": id, "title": title, "current": current, "target": target, "status": status, "effect_key": key}
+
+
+## nivek's post-ready state frame: kind "goal", seq 0 (not in the replay log),
+## envelope id "goal_state:<id>:<current>". _relay_frame can't send seq 0.
+func _goal_state_frame(data: Dictionary) -> void:
+	var ev := {"seq": 0, "kind": "goal", "id": "goal_state:%d:%d" % [int(data["id"]), int(data["current"])], "data": data}
+	RS.nivek_relay._on_message(JSON.stringify({"type": "event", "event": ev}).to_utf8_buffer())
+
+
+func _goal_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(RSGoalBar.GOAL_GROUP):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+## Every Control of the bar ignores the mouse and nothing is in the "UI" group.
+func _goal_click_through() -> bool:
+	for layer in _goal_layers():
+		if layer.is_in_group("UI"):
+			return false
+		for c in layer.find_children("*", "Control", true, false):
+			var ctl := c as Control
+			if ctl.mouse_filter != Control.MOUSE_FILTER_IGNORE or ctl.is_in_group("UI"):
+				return false
+	return true
+
+
+## Relay connection state the goal checks change (the cursor itself only moves
+## forward through sequenced frames, as in the other relay checks).
+func _goal_relay_save() -> Dictionary:
+	var relay: RSNivekRelay = RS.nivek_relay
+	return {"conn": relay._conn_seq, "ready": relay._ready_seen, "ts": relay._newest_ts}
+
+
+func _goal_relay_restore(saved: Dictionary) -> void:
+	var relay: RSNivekRelay = RS.nivek_relay
+	relay._conn_seq = saved["conn"]
+	relay._ready_seen = saved["ready"]
+	relay._newest_ts = saved["ts"]
+
+
+## No goal frame before this check -> the bar was never built. Then, live:
+## active 250/1000 (title, "250 / 1000", ratio 0.25), 600 updates, 400 for the
+## same goal is ignored (counter), the same envelope id again on a new seq is
+## applied (not deduped like a paid event), goal 902 replaces it, the bar is
+## click-through, and "cancelled" hides it at once.
+func _test_goal_bar_frames() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved_enabled: bool = RS.settings.goal_bar_enabled
+	var saved_relay := _goal_relay_save()
+	var never_shown: bool = g.shown == 0 and not g.is_showing() and _goal_layers().is_empty()
+	RS.settings.goal_bar_enabled = true
+	g.apply_settings()
+	var empty_hidden: bool = not g.is_showing()
+	relay._ready_seen = true
+	var u0 := g.updates
+	var i0 := g.ignored
+	var s0 := g.shown
+
+	_relay_frame("goal", _goal_body(901, "Smoke goal", 250, 1000), "", "goal:901:250")
+	var first: bool = g.is_showing() and g.current_title() == "Smoke goal" and g.current_value() == 250 \
+		and g.current_target() == 1000 and is_equal_approx(g.progress_ratio(), 0.25) \
+		and g.value_text() == "250 / 1000" and g.shown == s0 + 1
+	_relay_frame("goal", _goal_body(901, "Smoke goal", 600, 1000), "", "goal:901:600")
+	var second: bool = g.current_value() == 600 and g.value_text() == "600 / 1000" \
+		and g.updates == u0 + 2 and g.shown == s0 + 1
+	_relay_frame("goal", _goal_body(901, "Smoke goal", 400, 1000), "", "goal:901:400")
+	var lower_ignored: bool = g.ignored == i0 + 1 and g.current_value() == 600
+	_relay_frame("goal", _goal_body(901, "Smoke goal", 600, 1000), "", "goal:901:600")
+	var not_deduped: bool = g.updates == u0 + 3
+	_relay_frame("goal", _goal_body(902, "Second goal", 10, 50), "", "goal:902:10")
+	var replaced: bool = g.is_showing() and g.current_goal_id() == 902 and g.current_title() == "Second goal" \
+		and is_equal_approx(g.progress_ratio(), 0.2) and g.value_text() == "10 / 50"
+	await _physics_frames(2)
+	var click_through: bool = _goal_layers().size() == 1 and _goal_click_through()
+	_relay_frame("goal", _goal_body(902, "Second goal", 20, 50, "cancelled"), "", "goal:902:20")
+	var cancelled: bool = not g.is_showing()
+	await _physics_frames(2)
+	var no_layers: bool = _goal_layers().is_empty()
+
+	g.hide_now()
+	RS.settings.goal_bar_enabled = saved_enabled
+	_goal_relay_restore(saved_relay)
+	_report("goal_bar_frames", never_shown and empty_hidden and first and second and lower_ignored and not_deduped \
+		and replaced and click_through and cancelled and no_layers,
+		"never_shown=%s empty_hidden=%s first=%s update=%s lower_ignored=%s envelope_not_deduped=%s replaced=%s click_through=%s cancelled_hides=%s no_layers=%s updates=%d ignored=%d" % [
+		never_shown, empty_hidden, first, second, lower_ignored, not_deduped, replaced, click_through, cancelled,
+		no_layers, g.updates - u0, g.ignored - i0])
+
+
+## Live unlock: goal 903 active 90/100, then the unlocked frame and a fresh
+## goal_unlocked with an unknown effect_key -> one unlock moment (signal with
+## the key), full bar reading UNLOCKED!; a duplicate goal_unlocked plays
+## nothing; the bar hides after the shortened hold, and a later seq-0 state
+## frame for the finished goal does not bring it back.
+func _test_goal_bar_unlock() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved_enabled: bool = RS.settings.goal_bar_enabled
+	var saved_relay := _goal_relay_save()
+	RS.settings.goal_bar_enabled = true
+	g.hold_override = 0.5
+	relay._ready_seen = true
+	var keys := []
+	var on_moment := func(k: String) -> void: keys.append(k)
+	g.unlock_moment.connect(on_moment)
+	var m0 := g.unlock_moments
+	var done := _goal_body(903, "Unlock goal", 100, 100, "unlocked", "smoke_unknown_effect")
+
+	_relay_frame("goal", _goal_body(903, "Unlock goal", 90, 100), _slots_time(), "goal:903:90")
+	_relay_frame("goal", done, _slots_time(), "goal:903:100")
+	_relay_frame("goal_unlocked", done, _slots_time(), "goal_unlocked:903")
+	var once: bool = g.unlock_moments == m0 + 1 and keys.size() == 1 and keys[0] == "smoke_unknown_effect"
+	var complete: bool = g.is_showing() and g.is_unlocked() and is_equal_approx(g.progress_ratio(), 1.0) \
+		and g.value_text() == RSGoalBar.UNLOCKED_TEXT
+	_relay_frame("goal_unlocked", done, _slots_time(), "goal_unlocked:903")
+	var no_repeat: bool = g.unlock_moments == m0 + 1 and keys.size() == 1
+	var hidden: bool = await _until(func(): return not g.is_showing(), g.hold_s() + RSGoalBar.FADE_OUT_S + 2.0)
+	_goal_state_frame(done)
+	var stays_hidden: bool = not g.is_showing()
+
+	g.unlock_moment.disconnect(on_moment)
+	g.hold_override = 0.0
+	g.hide_now()
+	RS.settings.goal_bar_enabled = saved_enabled
+	_goal_relay_restore(saved_relay)
+	_report("goal_bar_unlock", once and complete and no_repeat and hidden and stays_hidden,
+		"moment_once=%s (keys %s) complete=%s duplicate_ignored=%s hidden_after_hold=%s finished_stays_hidden=%s" % [
+		once, keys, complete, no_repeat, hidden, stays_hidden])
+
+
+## Reconnect (simulated with _reset_connection_state): goal 904 at 10 and 50,
+## goal 905 unlocked and its goal_unlocked replayed before ready -> nothing is
+## drawn until ready, the cursor advances through them as usual, and at ready
+## only the newest state (905, complete) applies with no unlock moment. Then
+## nivek's seq-0 state frames (goal 906, below the cursor by definition): each
+## one applies, also twice in a row with the same envelope id, while the cursor,
+## the cursor file, _conn_seq, events_skipped and cursor_resets stay unchanged.
+## Malformed payloads (no target, target 0, current as a string) are dropped
+## with a warning (goal_frames_invalid) and change nothing on the bar.
+func _test_goal_bar_replay_seq0() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved_enabled: bool = RS.settings.goal_bar_enabled
+	var saved_relay := _goal_relay_save()
+	RS.settings.goal_bar_enabled = true
+	g.hold_override = 0.5
+	var u0 := g.updates
+	var m0 := g.unlock_moments
+	var inv0 := relay.goal_frames_invalid
+
+	relay._reset_connection_state()
+	var done := _goal_body(905, "Replay done", 100, 100, "unlocked", "smoke_replay_effect")
+	_relay_frame("goal", _goal_body(904, "Replay goal", 10, 100), _slots_time(-30), "goal:904:10")
+	_relay_frame("goal", _goal_body(904, "Replay goal", 50, 100), _slots_time(-20), "goal:904:50")
+	_relay_frame("goal", done, _slots_time(), "goal:905:100")
+	var last_seq := _relay_frame("goal_unlocked", done, _slots_time(), "goal_unlocked:905")
+	var held: bool = g.updates == u0
+	var cursor_replay: bool = relay._last_seq == last_seq and _slots_cursor_file() == str(last_seq)
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	var newest: bool = g.current_goal_id() == 905 and g.is_unlocked() and is_equal_approx(g.progress_ratio(), 1.0) \
+		and g.is_showing() and g.value_text() == "100 / 100" and g.updates == u0 + 2
+	var no_moment: bool = g.unlock_moments == m0
+
+	var cursor1 := relay._last_seq
+	var file1 := _slots_cursor_file()
+	var conn1 := relay._conn_seq
+	var skipped1 := relay.events_skipped
+	var resets1 := relay.cursor_resets
+	var u1 := g.updates
+	_goal_state_frame(_goal_body(906, "Live state", 300, 1000))
+	var seq0_drawn: bool = g.is_showing() and g.current_goal_id() == 906 and g.current_value() == 300 \
+		and g.value_text() == "300 / 1000"
+	_goal_state_frame(_goal_body(906, "Live state", 320, 1000))
+	_goal_state_frame(_goal_body(906, "Live state", 320, 1000))
+	var seq0_all_apply: bool = g.updates == u1 + 3 and g.current_value() == 320
+	var untouched: bool = relay._last_seq == cursor1 and _slots_cursor_file() == file1 and relay._conn_seq == conn1 \
+		and relay.events_skipped == skipped1 and relay.cursor_resets == resets1 and cursor1 > 0
+
+	var u2 := g.updates
+	_relay_frame("goal", {"id": 906, "title": "Live state", "current": 400, "status": "active"})
+	_relay_frame("goal", _goal_body(906, "Live state", 400, 0))
+	_relay_frame("goal", {"id": 906, "title": "Live state", "current": "400", "target": 1000, "status": "active"})
+	var malformed: bool = relay.goal_frames_invalid == inv0 + 3 and g.updates == u2 and g.current_value() == 320
+
+	g.hold_override = 0.0
+	g.hide_now()
+	RS.settings.goal_bar_enabled = saved_enabled
+	_goal_relay_restore(saved_relay)
+	_report("goal_bar_replay_seq0", held and cursor_replay and newest and no_moment and seq0_drawn and seq0_all_apply \
+		and untouched and malformed,
+		"held_until_ready=%s cursor_replay=%s newest_at_ready=%s replay_no_moment=%s seq0_drawn=%s seq0_all_apply=%s cursor_untouched=%s (cursor %d file %s conn %d) malformed_ignored=%s" % [
+		held, cursor_replay, newest, no_moment, seq0_drawn, seq0_all_apply, untouched, cursor1, file1, conn1, malformed])
+
+
+## Config rows: toggle and position handlers set their RSSettings field and
+## leave settings dirty with the debounce running (marked, not saved). Off hides
+## the bar and frames only update the stored state (suppressed); on again shows
+## the latest goal. mid_left moves the bar to region(mid_left). Every preset at
+## 1920x1080 and 1280x720 stays on screen and clear of the event alert band
+## (y 80..440), the slots glow and both thanks regions. The new rows fit the
+## config window's scroll width; the settings file is in the smoke data dir.
+func _test_goal_bar_settings() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var wc: RSWinConfig = RS.win_config
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved_enabled: bool = RS.settings.goal_bar_enabled
+	var saved_position: String = RS.settings.goal_bar_position
+	var saved_relay := _goal_relay_save()
+	relay._ready_seen = true
+	var in_smoke_dir: bool = _in_smoke_dir(RSSettings.get_settings_filepath())
+	var controls: bool = wc.ck_goal_bar != null and wc.opt_goal_bar_position != null
+	var pending := func() -> bool: return RS._settings_dirty and not RS._tmr_settings_save.is_stopped()
+
+	RS._settings_dirty = false
+	wc._on_ck_goal_bar_toggled(true)
+	var on_ok: bool = RS.settings.goal_bar_enabled and pending.call()
+	_relay_frame("goal", _goal_body(907, "Settings goal", 100, 400), "", "goal:907:100")
+	var drawn: bool = g.is_showing()
+	RS._settings_dirty = false
+	wc._on_ck_goal_bar_toggled(false)
+	var off_hides: bool = not RS.settings.goal_bar_enabled and pending.call() and not g.is_showing()
+	var sup0 := g.suppressed
+	_relay_frame("goal", _goal_body(907, "Settings goal", 200, 400), "", "goal:907:200")
+	var off_ignored: bool = not g.is_showing() and g.suppressed == sup0 + 1 and g.current_value() == 200
+	wc._on_ck_goal_bar_toggled(true)
+	var back_on: bool = g.is_showing() and g.value_text() == "200 / 400"
+
+	var vp := get_viewport().get_visible_rect().size
+	RS._settings_dirty = false
+	wc._on_opt_goal_bar_position_selected(1)
+	var pos_ok: bool = RS.settings.goal_bar_position == RSGoalBar.PRESET_MID_LEFT and pending.call()
+	var layers := _goal_layers()
+	var root: Control = layers[0].get_node_or_null("goal_root") as Control if layers.size() == 1 else null
+	var moved: bool = root != null and root.position.is_equal_approx(RSGoalBar.region(RSGoalBar.PRESET_MID_LEFT, vp).position)
+	wc._on_opt_goal_bar_position_selected(0)
+	pos_ok = pos_ok and RS.settings.goal_bar_position == RSGoalBar.PRESET_TOP_LEFT
+	moved = moved and root.position.is_equal_approx(RSGoalBar.region(RSGoalBar.PRESET_TOP_LEFT, vp).position)
+
+	var clashes: PackedStringArray = []
+	for vs: Vector2 in [Vector2(1920, 1080), Vector2(1280, 720)]:
+		var band := Rect2(0.0, RSEventAlerts.EVENT_ALERT_TOP, vs.x, 360.0)
+		var glow: Rect2 = RSSlots.slots_layout(vs)["glow"]
+		for preset: String in RSGoalBar.PRESETS:
+			var r := RSGoalBar.region(preset, vs)
+			var bad: PackedStringArray = []
+			if not Rect2(Vector2.ZERO, vs).encloses(r):
+				bad.append("offscreen")
+			if r.intersects(band):
+				bad.append("alerts")
+			if r.intersects(glow):
+				bad.append("slots")
+			for tp: String in RSThanks.PRESETS:
+				if r.intersects(RSThanks.region(tp, vs)):
+					bad.append("thanks_" + tp)
+			if not bad.is_empty():
+				clashes.append("%s@%dx%d:%s" % [preset, vs.x, vs.y, "+".join(bad)])
+	var regions_ok: bool = clashes.is_empty()
+
+	var row_pos: Control = (wc.opt_goal_bar_position.get_parent() as Control) if controls else null
+	var rows_w: float = maxf(wc.ck_goal_bar.get_combined_minimum_size().x, row_pos.get_combined_minimum_size().x) if controls else 9999.0
+	var width_ok: bool = rows_w < 400.0 and wc.content_min_width() <= wc.scroll_viewport_width()
+
+	g.hide_now()
+	g.set_position_preset(saved_position)
+	RS.settings.goal_bar_enabled = saved_enabled
+	g.apply_settings()
+	_goal_relay_restore(saved_relay)
+	_report("goal_bar_settings", controls and on_ok and drawn and off_hides and off_ignored and back_on and pos_ok \
+		and moved and regions_ok and width_ok and in_smoke_dir,
+		"controls=%s toggle_on=%s drawn=%s off_hides=%s off_stores_state=%s back_on_shows_latest=%s position=%s moved=%s regions_ok=%s%s rows_min_w=%.1f width_ok=%s settings_in_smoke_dir=%s" % [
+		controls, on_ok, drawn, off_hides, off_ignored, back_on, pos_ok, moved, regions_ok,
+		"" if regions_ok else " (%s)" % ",".join(clashes), rows_w, width_ok, in_smoke_dir])
