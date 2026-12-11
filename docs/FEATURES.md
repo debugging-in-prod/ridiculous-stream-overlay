@@ -385,8 +385,10 @@ Shown at boot (config mode). Closing it enters overlay mode
   string: `chaos` (case and spaces ignored) plays Chaos mode, and any other
   key or none plays the celebration. The key is logged and nothing crashes.
 - Chaos mode, 16 s (`CHAOS_S`), all existing effects. At 0 %: the speed lines
-  (`shaders/speed_lines.material` on a click-through full-screen layer 98,
-  below the goal bar) and the snow shader (`RS.manadono_snow`, shown directly
+  (`shaders/speed_lines.gdshader` with a material built in code, white
+  semi-transparent lines near the edges with a clear centre; the shipped
+  `speed_lines.material` lacks its noise texture and colour and would draw a
+  black vignette; on a click-through full-screen layer 98, below the goal bar) and the snow shader (`RS.manadono_snow`, shown directly
   because `let_it_snow` posts to chat) both stay on until the end, and 69
   fake beans spawn (`spawn_fake_beans`), cut to what is left under
   `SHARD_BODIES_CAP` (2500). At 15 %: zero-G (`RSCustom.zero_g`) for 55 % of

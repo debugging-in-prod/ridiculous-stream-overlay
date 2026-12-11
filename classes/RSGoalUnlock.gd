@@ -21,7 +21,7 @@ class_name RSGoalUnlock
 ## ("goal_unlock"), each awaited to its end; the queue's watchdog calls
 ## stop_now() on a run that hangs. Chaos mode is a timed bundle of existing
 ## effects over chaos_s() (CHAOS_S, 16 s):
-##   0 %   speed lines (shaders/speed_lines.material on a click-through layer)
+##   0 %   speed lines (speed_lines.gdshader, material built in code, click-through layer)
 ##         and the snow shader (RS.manadono_snow; let_it_snow is not used, it
 ##         posts to chat), both until the end; CHAOS_BEANS fake beans
 ##         (RSCustom.spawn_fake_beans), cut to the room left under
@@ -63,7 +63,21 @@ const CHAOS_PLAN: Array = [
 	[0.15, STEP_ZERO_G], [0.3, STEP_SHAKE], [0.55, STEP_SHAKE], [0.8, STEP_SHAKE],
 ]
 
-const SPEED_LINES_MATERIAL := "res://shaders/speed_lines.material"
+## The speed lines material is built in code: shaders/speed_lines.material has
+## no noise texture and no line_color, which renders an opaque black vignette.
+const SPEED_LINES_SHADER := "res://shaders/speed_lines.gdshader"
+## Tuned by rendering (GL Compatibility): white semi-transparent lines only near
+## the screen edges; the centre stays clear so the streamer's game stays visible.
+const SPEED_LINES_COLOR := Color(1, 1, 1, 0.55)
+const SPEED_LINES_COUNT := 1.5
+const SPEED_LINES_DENSITY := 0.45
+const SPEED_LINES_FALLOFF := 0.15
+const SPEED_LINES_MASK_SIZE := 0.25
+const SPEED_LINES_MASK_EDGE := 0.7
+const SPEED_LINES_ANIM_SPEED := 10.0
+## Noise texture the lines are cut from (built-in NoiseTexture2D, no asset).
+const SPEED_LINES_NOISE_SIZE := 512
+const SPEED_LINES_NOISE_FREQ := 0.08
 const GOAL_UNLOCK_GROUP := &"rs_goal_unlock"
 # Below the goal bar (99) and every transient effect, so the HUD stays readable.
 const SPEED_LINES_LAYER := 98
@@ -107,6 +121,9 @@ var last_skipped := PackedStringArray()
 
 var _gen := 0
 var _speed_layer: CanvasLayer
+## Built once by _speed_lines_material(), then reused.
+var _speed_mat: ShaderMaterial
+var _speed_noise: NoiseTexture2D
 # The snow was turned on by a bundle (so the bundle turns it off again).
 var _snow_owned := false
 
@@ -205,6 +222,13 @@ func is_busy() -> bool:
 
 func is_speed_lines_showing() -> bool:
 	return is_instance_valid(_speed_layer) and not _speed_layer.is_queued_for_deletion()
+
+
+## The speed lines ColorRect while it shows, else null (smoke test hook).
+func speed_lines_rect() -> ColorRect:
+	if not is_speed_lines_showing():
+		return null
+	return _speed_layer.get_node_or_null("speed_lines") as ColorRect
 
 
 ## Stops what a bundle left on screen (speed lines, its snow) and makes a
@@ -333,9 +357,7 @@ func _show_snow() -> String:
 func _show_speed_lines() -> bool:
 	if is_speed_lines_showing():
 		return true
-	if not ResourceLoader.exists(SPEED_LINES_MATERIAL):
-		return false
-	var mat := load(SPEED_LINES_MATERIAL) as Material
+	var mat := _speed_lines_material()
 	if mat == null:
 		return false
 	var layer := RSOnScreen.make_layer(SPEED_LINES_LAYER, "GoalUnlockSpeedLines")
@@ -349,9 +371,56 @@ func _show_speed_lines() -> bool:
 	layer.add_child(rect)
 	add_child(layer)
 	_speed_layer = layer
+	# Hidden until the noise texture exists: a texture-less shader draws black.
+	rect.visible = false
 	rect.modulate.a = 0.0
-	layer.create_tween().tween_property(rect, "modulate:a", 1.0, SPEED_LINES_FADE_S)
+	_fade_in_speed_lines(rect) # not awaited: never blocks the bundle
 	return true
+
+
+## Builds (once) the speed lines ShaderMaterial with its own noise texture.
+func _speed_lines_material() -> ShaderMaterial:
+	if _speed_mat != null:
+		return _speed_mat
+	if not ResourceLoader.exists(SPEED_LINES_SHADER):
+		return null
+	var shader := load(SPEED_LINES_SHADER) as Shader
+	if shader == null:
+		return null
+	var fnl := FastNoiseLite.new()
+	fnl.noise_type = FastNoiseLite.TYPE_SIMPLEX
+	fnl.frequency = SPEED_LINES_NOISE_FREQ
+	var tex := NoiseTexture2D.new()
+	tex.width = SPEED_LINES_NOISE_SIZE
+	tex.height = SPEED_LINES_NOISE_SIZE
+	tex.seamless = true
+	tex.noise = fnl # generated asynchronously; see _fade_in_speed_lines
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.set_shader_parameter("noise", tex)
+	mat.set_shader_parameter("line_color", SPEED_LINES_COLOR)
+	mat.set_shader_parameter("line_count", SPEED_LINES_COUNT)
+	mat.set_shader_parameter("line_density", SPEED_LINES_DENSITY)
+	mat.set_shader_parameter("line_faloff", SPEED_LINES_FALLOFF) # shader's spelling
+	mat.set_shader_parameter("mask_size", SPEED_LINES_MASK_SIZE)
+	mat.set_shader_parameter("mask_edge", SPEED_LINES_MASK_EDGE)
+	mat.set_shader_parameter("animation_speed", SPEED_LINES_ANIM_SPEED)
+	_speed_noise = tex
+	_speed_mat = mat
+	return mat
+
+
+## Shows and fades the rect in once the noise texture has generated. Stays
+## hidden (never black) if the layer is gone before that.
+func _fade_in_speed_lines(rect: ColorRect) -> void:
+	while _speed_noise != null and _speed_noise.get_image() == null:
+		await _speed_noise.changed
+		if not is_instance_valid(rect) or rect.is_queued_for_deletion():
+			return
+	if not is_instance_valid(rect) or rect.is_queued_for_deletion() or not rect.is_inside_tree():
+		return
+	rect.visible = true
+	rect.create_tween().tween_property(rect, "modulate:a", 1.0, SPEED_LINES_FADE_S)
 
 
 func _end_visuals() -> void:

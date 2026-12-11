@@ -633,7 +633,9 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   for every check above, so those run as before): bundle scaled to 2.4 s
   (`seconds_scale` 0.15) and 8 beans (`beans_override`). A live unlock with
   `effect_key` `chaos` runs the `chaos` registry entry once (accepted, queue
-  busy); the speed lines and snow show; zero-G starts; the steps run in plan
+  busy); the speed lines and snow show, and the speed lines material is a
+  ShaderMaterial with a `noise` Texture2D and a `line_color` alpha in (0, 0.6]
+  (`speed_mat_ok`, so a black vignette can't ship); zero-G starts; the steps run in plan
   order (speed lines, snow, beans, zero-G, 3 shakes) with none skipped; the
   bundle ends within its length + 1 s (`effect_finished`); the visuals are
   cleared; bodies were added and stay within `SHARD_BODIES_CAP`. The same

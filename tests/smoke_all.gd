@@ -3316,6 +3316,20 @@ func _test_goal_unlock_chaos() -> void:
 	_unlock_frames(911, "Chaos goal", RSGoalUnlock.KEY_CHAOS)
 	var started: bool = u.chaos_runs == c0 + 1 and u.accepted == a0 + 1 and u.is_busy()
 	var visuals_on: bool = u.is_speed_lines_showing() and RS.manadono_snow.visible
+	# The material must carry its noise texture and a semi-transparent colour:
+	# without them the full-screen rect renders as an opaque black vignette.
+	var speed_rect := u.speed_lines_rect()
+	var speed_mat: ShaderMaterial = null
+	if speed_rect != null:
+		speed_mat = speed_rect.material as ShaderMaterial
+	var speed_noise_ok := false
+	var speed_alpha := -1.0
+	if speed_mat != null:
+		speed_noise_ok = speed_mat.get_shader_parameter("noise") is Texture2D
+		var lc: Variant = speed_mat.get_shader_parameter("line_color")
+		if lc is Color:
+			speed_alpha = (lc as Color).a
+	var speed_mat_ok: bool = speed_mat != null and speed_noise_ok and speed_alpha > 0.0 and speed_alpha <= 0.6
 	var zero_g: bool = await _until(func(): return is_zero_approx(_gravity()), u.chaos_s())
 	var done: bool = await _until(func(): return finished.size() == 1 and not u.is_busy(), u.chaos_s() + 3.0)
 	var secs := (Time.get_ticks_msec() - t0) / 1000.0
@@ -3356,10 +3370,11 @@ func _test_goal_unlock_chaos() -> void:
 	u.effect_finished.disconnect(on_finished)
 	_unlock_restore(saved)
 	_report("goal_unlock_chaos", calm and started and visuals_on and zero_g and bounded and steps_ok and cleared \
-		and bodies_ok and no_rerun and off_ok and lockout and gravity_back,
-		"calm=%s started_via_registry=%s visuals_on=%s zero_g=%s ended_in=%.2fs (bundle %.2fs) bounded=%s steps=%s(%s) cleared=%s bodies %d -> %d (cap %d)=%s duplicate_no_rerun=%s off_runs_nothing=%s nuke_lockout=%s (skipped %d) gravity_back=%s" % [
+		and bodies_ok and no_rerun and off_ok and lockout and gravity_back and speed_mat_ok,
+		"calm=%s started_via_registry=%s visuals_on=%s zero_g=%s ended_in=%.2fs (bundle %.2fs) bounded=%s steps=%s(%s) cleared=%s bodies %d -> %d (cap %d)=%s duplicate_no_rerun=%s off_runs_nothing=%s nuke_lockout=%s (skipped %d) gravity_back=%s speed_mat_ok=%s (shader_material=%s noise_tex=%s line_alpha=%.2f)" % [
 		calm, started, visuals_on, zero_g, secs, u.chaos_s(), bounded, steps_desc, steps_ok, cleared, b0, b1,
-		ps.SHARD_BODIES_CAP, bodies_ok, no_rerun, off_ok, lockout, locked, gravity_back])
+		ps.SHARD_BODIES_CAP, bodies_ok, no_rerun, off_ok, lockout, locked, gravity_back,
+		speed_mat_ok, speed_mat != null, speed_noise_ok, speed_alpha])
 
 
 ## Unknown effect_key and empty effect_key -> the generic celebration (snow for
