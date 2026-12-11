@@ -345,8 +345,9 @@ Shown at boot (config mode). Closing it enters overlay mode
 - Unlock: `unlocked` fills the bar (gold), holds it for 15 s
   (`UNLOCKED_HOLD_S`), then fades it out. A live, fresh (ts at most 120 s old)
   `goal_unlocked` plays the unlock moment once per goal: a flash, a pulse and
-  `UNLOCKED!`, and the signal `unlock_moment(effect_key)`. No sound, no effect
-  (Feature B5 hooks the signal later). A finished goal (faded out or
+  `UNLOCKED!`, and the signal `unlock_moment(effect_key)`. No sound and no
+  effect here: `RSGoalUnlock` (below) listens to the signal. The stored goal
+  (`current_goal()`) keeps a valid `top_contributor`. A finished goal (faded out or
   cancelled) is not shown again by a later frame, e.g. a reconnect's state
   frame.
 - Positions (`goal_bar_position`), same at 1920x1080 and 1280x720:
@@ -366,6 +367,62 @@ Shown at boot (config mode). Closing it enters overlay mode
 - Headless: `goal_bar_frames`, `goal_bar_unlock`, `goal_bar_replay_seq0`,
   `goal_bar_settings`, `goal_bar_stale_replay` (see [TESTING.md](TESTING.md)). By eye: the look on a
   real overlay.
+
+## Goal unlock effects and thanks (RSGoalUnlock)
+
+`classes/RSGoalUnlock.gd`, created in code under Modules by `RSMain`
+(`RS.goal_unlock`), Feature B5. Generic, not behind the Kevin extras.
+
+- Trigger: `RSGoalBar.unlock_moment(effect_key)` only, so it inherits the bar's
+  rules: once per goal id, live and fresh (ts at most 120 s old), bar on and
+  showing the goal. Replayed or stale unlocks never get here. Its own
+  `SeenIds` on the goal id guards against a second run as well.
+- Effects go through the effect registry: its own `RSEffects` table
+  (`effects`), gate `goal_unlock_effects_enabled`, entries `chaos` (label
+  "Chaos mode") and `celebration` (label "Goal celebration"). Both share a
+  queue (`goal_unlock`: cap 2 waiting, 0.5 s gap, `max_age_s` 30, watchdog =
+  bundle + 5 s, abort `stop_now()`). nivek only sends the `effect_key`
+  string: `chaos` (case and spaces ignored) plays Chaos mode, and any other
+  key or none plays the celebration. The key is logged and nothing crashes.
+- Chaos mode, 16 s (`CHAOS_S`), all existing effects. At 0 %: the speed lines
+  (`shaders/speed_lines.gdshader` with a material built in code, white
+  semi-transparent lines near the edges with a clear centre; the shipped
+  `speed_lines.material` lacks its noise texture and colour and would draw a
+  black vignette; on a click-through full-screen layer 98, below the goal bar) and the snow shader (`RS.manadono_snow`, shown directly
+  because `let_it_snow` posts to chat) both stay on until the end, and 69
+  fake beans spawn (`spawn_fake_beans`), cut to what is left under
+  `SHARD_BODIES_CAP` (2500). At 15 %: zero-G (`RSCustom.zero_g`) for 55 % of
+  the bundle; gravity ramps back over the scene's own 5 s, about when the
+  bundle ends. At 30 / 55 / 80 %: shake (`RSCustom.shake_bodies`). Beans,
+  zero-G and shake are skipped (logged, `last_skipped`) while a nuke runs
+  (`is_nuking`), while the scene is closing, or with no physics scene. If the
+  snow is already on (`!snow`), the bundle leaves it alone. No screen shake,
+  no sound of its own, nothing posted to chat.
+- Celebration (unknown or empty key): the snow shader for 5 s
+  (`CELEBRATION_S`).
+- Thank-you (`RSThanks.credit_goal`, through the thanks queue): with nivek's
+  optional `top_contributor` (`RSNivekRelay.top_contributor_parse`: `name`
+  String, `bits` >= 0, `anonymous` bool; a malformed one is dropped and the
+  frame still applies), the banner reads `<name> topped the <title> goal with
+  <bits> Bits!` / `Thank you!`. An anonymous cheer reads `An anonymous
+  cheerer`, and an empty name reads `A viewer`. Names and titles are cleaned
+  like the other banners (title cut to 32). Without a top contributor (older
+  nivek, or one below `thanks_min_bits`), it reads `Goal unlocked: <title>!` /
+  `Thanks, chat!`. This is the only banner that shows a Bits amount. Long
+  lines shrink the font (down to 28) before the ellipsis. It needs
+  `thanks_enabled` and `goal_unlock_thanks_enabled`.
+- Settings (config window, two toggles below the goal bar rows; each change
+  calls `RS.mark_settings_dirty()`): `goal_unlock_effects_enabled` (on) and
+  `goal_unlock_thanks_enabled` (on). Both apply from the next unlock.
+- Counters (read by tests): `unlocks`, `duplicates`, `accepted`,
+  `suppressed`, `unknown_keys`, `chaos_runs`, `celebrations`,
+  `thanks_credited`, `thanks_suppressed`, `last_steps`, `last_skipped`; signal
+  `effect_finished(key)`. Test hooks: `seconds_scale`, `beans_override`,
+  `play(effect_key)` (no once-per-goal guard, still gated), `stop_now()`,
+  `is_busy()`, `is_speed_lines_showing()`.
+- Headless: `goal_unlock_chaos`, `goal_unlock_generic`, `goal_unlock_thanks`,
+  `goal_unlock_settings` (see [TESTING.md](TESTING.md)). By eye: the speed
+  lines and snow look, and the physics load of chaos mode on a weak PC.
 
 ## Manual by-eye checklist
 

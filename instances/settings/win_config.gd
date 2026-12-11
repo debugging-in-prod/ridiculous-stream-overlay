@@ -57,6 +57,7 @@ func start() -> void:
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	_build_thanks_controls()
 	_build_goal_bar_controls()
+	_build_goal_unlock_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
 	if RS.nivek_relay:
 		RS.nivek_relay.status_changed.connect(refresh_relay_status)
@@ -447,5 +448,54 @@ func _on_opt_goal_bar_position_selected(index: int) -> void:
 		RS.goal_bar.set_position_preset(preset)
 	else:
 		RS.settings.goal_bar_position = preset
+	RS.mark_settings_dirty()
+#endregion
+
+
+#region Goal unlock (RSGoalUnlock)
+# Two toggles right below the goal bar rows, same rules as above. Called from
+# start() right after _build_goal_bar_controls(), before the measured fit runs.
+## Pre-layout estimate of the added height (two rows plus separations).
+const GOAL_UNLOCK_EXTRA_H := 80
+var ck_goal_unlock_effects: CheckButton
+var ck_goal_unlock_thanks: CheckButton
+
+
+func _build_goal_unlock_controls() -> void:
+	if ck_goal_unlock_effects != null:
+		return
+	var row_after := opt_goal_bar_position.get_parent() as Control
+	var vb := row_after.get_parent() as Container
+	var at: int = row_after.get_index() + 1
+
+	ck_goal_unlock_effects = CheckButton.new()
+	ck_goal_unlock_effects.name = &"ck_goal_unlock_effects"
+	ck_goal_unlock_effects.text = "Goal unlock effects"
+	ck_goal_unlock_effects.tooltip_text = "When a group goal unlocks: its effect (\"chaos\" = Chaos mode) or a short celebration."
+	ck_goal_unlock_effects.set_pressed_no_signal(RS.settings.goal_unlock_effects_enabled)
+	ck_goal_unlock_effects.toggled.connect(_on_ck_goal_unlock_effects_toggled)
+
+	ck_goal_unlock_thanks = CheckButton.new()
+	ck_goal_unlock_thanks.name = &"ck_goal_unlock_thanks"
+	ck_goal_unlock_thanks.text = "Goal unlock thanks"
+	ck_goal_unlock_thanks.tooltip_text = "Thanks banner naming the goal's top contributor (needs the viewer thanks banner on)."
+	ck_goal_unlock_thanks.set_pressed_no_signal(RS.settings.goal_unlock_thanks_enabled)
+	ck_goal_unlock_thanks.toggled.connect(_on_ck_goal_unlock_thanks_toggled)
+
+	for n: Control in [ck_goal_unlock_effects, ck_goal_unlock_thanks]:
+		vb.add_child(n)
+		vb.move_child(n, at)
+		at += 1
+	size.y += GOAL_UNLOCK_EXTRA_H
+
+
+## Takes effect on the next unlock (a bundle already playing finishes).
+func _on_ck_goal_unlock_effects_toggled(toggled_on: bool) -> void:
+	RS.settings.goal_unlock_effects_enabled = toggled_on
+	RS.mark_settings_dirty()
+
+
+func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
+	RS.settings.goal_unlock_thanks_enabled = toggled_on
 	RS.mark_settings_dirty()
 #endregion

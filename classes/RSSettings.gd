@@ -121,6 +121,13 @@ const RS_SFX_FOLDER = "sfx/"
 @export var goal_bar_enabled := true
 ## Where the bar goes: "top_left" or "mid_left" (RSGoalBar.PRESETS).
 @export var goal_bar_position := "top_left"
+## Goal unlock effects (RSGoalUnlock): a live goal unlock plays its effect_key
+## bundle ("chaos" = Chaos mode) or a short celebration. Also the gate of the
+## RSGoalUnlock.effects registry table.
+@export var goal_unlock_effects_enabled := true
+## Goal unlock thank-you banner (RSGoalUnlock -> RSThanks.credit_goal): names
+## the top contributor, or thanks chat. Also needs thanks_enabled.
+@export var goal_unlock_thanks_enabled := true
 
 @export var auto_connect : bool = false
 @export var max_messages_in_chat : int = 100

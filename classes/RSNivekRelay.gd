@@ -85,6 +85,8 @@ signal goal_updated(data: Dictionary, meta: Dictionary)
 ## The goal frame just before this one unlocked the goal (kind
 ## "goal_unlocked", same data and meta shape as goal_updated). A cue to play
 ## the unlock moment once; a replayed one (meta.replay) must not play it.
+## Newer nivek adds data.top_contributor {name, bits, anonymous} (only when
+## valid; see top_contributor_parse); older nivek never sends it.
 signal goal_unlocked(data: Dictionary, meta: Dictionary)
 
 ## Emitted whenever the connection state changes (opened, closed, caught up).
@@ -463,7 +465,8 @@ func _flush_replayed_slots() -> void:
 
 
 ## A goal payload normalised to {id: int, title: String, current: int,
-## target: int, status: String, effect_key: String}, or {} when unusable: not
+## target: int, status: String, effect_key: String} plus, only when nivek sent a
+## valid one, top_contributor (top_contributor_parse), or {} when unusable: not
 ## an object, id / current / target not numbers (a string "12" is refused),
 ## title not a string, status not in GOAL_STATUSES, or target <= 0. A negative
 ## current is clamped to 0; a missing or non-string effect_key reads "". The
@@ -488,7 +491,7 @@ static func goal_parse(payload: Variant) -> Dictionary:
 	if target <= 0:
 		return {}
 	var key_v: Variant = d.get("effect_key")
-	return {
+	var goal := {
 		"id": int(id_v),
 		"title": str(title_v),
 		"current": maxi(int(cur_v), 0),
@@ -496,6 +499,31 @@ static func goal_parse(payload: Variant) -> Dictionary:
 		"status": status,
 		"effect_key": str(key_v) if typeof(key_v) == TYPE_STRING else "",
 	}
+	# Optional (newer nivek, goal_unlocked frames only). Added only when valid,
+	# so frames without it (or with a malformed one) parse exactly as before.
+	var top := top_contributor_parse(d.get("top_contributor"))
+	if not top.is_empty():
+		goal["top_contributor"] = top
+	return goal
+
+
+## nivek's optional goal_unlocked "top_contributor" normalised to {name: String,
+## bits: int, anonymous: bool}, or {} when absent or malformed: not an object,
+## name not a string, bits not a number or negative, anonymous present but not
+## a bool. A missing anonymous reads false; name may be "" (unknown login). The
+## name is passed on raw (RSThanks cleans it for display).
+static func top_contributor_parse(v: Variant) -> Dictionary:
+	if typeof(v) != TYPE_DICTIONARY:
+		return {}
+	var t: Dictionary = v
+	var name_v: Variant = t.get("name")
+	var bits_v: Variant = t.get("bits")
+	var anon_v: Variant = t.get("anonymous", false)
+	if typeof(name_v) != TYPE_STRING or not _is_number(bits_v) or typeof(anon_v) != TYPE_BOOL:
+		return {}
+	if int(bits_v) < 0:
+		return {}
+	return {"name": str(name_v), "bits": int(bits_v), "anonymous": bool(anon_v)}
 
 
 static func _is_number(v: Variant) -> bool:

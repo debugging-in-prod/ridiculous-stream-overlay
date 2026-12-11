@@ -333,8 +333,18 @@ Work items:
     15 s hold, fade out. Settings `goal_bar_enabled` (on), `goal_bar_position`
     (`top_left` / `mid_left`). Smoke: `goal_bar_frames`, `goal_bar_unlock`,
     `goal_bar_replay_seq0`, `goal_bar_settings`.
-  - B5, open: run the goal's `effect_key` on `RSGoalBar.unlock_moment`
-    through the effect registry (and decide the sound).
+  - B5, done (`feat/goal-unlock-chaos`): `RSGoalUnlock` (`RS.goal_unlock`)
+    runs the goal's `effect_key` on `RSGoalBar.unlock_moment` through its own
+    registry table (gate `goal_unlock_effects_enabled`, queue `goal_unlock`).
+    `chaos` is Chaos mode, 16 s of existing effects: speed lines shader,
+    snow, 69 beans within the 2500 body cap, zero-G, shakes, with the physics
+    steps skipped during a nuke. Any other key or none plays a 5 s snow
+    celebration. A thank-you banner goes through `RSThanks.credit_goal` and
+    names nivek's optional `top_contributor` with their Bits, or reads "Goal
+    unlocked: <title>!". Sound: none of its own (decided). Settings
+    `goal_unlock_effects_enabled`, `goal_unlock_thanks_enabled` (both on).
+    Smoke: `goal_unlock_chaos`, `goal_unlock_generic`, `goal_unlock_thanks`,
+    `goal_unlock_settings`.
 
 ### M5: Copyright-safe content
 
