@@ -253,7 +253,10 @@ patched engine the layer surface stays mapped but takes no input
 back (`_release_main_window`, then `RSDisplay.start`); reopening the config
 mid-stream never hides it. The config panel and scroll container use a copy
 of the theme's "panel" style with a flat top edge (`_flatten_top_edges`), so
-no strip is drawn between the title bar and the first row.
+no strip is drawn between the title bar and the first row. The config window
+is explicitly opaque (`transparent`/`transparent_bg` off, set in `_init`) with
+a full-rect ColorRect in the panel colour behind the panel
+(`_cover_client_area`), re-fitted on every resize.
 "Connect with Twitch" only signs in
 (`RSTwitcher.authorize`); EventSub and chat connect at Start (also without
 "connect at startup" once you signed in). Save & Start Overlay starts all of it

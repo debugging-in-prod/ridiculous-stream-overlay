@@ -268,6 +268,7 @@ func _run() -> void:
 	_test_settings_obs_port_invalid()
 	await _test_config_warning_band()
 	_test_config_top_edge()
+	_test_config_opaque()
 	_test_main_window_hold_policy()
 	# --- startup rule: nothing above pressed "Save & Start Overlay", so nothing
 	# is started here. Must run before anything else starts the overlay; it ends
@@ -623,6 +624,32 @@ func _test_config_top_edge() -> void:
 	_report("config_top_edge", styles_flat and at_top,
 		"effective_styles_flat=%s panel_at_top_full_size=%s(pnl %s/%s win %s) theme_PanelContainer.panel={%s} theme_ScrollContainer.panel={%s}" % [
 		styles_flat, at_top, pnl.position, pnl.size, wc.size, describe_top_edge(theme_pnl), describe_top_edge(theme_scr)])
+
+
+## The config window is opaque (transparent and transparent_bg off, while the
+## root stays transparent) and pnl_config plus the opaque panel-coloured bg
+## behind it cover the whole client rect: full-rect anchors, zero offsets, size
+## == window size == viewport visible size.
+func _test_config_opaque() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var opaque: bool = not wc.transparent and not wc.transparent_bg and not wc.get_flag(Window.FLAG_TRANSPARENT)
+	var root_transparent: bool = get_tree().root.transparent_bg
+	var bg: ColorRect = wc.bg_config
+	var pnl := wc.get_node(^"pnl_config") as Control
+	var bg_ok: bool = bg != null and bg.get_parent() == wc and bg.get_index() < pnl.get_index() \
+		and is_equal_approx(bg.color.a, 1.0) and bg.color.is_equal_approx(wc.panel_color())
+	var client := Vector2(wc.get_visible_rect().size)
+	var cover := func(c: Control) -> bool:
+		return c != null and c.anchor_left == 0.0 and c.anchor_top == 0.0 and c.anchor_right == 1.0 and c.anchor_bottom == 1.0 \
+			and c.offset_left == 0.0 and c.offset_top == 0.0 and c.offset_right == 0.0 and c.offset_bottom == 0.0 \
+			and c.position.is_zero_approx() and c.size.distance_to(Vector2(wc.size)) <= 1.0 and c.size.distance_to(client) <= 1.0
+	var covered: bool = cover.call(pnl) and cover.call(bg)
+	_report("config_opaque", opaque and root_transparent and bg_ok and covered,
+		"opaque=%s(transparent %s transparent_bg %s) root_transparent_bg=%s bg=%s(color %s) covered=%s(pnl %s+%s offsets %s bg %s win %s client %s)" % [
+		opaque, wc.transparent, wc.transparent_bg, root_transparent, bg_ok, bg.color.to_html() if bg != null else "none",
+		covered, pnl.position, pnl.size, [pnl.offset_left, pnl.offset_top, pnl.offset_right, pnl.offset_bottom],
+		bg.size if bg != null else Vector2.ZERO, wc.size, client])
 
 
 ## The parts of a style that draw at or above its top edge, for the logs (also

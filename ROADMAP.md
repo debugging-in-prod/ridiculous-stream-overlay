@@ -47,7 +47,16 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   Band under the config window's title bar: the config panel now uses a copy
   of the binary main theme's "panel" style with a flat top edge. The smoke
   check `config_top_edge` prints the theme's original top edge; not yet
-  confirmed by eye.
+  confirmed by eye. Kevin's crop (Wayland, libdecor title bar) then showed a
+  fully transparent ~12-14 px strip there (wallpaper through), not the
+  border. The config window was already opaque by default (nothing sets
+  `transparent`/`transparent_bg` on it) and its viewport clears to the opaque
+  default clear colour, so an uncovered pixel inside Godot's viewport would be
+  grey, not see-through: the strip is most likely outside what Godot draws
+  (an EGL buffer row the GLES3 blit doesn't reach, or a gap left by libdecor's
+  title bar subsurface). `fix/config-window-opaque` makes the window opaque
+  explicitly and puts a panel-coloured ColorRect behind the panel; if the
+  strip persists on Wayland it needs an engine/libdecor look, not app code.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel
