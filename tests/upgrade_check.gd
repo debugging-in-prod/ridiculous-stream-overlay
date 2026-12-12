@@ -160,7 +160,8 @@ func _check_blocked() -> void:
 	# Close-request save.
 	RS.notification(NOTIFICATION_WM_CLOSE_REQUEST)
 	_report("close_request_save_refused", loader.settings_saves_refused == refused0 + 2, "refused=%d" % loader.settings_saves_refused)
-	# Direct save (what RS.quit(), Save & Reconnect and Connect call).
+	# Direct save (what RS.quit(), Save & Start Overlay / Save & Return and the
+	# device token field call).
 	RS.save_settings()
 	_report("direct_save_refused", loader.settings_saves_refused == refused0 + 3, "refused=%d" % loader.settings_saves_refused)
 	_report("file_unchanged", FileAccess.get_file_as_bytes(path) == at_boot, "settings.tres changed")

@@ -59,9 +59,11 @@ Flatpak build can touch the real overlay data.
 
 A `--script` run is not the smoke harness. Godot 4.6 loads the project's
 autoloads for a `--script` run just as it does for a scene (`main/main.cpp`).
-So the full `RS` autoload boots, and `RSMain.start_everything()` starts the
-nivek relay. The smoke harness adds protections that a plain `--script`
-run does not get:
+So the full `RS` autoload boots. `RSMain.start_everything()` no longer starts
+the nivek relay or Twitch at launch (only "Save & Start Overlay" does, see the
+startup rule), but RS still reads and may write the user data dir, and any
+script that starts the overlay connects. The smoke harness adds protections
+that a plain `--script` run does not get:
 
 | Protection | `tests/run_smoke.*` + the test scene | Plain `--script` run |
 |---|---|---|
@@ -737,8 +739,56 @@ goal unlock toggles, so the measured heights printed by `thanks_settings` and
 `config_late_fit` are larger than before; their checks and line formats are
 unchanged.
 
-All 69 checks are expected to pass (69 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 69 features OK`).
+### Startup rule and warning band
+
+These run right after `settings_obs_port_invalid`, before anything starts the
+overlay, because they need it still not started (startup rule, see the
+STARTUP RULE notes in `RSMain.gd`). They end with the overlay started. The
+checks before them (`config_window`, `settings_*`) also run before Start, so
+the event consumers are not bound there yet.
+- `config_warning_band`: with no settings warning, `lb_settings_warning` is
+  hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
+  the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render
+  puts it at y -1, a rounding quirk of the fractional label height that main
+  has too), so nothing reserves an empty band under the title bar. The window
+  height after the late fit also matches the visible content: `natural_height`
+  equals `content_height()` (skipped only while the vertical scrollbar shows,
+  when rows may re-wrap) and `size.y` equals it capped to the usable screen
+  (all +-2 px), so no empty strip sits at the top or bottom of the window. The
+  warning case (shown, first row) is `ui_warning` in the `upgrade_corrupt` /
+  `upgrade_wrong_type` steps.
+- `startup_before_start`: right after boot (`RS.overlay_active` false, config
+  shown, floating menu hidden, primary button "Save & Start Overlay") nothing
+  is started: `RSTwitcher.started` / `is_ready` / `is_connected_to_twitch`
+  false, `RSNivekRelay.started` false and no relay socket. No event consumer is
+  bound (cheer, chat, extension, slots, goal) and `RSSummaryMng.summary` is not
+  loaded. No slots / alert / thanks / goal element exists, the thanks Preview
+  button is disabled, and the root viewport is render-gated unless the config
+  window is embedded (headless: embedded, so that part only checks
+  consistency).
+- `startup_x_quits`: `win_config.close_requested.emit()` (the first window's
+  X) calls the quit once (intercepted with `RS.quit_hook`) and starts nothing.
+- `startup_after_start`: a slots spin and a paid extension SKU (a generic probe
+  entry) wait in a stubbed relay backlog (`_stub_relay_connect`: what nivek
+  sends on connect, events after the cursor, then "ready"; no network).
+  `btn_primary.pressed` saves the settings once, closes the config, lifts the
+  render gate, starts Twitch and the relay, and binds the consumers (summary
+  loaded, Preview enabled). The backlog then plays: one slots run, one probe
+  run, cursor at the last backlog seq. A reconnect that re-sends the same
+  backlog plays nothing again (`events_skipped` + 2).
+- `startup_reopen`: floating menu "settings" reopens the config with "Save &
+  Return" while the overlay keeps running (a follow still shows an alert). X
+  returns to the overlay without saving (an edited token field is reverted,
+  `settings_saves_ok` unchanged) and without quitting. Reopened again, Save &
+  Return saves once and returns to the running overlay.
+
+`config_warning_band` fails on 4441eec on `warning_outside_container` (the
+label was child 0 of the VBox). Its top-row and height parts pass on 4441eec
+too, because hidden children take no space.
+
+All 74 checks are expected to pass (74 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 74 features OK`). That is the 69 from before plus
+`config_warning_band` and the four `startup_*` checks.
 
 ## Turning failures into GitHub issues
 

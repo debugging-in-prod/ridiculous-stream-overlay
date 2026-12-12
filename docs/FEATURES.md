@@ -58,9 +58,9 @@ all chat commands; follows, raids, cheers, subs; the slot machine widget
 **How Kevin turns it back on** (either way works; the value is stored in
 `settings.tres` in the user data dir and persists):
 1. In the app: open the config window (it shows at boot, or floating menu →
-   Settings) and switch on **Kevin channel extras**. Settings are written when
-   the app quits through the floating menu (End → close) or when you press
-   Save & Reconnect for the device token.
+   Settings) and switch on **Kevin channel extras**. Settings are written about
+   0.75 s after the change, and when you press **Save & Start Overlay** /
+   **Save & Return**.
 2. Or with the app closed, edit `<data_dir>/settings.tres` and add
    `kevin_channel_extras = true` under `[resource]`. `<data_dir>` is the path
    in `user://settings.ini` (default: Godot's user data dir, e.g.
@@ -231,15 +231,38 @@ Websocket to `NIVEK_RELAY_URL` (default
 
 ## 5. Config window (`instances/settings/win_config.gd`, `RSWinConfig`)
 
-Shown at boot (config mode). Closing it enters overlay mode
-(`RSMain.enter_overlay_mode`). The floating-menu settings button brings it back.
+Shown at every boot (config mode). Its primary button **Save & Start
+Overlay** saves the settings, closes it and enters overlay mode
+(`RSWinConfig.save_and_start` → `RSMain.enter_overlay_mode`). The
+floating-menu settings button brings it back.
+
+Startup rule (`RSMain` STARTUP RULE notes, `overlay_active` /
+`overlay_activated`): at launch the scene tree loads but nothing that receives
+events or opens a connection is started: no nivek relay socket, no Twitch
+EventSub or chat, and the event consumers (`RSCustom`, `RSSlots`,
+`RSGoalBar`, `RSGoalUnlock`, `RSSummaryMng`, `RSShoutoutMng`) are not started.
+The main window draws no 2D (root `canvas_cull_mask` 0, skipped when this
+window is embedded). "Connect with Twitch" only signs in
+(`RSTwitcher.authorize`); EventSub and chat connect at Start (also without
+"connect at startup" once you signed in). Save & Start Overlay starts all of it
+once (`RSMain._start_sources`). The relay then sends `since` = its cursor and
+nivek replays every event stored after it, so cheers, power-ups, extension
+SKUs and slots spins that arrived before Start play once, after it. Once
+started nothing is gated. The X of this first window quits the app
+(`RSMain.quit_from_config`, which only flushes a pending debounced save).
+Reopened mid-stream the overlay keeps running; the button reads **Save &
+Return**, and X returns to the overlay without saving (the device token field
+is reset to the saved token; toggles save themselves when clicked, as before).
+The thanks Preview button is disabled until the overlay is started.
 
 | Option | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
 | Twitch chat login label | `refresh_twitch_identity` | "Twitch chat: <broadcaster_name>" or "(no account configured)" | covered indirectly by `config_window` | same |
-| Connect with Twitcher button | `_on_btn_connect_twitch_pressed` → `RSTwitcher.connect_to_twitch` | Status shows "Connecting..." then "Connected." | no: OAuth/network. Status text "Not connected." is checked in `config_window`. | same |
-| peanutbudderbot device token + Save & Reconnect | `apply_device_token` | Saves settings immediately, restarts the relay, rebinds cheer consumers (`RSMain.rebind_cheer_source`) | yes with an empty token, `config_window` (save + relay stays disabled + cheers stay on twitcher). A real token needs network. | same |
-| Relay status label | `refresh_relay_status` | "No device token set…", "Using NIVEK_DEVICE_TOKEN from the environment…", "Using the token in nivek_relay.env…", "Connecting...", or "Connected." | yes, `config_window` (unset case) | same |
+| Connect with Twitcher button | `_on_btn_connect_twitch_pressed` → before Start `RSTwitcher.authorize` (sign-in only), after Start `RSTwitcher.connect_to_twitch` | Before Start: "Connecting..." then "Signed in. Chat and events connect when the overlay starts." After: "Connecting..." then "Connected." | no: OAuth/network. Status text "Not connected." is checked in `config_window`. | same |
+| peanutbudderbot device token (field; Enter or the primary button applies it) | `apply_device_token` | Saves settings immediately. Once started it also restarts the relay and rebinds cheer consumers (`RSMain.rebind_cheer_source`); before Start the relay just picks the token up when it starts | yes with an empty token, `config_window` (save + relay not started + no consumer bound yet). A real token needs network. | same |
+| Primary button: Save & Start Overlay / Save & Return (`btn_primary`) | `_on_btn_primary_pressed` → `save_and_start` (`apply_device_token` if the token field changed, else `RS.save_settings`) → `RSMain.enter_overlay_mode` | First press: saves, closes the config, starts Twitch/relay/consumers once. Mid-stream: saves and returns, overlay keeps running | yes, `startup_after_start` / `startup_reopen` | same |
+| Config window X (`close_requested`) | `RSMain._on_config_close_requested` | Before Start: quits the app (`quit_from_config`). After: back to the overlay without saving (`RSWinConfig.discard_unsaved`), no quit | yes, `startup_x_quits` / `startup_reopen` (quit intercepted with `RS.quit_hook`) | same |
+| Relay status label | `refresh_relay_status` | "No device token set…", "Using NIVEK_DEVICE_TOKEN from the environment…", "Using the token in nivek_relay.env…", "Connects when the overlay starts." (before Start), "Connecting...", or "Connected." | yes, `config_window` (unset case) | same |
 | Chat notifications toggle | `_on_ck_chat_notifications_toggled` | Turns the notification burst on/off | yes, `config_window` + `chat_notification` | same |
 | Names on screen toggle | `_on_ck_names_on_screen_toggled` | Turns names on/off for follows, raids, cheers, `!n` and the names button. Doesn't affect the follow/raid/sub alerts. | yes, `config_window` + `names_disabled_by_config` | same |
 | Follow / raid / sub alerts toggle (`ck_event_alerts`) | `_on_ck_event_alerts_toggled` → `RSSettings.event_alerts_enabled` (default on) | Turns the follow/raid/sub banner and its sound on/off | yes, `config_window` + `event_alerts` | same |
@@ -247,7 +270,8 @@ Shown at boot (config mode). Closing it enters overlay mode
 | Kevin channel extras toggle | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing or unreadable. | yes, `settings_autosave` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | Toggle Debug View | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
-| Config ↔ overlay mode | `RSMain.enter_config_mode` / `enter_overlay_mode`, `RSDisplay.start` / `exit_overlay` | Config: overlay invisible and fully click-through, config window visible. Overlay: transparent, always-on-top, click-through except UI. | state switch yes, `overlay_config_switch`. The visual result is manual (checklist below). | Wayland (patched engine): layer-shell surface, input regions. Wayland (stock engine): ordinary window for OBS capture (`RSDisplay.set_capture_window`). Windows: `always_on_top` plus the `rs_clickthrough` DLL (`WS_EX_TRANSPARENT`). |
+| Startup rule | `RSMain._activate_overlay` → `_start_sources` (from `enter_overlay_mode`, first time) | Only the config window shows at launch and nothing is connected or consuming events; Save & Start Overlay starts everything once; the relay backlog from before Start plays once after it | yes, `startup_before_start` / `startup_x_quits` / `startup_after_start` / `startup_reopen` | Render gate needs a native config window (`embed_subwindows=false`); embedded (headless) skips the cull |
+| Config ↔ overlay mode | `RSMain.enter_config_mode` / `enter_overlay_mode`, `RSDisplay.start` / `exit_overlay` | Config: fully click-through, floating menu hidden, config window visible (at boot the overlay draws nothing and nothing is started; on reopen it keeps running). Overlay: transparent, always-on-top, click-through except UI. | state switch yes, `overlay_config_switch`. The visual result is manual (checklist below). | Wayland (patched engine): layer-shell surface, input regions. Wayland (stock engine): ordinary window for OBS capture (`RSDisplay.set_capture_window`). Windows: `always_on_top` plus the `rs_clickthrough` DLL (`WS_EX_TRANSPARENT`). |
 
 ## 6. Platform-specific plumbing (not effects, but user-visible)
 
@@ -432,7 +456,19 @@ behind it (a browser, a video).
 1. **Boot / config mode**
    - [ ] The app opens showing only the config window, as a normal movable
      window. No black full-screen rectangle.
-2. **Transparency** (close the config window → overlay mode)
+   - [ ] The config window's bottom button reads "Save & Start Overlay". While
+     it is open nothing of the overlay shows or plays and the log shows no
+     relay or EventSub connection. "Connect with Twitch" signs in and the
+     status reads "Signed in. Chat and events connect when the overlay
+     starts."
+   - [ ] Send a cheer / extension purchase / slots spin while the window is
+     open (or while the app is closed). Press Save & Start Overlay: the relay
+     connects and the event plays once, after the window closes.
+   - [ ] Restart, then close the first config window with its X: the app
+     quits.
+   - [ ] No empty band between the title bar and "Twitch chat:" in the config
+     window (unless a red settings warning is shown there).
+2. **Transparency** (Save & Start Overlay → overlay mode)
    - [ ] Everything outside the floating menu, panels and effects is fully see-through.
    - [ ] No black or grey bar at the top or edges (Windows: the startup
      "black bar" should clear within a few frames).
@@ -460,8 +496,11 @@ behind it (a browser, a video).
    - [ ] Beans land on the visible bottom edge, and the floating menu snaps to
      the real screen edges.
 6. **Config round-trip**
-   - [ ] Menu → settings brings back the config window with the overlay hidden.
-     Closing it restores the overlay with the same transparency and click-through.
+   - [ ] Menu → settings brings back the config window with the floating menu
+     hidden and everything click-through, its button reading "Save & Return".
+     The overlay keeps running behind it (alerts and effects still play).
+     Save & Return, or X, restores the overlay with the same transparency and
+     click-through; X does not quit and does not save an edited device token.
 7. **Audio/visual sync** (needs the relay, or a local trigger)
    - [ ] The jumpscare image and scream start together, and both stop after ~1 s.
    - [ ] `Cheer!` reward: the five cheerleaders rise at the bottom, bounce out

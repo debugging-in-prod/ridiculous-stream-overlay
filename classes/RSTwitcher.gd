@@ -6,6 +6,12 @@ static var _log: TwitchLogger = TwitchLogger.new(&"RSTwitcher")
 
 var is_ready := false
 var is_connected_to_twitch := false
+## True once start() was called (the user pressed "Save & Start Overlay";
+## RSMain._start_sources). Nothing here opens a connection before that.
+var started := false
+## True after authorize() signed in (config window "Connect with Twitch" before
+## the overlay starts). start() then connects even without auto_connect.
+var is_authorized := false
 
 @onready var service: TwitchService = %TwitchService
 @onready var api: TwitchAPI = %TwitchAPI
@@ -31,7 +37,10 @@ signal cheered(RSTwitchEventData)
 signal connected_to_twitch
 
 
+## Starts EventSub and chat. Called once, by RSMain when the overlay starts
+## (never at launch): until then nothing receives Twitch events.
 func start():
+	started = true
 	#---------------
 	_log.i("Starting...")
 	if !RS.settings.is_twitcher_setup():
@@ -44,9 +53,26 @@ func start():
 	received_chat_message.connect(check_first_msg)
 	first_session_message.connect(check_user_twitch_color)
 	is_ready = true
-	if RS.settings.auto_connect:
+	if RS.settings.auto_connect or is_authorized:
 		await get_tree().create_timer(2.0).timeout
 		await connect_to_twitch()
+
+
+## Sign-in only (OAuth), no EventSub or chat: what the config window's
+## "Connect with Twitch" does before the overlay is started. connect_to_twitch()
+## (service.setup) runs the same authorize first, then opens EventSub and
+## subscribes to chat; start() does that once the overlay starts.
+func authorize() -> bool:
+	apply_credentials()
+	apply_chat_identity()
+	apply_broadcaster_id(RS.settings.broadcaster_id)
+	_log.i("Signing in (no EventSub/chat until the overlay starts)...")
+	is_authorized = await auth.authorize()
+	if is_authorized:
+		_log.i("Signed in to Twitch")
+	else:
+		_log.e("Twitch sign-in failed")
+	return is_authorized
 
 
 func connect_to_twitch():

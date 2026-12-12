@@ -72,7 +72,34 @@ var _settings_ini_locked := false
 ]
 
 
+## Launch finished: scene tree and config window up. Twitch, the relay and the
+## event consumers are NOT started yet (that is overlay_activated, below).
 signal all_started
+
+# ============================ STARTUP RULE ====================================
+# On launch the scene tree loads and only the config window is visible, but
+# nothing that receives events or opens a connection is started: no nivek relay,
+# no Twitch EventSub/chat, no event consumers (custom, slots, goal bar, goal
+# unlock, summary, shoutouts). The config window's "Connect with Twitch" only
+# signs in (RSTwitcher.authorize). The main window draws nothing
+# (_apply_overlay_render_gate).
+# The config window's primary button "Save & Start Overlay" saves the settings,
+# closes the config and starts all of that once (_start_sources). The relay then
+# connects and nivek replays every event after the saved cursor, so paid events
+# that arrived before Start play once, after it. Once started nothing is gated.
+# The X of that first config window quits the app (quit_from_config).
+# Reopened mid-stream (floating menu "settings") the overlay keeps running; the
+# primary button reads "Save & Return", and X returns to the overlay without
+# saving (RSWinConfig.discard_unsaved).
+
+## Emitted once, when the user starts the overlay (sources are started first).
+signal overlay_activated
+## False from launch until "Save & Start Overlay" (see above).
+var overlay_active := false
+## Tests only: when valid, quit_from_config() calls this instead of quitting.
+var quit_hook: Callable = Callable()
+# Root viewport canvas_cull_mask to restore when the overlay activates.
+var _overlay_cull_mask_saved: int = -1
 
 # ================================ INIT ========================================
 func _ready() -> void:
@@ -140,18 +167,16 @@ func start_everything() -> void:
 
 	btn_floating_menu.show()
 
-	twitcher.start()
-	# Bring the nivek relay up before the cheer consumers (custom, summary_mng)
-	# connect, so cheer_source() resolves to it when it is configured.
+	# Twitch (twitcher.start) and the relay (nivek_relay.start) are NOT started
+	# here: see the STARTUP RULE notes and _start_sources(). The relay node exists
+	# from launch so the config window can show its token status.
 	nivek_relay = RSNivekRelay.new()
 	nivek_relay.name = &"RSNivekRelay"
 	add_child(nivek_relay)
-	nivek_relay.start()
 	user_mng.start()
 	# Split out of RSCustom. Created before custom.start() so its forwarders
-	# always resolve, and started right after it: the relay's slots_spun hookup
-	# and the deferred cheer / slots asset loads happen where RSCustom.start()
-	# used to do them, in the same order.
+	# always resolve. custom / slots / goal_bar / goal_unlock are started with the
+	# sources in _start_sources(); cheer and thanks only load assets / log here.
 	event_alerts = RSEventAlerts.new()
 	event_alerts.name = &"RSEventAlerts"
 	$Modules.add_child(event_alerts)
@@ -170,14 +195,9 @@ func start_everything() -> void:
 	goal_unlock = RSGoalUnlock.new()
 	goal_unlock.name = &"RSGoalUnlock"
 	$Modules.add_child(goal_unlock)
-	custom.start()
 	cheer.start()
-	slots.start()
 	thanks.start()
-	goal_bar.start()
-	goal_unlock.start()
 	vetting.start()
-	shoutout_mng.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.
 	#if settings.obs_use_module:
 		#no_obs_ws.start()
@@ -186,16 +206,16 @@ func start_everything() -> void:
 	pnl_notifications.start()
 	alert_scene.start()
 	win_config.start()
-	summary_mng.start()
-	
+
 	for pnl: Control in pnls_to_start:
 		if pnl.has_method("start"):
 			pnl.start()
 
 	# Config-first: open showing the config menu on an ordinary window; apply the
-	# transparent overlay only when the config is closed, and remove it again
-	# whenever the config is reopened. See enter_config_mode/enter_overlay_mode.
-	win_config.close_requested.connect(enter_overlay_mode)
+	# transparent overlay on "Save & Start Overlay" / "Save & Return", and remove
+	# it again whenever the config is reopened. X: quit before Start, back to the
+	# overlay after. See enter_config_mode/enter_overlay_mode.
+	win_config.close_requested.connect(_on_config_close_requested)
 	# Boot window is 1920x1080 with a title bar (project.godot); on smaller
 	# screens it overflowed. Shrink it to the usable screen area and center it,
 	# and center the config window. Overlay mode resizes to full screen later.
@@ -207,8 +227,88 @@ func start_everything() -> void:
 	all_started.emit()
 
 
+# Starts the overlay: sets overlay_active, lifts the render gate and starts the
+# sources once. Only ever goes true, see the STARTUP RULE notes at the top.
+func _activate_overlay() -> void:
+	if overlay_active:
+		return
+	overlay_active = true
+	_apply_overlay_render_gate()
+	_start_sources()
+	_log.i("overlay started")
+	overlay_activated.emit()
+
+
+# Everything that receives events or opens a connection, started once when the
+# user starts the overlay (never at launch). Same order as the old boot path:
+# Twitch, then the relay before the cheer consumers (custom, summary_mng) bind,
+# so cheer_source() resolves to it when it is configured.
+func _start_sources() -> void:
+	twitcher.start()
+	nivek_relay.start()
+	custom.start()
+	slots.start()
+	goal_bar.start()
+	goal_unlock.start()
+	shoutout_mng.start()
+	summary_mng.start()
+
+
+## The config window's X (close_requested). Before the overlay was started this
+## is the first window at launch: quit the app. After that (config reopened
+## mid-stream): back to the overlay, discarding what was not saved.
+func _on_config_close_requested() -> void:
+	if not overlay_active:
+		_log.i("config window closed before the overlay was started: quitting")
+		quit_from_config()
+		return
+	win_config.discard_unsaved()
+	enter_overlay_mode()
+
+
+## Quits from the first config window (nothing started yet). Like the main
+## window's X (_notification): only pending debounced UI changes are written.
+## Not RS.quit(): the summary was never loaded and must not be written.
+func quit_from_config() -> void:
+	_flush_settings_save()
+	if quit_hook.is_valid():
+		quit_hook.call()
+		return
+	get_tree().quit()
+
+
+## Render gate: until the overlay is started the main window draws no 2D at all
+## (canvas_cull_mask 0 culls every CanvasItem, CanvasLayers included), so even
+## nodes created at launch (physics scene, notifications, panels) stay
+## invisible. The config window is a native sub-window with its own viewport and
+## is not affected. When it is embedded in this viewport instead (headless, or a
+## platform without sub-windows) culling would hide it too, so the cull is
+## skipped there; nothing event-driven runs before Start anyway.
+func _apply_overlay_render_gate() -> void:
+	var vp := get_viewport()
+	if vp == null:
+		return
+	if overlay_active:
+		if _overlay_cull_mask_saved != -1:
+			vp.canvas_cull_mask = _overlay_cull_mask_saved
+			_overlay_cull_mask_saved = -1
+		return
+	if win_config.is_embedded():
+		return
+	if _overlay_cull_mask_saved == -1:
+		_overlay_cull_mask_saved = vp.canvas_cull_mask
+	vp.canvas_cull_mask = 0
+
+
+## True while the render gate hides the main window's 2D (see above).
+func is_overlay_render_gated() -> bool:
+	return _overlay_cull_mask_saved != -1
+
+
 ## Config mode: an ordinary opaque window showing the config menu, overlay removed.
 ## The app boots into this; reopened via the floating-menu settings button.
+## At launch the overlay is not started yet (render gate on, no sources); a
+## reopen later leaves it running.
 func enter_config_mode() -> void:
 	# Overlay out of the way: invisible (transparent) and unclickable (full
 	# passthrough), floating menu hidden -- so only the native, movable config
@@ -219,17 +319,22 @@ func enter_config_mode() -> void:
 	get_tree().root.transparent_bg = true
 	get_window().set_flag(Window.FLAG_TRANSPARENT, true)
 	mouse_pass.set_click_through(true)
+	_apply_overlay_render_gate()
+	win_config.refresh_for_mode()
 	win_config.show()
-	_log.i("config mode: overlay hidden + passthrough; config shown")
+	_log.i("config mode: overlay %s + passthrough; config shown" % ("live" if overlay_active else "not started"))
 
 
 ## Overlay mode: the transparent, click-through desktop overlay; config hidden.
-## Entered when the config menu is closed.
+## Entered from the config window's primary button (RSWinConfig.save_and_start)
+## or, once started, its X; the first time, this starts the overlay
+## (_activate_overlay).
 func enter_overlay_mode() -> void:
 	win_config.hide()
 	btn_floating_menu.show()
 	display.start()
 	mouse_tracker.is_active = true
+	_activate_overlay()
 
 
 # The signal source for cheer events: the nivek relay when it is configured
@@ -244,8 +349,11 @@ func cheer_source() -> Object:
 ## Re-points the cheer consumers at whatever cheer_source() now returns.
 ## RSCustom and RSSummaryMng bind once in their own start(), so a device token
 ## entered after boot would otherwise leave cheers on the path that was live at
-## startup. Idempotent: safe to call whenever the relay is reconfigured.
+## startup. Idempotent: safe to call whenever the relay is reconfigured. A no-op
+## before the overlay is started: the consumers bind in their start() then.
 func rebind_cheer_source() -> void:
+	if not overlay_active:
+		return
 	var active: Object = cheer_source()
 	var consumers: Array[Callable] = [custom.on_cheered, summary_mng._on_cheered]
 	for source: Object in [twitcher, nivek_relay]:
