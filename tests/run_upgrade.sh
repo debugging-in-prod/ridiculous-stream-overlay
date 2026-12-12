@@ -28,7 +28,8 @@
 #   stale_cache_repair    Same scratch copy plus the upgrade_v1 fixture, real repair:
 #                         RSBoot imports, restarts, and the restarted process must boot
 #                         fully (UPGRADE_OK, preserve checks) with no SCRIPT ERROR
-#                         after the restart.
+#                         from its 'RSBOOT ok ... after_repair=1' line on (the old
+#                         process may print parse errors before it exits).
 #   stale_cache_no_godot  Like stale_cache_repair with .godot/ removed entirely (a full
 #                         import, the slowest case).
 #
@@ -206,7 +207,6 @@ check_no_script_errors() {
 
 declare -A BEFORE=()
 CURSOR_BEFORE=""
-SETTINGS_INODE_BEFORE=""
 
 # stage_fixture SETTINGS_SOURCE: copies the upgrade_v1 user data into the
 # throwaway dirs and records what the files look like before Godot runs.
@@ -224,7 +224,6 @@ stage_fixture() {
 		BEFORE[$f]="$(sha "$f")"
 	done
 	CURSOR_BEFORE="$(tr -dc '0-9' < "$USER_DIR/nivek_relay_cursor.txt")"
-	SETTINGS_INODE_BEFORE="$(stat -c %i "$SETTINGS_DIR/settings.tres")"
 	export RSO_UPGRADE_DATA_DIR="$SETTINGS_DIR"
 	echo "run_upgrade: staged $(basename "$src") as $SETTINGS_DIR/settings.tres; user:// = $USER_DIR"
 }
@@ -256,16 +255,23 @@ check_user_files() {
 # settings.tres was rewritten by the real save path and still holds the
 # fixture's credentials (independent of Godot's loader).
 check_settings_rewritten() {
-	local f="$SETTINGS_DIR/settings.tres" line
-	[[ "$(stat -c %i "$f")" != "$SETTINGS_INODE_BEFORE" ]] \
-		|| fail "settings.tres was not replaced (no save through tmp + rename happened)"
+	local f="$SETTINGS_DIR/settings.tres" line saves
+	# Not an inode comparison: on ext4 the second save's tmp file can reuse the
+	# inode the first save freed, so the final inode equals the original one.
+	[[ "$(sha "$f")" != "${BEFORE[$f]}" ]] \
+		|| fail "settings.tres was not rewritten (same bytes as the fixture)"
+	# upgrade_check.gd counts RSLoader saves that moved the tmp file over
+	# settings.tres (debounced + close request).
+	saves="$(grep -oE '^UPGRADE saves_ok=[0-9]+' "$LOG" | tail -n 1 | grep -oE '[0-9]+$')"
+	[[ -n "$saves" ]] && (( saves >= 2 )) \
+		|| fail "expected >= 2 saves through tmp + rename, log says '${saves}'"
 	for line in 'client_id = "fixture-client-id-not-real"' 'client_secret = "fixture-client-secret-not-real"' \
 			'nivek_device_token = "fixture-device-token-not-real"' 'broadcaster_id = "000000001"' \
 			'kevin_channel_extras = true' 'thanks_min_bits = 9'; do
 		grep -qxF "$line" "$f" || fail "saved settings.tres lacks: ${line%% =*}"
 	done
 	compgen -G "$SETTINGS_DIR/settings.tres.unreadable-*" >/dev/null && fail "a backup was written for a readable file"
-	echo "run_upgrade: settings.tres rewritten with the fixture values"
+	echo "run_upgrade: settings.tres rewritten ($saves saves through tmp + rename) with the fixture values"
 }
 
 # --- scratch copy ---------------------------------------------------------------
@@ -478,7 +484,10 @@ case_repair() {
 	[[ -n "$l_pass" ]] || fail "the restarted process did not print UPGRADE_OK"
 	(( rc == 0 )) || fail "the first process exited $rc, expected 0 (quit for restart)"
 	grep -q 'RIDICULOUS STREAM STARTED' <(head -n "$l_rep" "$LOG") && fail "RS started before the repair"
-	check_no_script_errors "$((l_rep + 1))" "the boot after the repair"
+	# Start at the restarted process's own RSBOOT line: between 'RSBOOT repaired'
+	# and it, the old process (stale cache) still finishes its frame and can
+	# print parse errors (e.g. RSThanks not declared) before it exits.
+	check_no_script_errors "$l_ok" "the boot after the repair"
 	for c in "${STRIP_CLASSES[@]}" RSMain; do
 		grep -qE "^\"class\": &?\"$c\"" "$CACHE_FILE" || fail "class cache still lacks $c after the repair"
 	done

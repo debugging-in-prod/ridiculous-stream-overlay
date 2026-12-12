@@ -103,6 +103,7 @@ func _check_preserve() -> void:
 	_report("ui_no_warning", wc.lb_settings_warning != null and not wc.lb_settings_warning.visible, "settings warning is visible")
 
 	var path := RSSettings.get_settings_filepath()
+	var saves0: int = loader.settings_saves_ok
 	# Real debounced save, through a UI handler. thanks_min_bits is newer than
 	# the fixture format and not in it: it proves the file was rewritten and
 	# that new fields sit next to the old ones.
@@ -127,7 +128,10 @@ func _check_preserve() -> void:
 	_report("close_request_save_preserves", flushed2 and new_field2 and bad2.is_empty(),
 		"flushed=%s new_field_written=%s differs: %s" % [flushed2, new_field2, ", ".join(bad2)])
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
-	print("UPGRADE saves_ok")
+	# Both saves above went through tmp + rename. Boot-time saves are not counted.
+	var saves: int = loader.settings_saves_ok - saves0
+	_report("saves_moved", saves >= 2, "%d save(s) moved the temp file over settings.tres, expected >= 2" % saves)
+	print("UPGRADE saves_ok=%d" % saves)
 
 
 func _check_blocked() -> void:

@@ -22,6 +22,8 @@ var settings_quarantined: bool = false
 var settings_backup_path: String = ""
 ## Saves refused because of the block (read by the config window and tests).
 var settings_saves_refused: int = 0
+## Saves that wrote the temp file and moved it over settings.tres (tests).
+var settings_saves_ok: int = 0
 ## True when the last load_settings() found settings.tres but could not use it
 ## and fell back to p_default (no usable settings.tmp.tres either).
 var last_load_unreadable: bool = false
@@ -97,6 +99,7 @@ func save_settings(p_settings: RSSettings = null) -> Error:
 		# is missing (the Windows remove succeeded) or unreadable.
 		_log.e("Error %d (remove error %d), failed to move %s to %s" % [result, remove_result, tmp_path, path_to_settings_file])
 		return result
+	settings_saves_ok += 1
 	_log.i("Saved settings to %s" % [path_to_settings_file])
 	return OK
 
