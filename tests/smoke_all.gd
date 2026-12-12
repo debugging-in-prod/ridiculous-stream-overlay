@@ -267,10 +267,10 @@ func _run() -> void:
 	await _test_settings_tmp_fallback_only()
 	_test_settings_obs_port_invalid()
 	await _test_config_warning_band()
-	# --- startup overlay gate: nothing above closed the config window, so the
-	# overlay is still inactive here. Must run before anything closes it; it ends
-	# with the overlay active (closed through win_config.close_requested). ---
-	await _test_startup_gate()
+	# --- startup rule: nothing above pressed "Save & Start Overlay", so nothing
+	# is started here. Must run before anything else starts the overlay; it ends
+	# with the overlay started (through the primary button). ---
+	await _test_startup_start()
 	await _test_overlay_mode()
 	await _test_panels()
 	await _test_eventsub_parse()
@@ -382,18 +382,21 @@ func _test_config_window() -> void:
 	var extras_on: bool = RS.settings.kevin_channel_extras == true
 	wc._on_ck_kevin_channel_extras_toggled(false)
 	var extras_toggle: bool = extras_default_off and extras_on and RS.settings.kevin_channel_extras == false
-	# Save & Reconnect with an empty token: saves settings (to the throwaway data
-	# dir), restarts the relay (stays disabled) and rebinds the cheer consumers.
+	# Device token applied (Enter in the field) with an empty token, before the
+	# overlay is started: saves settings (to the throwaway data dir) and neither
+	# starts the relay nor binds the cheer consumers (they bind at Start, see
+	# startup_after_start).
 	wc.ln_device_token.text = ""
 	wc.apply_device_token()
 	await _physics_frames(2)
-	var still_off: bool = not RS.nivek_relay.is_enabled()
-	var cheer_bound: bool = RS.twitcher.cheered.is_connected(RS.custom.on_cheered) \
+	var still_off: bool = not RS.nivek_relay.is_enabled() and not RS.nivek_relay.started
+	var cheer_bound: bool = RS.cheer_source() == RS.twitcher \
+		and not RS.twitcher.cheered.is_connected(RS.custom.on_cheered) \
 		and not RS.nivek_relay.cheered.is_connected(RS.custom.on_cheered)
 	var saved: bool = FileAccess.file_exists(RSSettings.get_settings_filepath())
 	var ok: bool = shown and relay_text.begins_with("No device token") and twitch_text == "Not connected." \
 		and notif_off and names_off and alerts_off and extras_toggle and still_off and cheer_bound and saved
-	_report("config_window", ok, "shown_at_boot=%s relay_status='%s' twitch_status='%s' toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_still_disabled=%s cheer_on_twitcher=%s settings_saved=%s" % [
+	_report("config_window", ok, "shown_at_boot=%s relay_status='%s' twitch_status='%s' toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_not_started=%s cheer_source_twitcher_unbound=%s settings_saved=%s" % [
 		shown, relay_text.left(40), twitch_text, notif_off, names_off, alerts_off, extras_toggle, still_off, cheer_bound, saved])
 
 
@@ -595,153 +598,166 @@ func _test_config_warning_band() -> void:
 		login_y, fit_ok, wc.size.y, expect_h, natural, content_h, vbar_visible])
 
 
-func _gate_drop_delta(before: Dictionary, kind: StringName) -> int:
-	return int(RS.overlay_drops.get(kind, 0)) - int(before.get(kind, 0))
+## Stub of nivek's side of a (re)connect, offline (the relay has no socket in
+## this test): what _on_open resets, then the stored events, then "ready".
+## nivek replays only events after the overlay's cursor (hello "since" =
+## _last_seq); with honor_since false it re-sends everything, so the overlay's
+## own cursor rules have to skip what was already handled.
+func _stub_relay_connect(backlog: Array[Dictionary], honor_since: bool = true) -> void:
+	var relay: RSNivekRelay = RS.nivek_relay
+	relay._reset_connection_state()
+	var since: int = relay._last_seq
+	for ev: Dictionary in backlog:
+		if honor_since and int(ev["seq"]) <= since:
+			continue
+		relay._on_message(JSON.stringify({"type": "event", "event": ev}).to_utf8_buffer())
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
 
 
-## Startup rule (RSMain overlay gate), four reports:
-## - startup_gate_closed: right after boot the config window is open and the
-##   overlay inactive. An active goal (seq-0 state frame, then progress 175/500),
-##   a follow, a cheer (thanks on), a slots spin and a paid extension SKU arrive:
-##   the goal is stored but not drawn, no alert / thanks / slots / cheer /
-##   jumpscare element exists, nothing ran, each kind was dropped once, the root
-##   viewport is render-gated unless the config window is embedded (headless),
-##   and the thanks Preview button is disabled.
-## - startup_gate_open: closing through win_config.close_requested (the real
-##   path) activates the overlay and draws the goal with the progress received
-##   during config ("175 / 500").
-## - startup_gate_no_burst: nothing dropped above shows up after the close
-##   (no layers, thanks queue empty, no runs), and a new live follow does show.
-## - startup_gate_reopen: reopening the config (floating menu "settings") keeps
-##   the overlay active (first launch gate only): the bar stays, a goal update
-##   redraws it, a follow still shows an alert, nothing is dropped.
-func _test_startup_gate() -> void:
+## Startup rule (RSMain STARTUP RULE), four reports:
+## - startup_before_start: right after boot only the config window is shown,
+##   its primary button reads "Save & Start Overlay", nothing is started (Twitch
+##   and relay start() never called, no relay socket), no event consumer is bound
+##   (cheer, chat, extension, slots, goal), the summary is not loaded, nothing is
+##   drawn, the root viewport is render-gated unless the config window is
+##   embedded (headless), and the thanks Preview button is disabled.
+## - startup_x_quits: the X of that first window (close_requested) quits the
+##   app (RS.quit_hook intercepts the quit) and starts nothing.
+## - startup_after_start: a paid slots spin and a paid extension SKU (probe
+##   entry) wait in the stubbed relay backlog. The primary button saves the
+##   settings, closes the config and starts Twitch, the relay and the consumers
+##   once; the stub then replays the backlog (connect + ready): both play exactly
+##   once, the cursor ends at the last backlog seq, and a reconnect that re-sends
+##   the same backlog plays nothing again (2 events skipped).
+## - startup_reopen: reopening the config mid-stream shows "Save & Return" and
+##   the overlay keeps running (a follow alert still shows); X goes back to the
+##   overlay without saving (an edited token field is reverted, no save, no
+##   quit); "Save & Return" saves once and returns, still running.
+func _test_startup_start() -> void:
 	_begin()
-	var g: RSGoalBar = RS.goal_bar
 	var relay: RSNivekRelay = RS.nivek_relay
 	var wc: RSWinConfig = RS.win_config
+	var c: RSCustom = RS.custom
 	var s: RSSettings = RS.settings
-	var saved_settings := {"goal_bar_enabled": s.goal_bar_enabled, "thanks_enabled": s.thanks_enabled,
-		"thanks_min_bits": s.thanks_min_bits, "names_on_screen_enabled": s.names_on_screen_enabled,
-		"event_alerts_enabled": s.event_alerts_enabled, "slots_widget_enabled": s.slots_widget_enabled}
+	var saved_slots_widget: bool = s.slots_widget_enabled
 	var saved_relay := _goal_relay_save()
-	s.goal_bar_enabled = true
-	s.thanks_enabled = true
-	s.thanks_min_bits = 0
-	s.names_on_screen_enabled = false # names render through a SubViewport (see names_disabled_by_config)
-	s.event_alerts_enabled = true
 	s.slots_widget_enabled = true
-	relay._ready_seen = true
-	var base := {"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
-	var follow := base.merged({"followed_at": "2026-01-01T00:00:00Z"})
 
-	# --- closed ---
-	var boot_state: bool = not RS.overlay_active and wc.visible and not RS.btn_floating_menu.visible
+	# --- before Start ---
+	var boot_state: bool = not RS.overlay_active and wc.visible and not RS.btn_floating_menu.visible \
+		and wc.btn_primary.text == RSWinConfig.PRIMARY_START_TEXT
 	var render_ok: bool = RS.is_overlay_render_gated() == (not wc.is_embedded())
-	var drops0: Dictionary = RS.overlay_drops.duplicate()
-	var held0 := g.held
-	var shown0 := g.shown
-	var credited0: int = RS.thanks.credited
-	var thanks_runs0: int = RS.thanks.queue.runs
-	var slots_runs0: int = RS.slots.slots_runs
-	var alert_sfx0: int = RS.event_alerts.event_alert_sfx_plays
-	var bodies0 := _bodies()
-	_goal_state_frame(_goal_body(990, "Gate goal", 100, 500))
-	_goal_state_frame(_goal_body(990, "Gate goal", 175, 500))
-	_eventsub("channel.follow", follow)
-	_eventsub("channel.cheer", base.merged({"is_anonymous": false, "message": "gate", "bits": 500}))
-	RS.slots.on_slots_spun(_slots_body("win", ["seven", "seven", "seven"]))
-	var ext := RSTwitchEventData.create_from_event_body("extension.bits",
-		{"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER})
-	ext.relay_event_id = "smoke-gate-ext-1"
-	RS.custom.on_extension_interaction(ext)
-	await _physics_frames(5)
-	var goal_stored: bool = g.current_goal_id() == 990 and g.current_value() == 175 and g.held == held0 + 2
-	var goal_hidden: bool = not g.is_showing() and _goal_layers().is_empty() and g.shown == shown0
-	var none_shown: bool = _event_alerts().is_empty() and _thanks_layers().is_empty() and _slots_layers().is_empty() \
-		and _cheer_layers().is_empty() and not _jumpscare_visible() and not RS.slots.is_slots_running()
-	var nothing_ran: bool = RS.thanks.credited == credited0 and RS.thanks.queue.runs == thanks_runs0 \
-		and RS.slots.slots_runs == slots_runs0 and RS.event_alerts.event_alert_sfx_plays == alert_sfx0 \
-		and not RS.custom.jumpscare_queue.is_busy() and RS.custom.jumpscare_queue.waiting_count() == 0 \
-		and _bodies() == bodies0
-	var dropped: bool = _gate_drop_delta(drops0, &"event_alert") == 1 and _gate_drop_delta(drops0, &"cheer") == 1 \
-		and _gate_drop_delta(drops0, &"slots") == 1 and _gate_drop_delta(drops0, &"extension") == 1
-	var paid_seen: bool = RS.custom.paid_seen.has("extension:smoke-gate-ext-1")
+	var not_started: bool = not RS.twitcher.started and not RS.twitcher.is_ready \
+		and not RS.twitcher.is_connected_to_twitch and not relay.started and relay._ws == null
+	var unbound: bool = not RS.twitcher.cheered.is_connected(c.on_cheered) \
+		and not relay.cheered.is_connected(c.on_cheered) \
+		and not RS.twitcher.received_chat_message.is_connected(c.on_chat) \
+		and not relay.extension_interaction.is_connected(c.on_extension_interaction) \
+		and not relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
+		and not relay.goal_updated.is_connected(RS.goal_bar.on_goal_updated) \
+		and RS.summary_mng.summary == null
+	var nothing_drawn: bool = _slots_layers().is_empty() and _event_alerts().is_empty() \
+		and _thanks_layers().is_empty() and _goal_layers().is_empty() and not RS.goal_bar.is_showing()
 	var preview_off: bool = wc.btn_thanks_preview != null and wc.btn_thanks_preview.disabled
-	_report("startup_gate_closed", boot_state and render_ok and goal_stored and goal_hidden and none_shown \
-		and nothing_ran and dropped and paid_seen and preview_off,
-		"inactive+config_shown=%s render_gate_ok=%s(embedded=%s) goal_stored=%s goal_not_drawn=%s no_elements=%s nothing_ran=%s dropped_once_each=%s paid_id_seen=%s preview_disabled=%s drops=%s" % [
-		boot_state, render_ok, wc.is_embedded(), goal_stored, goal_hidden, none_shown, nothing_ran, dropped,
-		paid_seen, preview_off, RS.overlay_drops])
+	_report("startup_before_start", boot_state and render_ok and not_started and unbound and nothing_drawn and preview_off,
+		"config_only+start_button=%s render_gate_ok=%s(embedded=%s) nothing_started=%s consumers_unbound=%s nothing_drawn=%s preview_disabled=%s" % [
+		boot_state, render_ok, wc.is_embedded(), not_started, unbound, nothing_drawn, preview_off])
 
-	# --- open: the real close path ---
+	# --- X on the first window quits ---
 	_begin()
-	var drops_closed: Dictionary = RS.overlay_drops.duplicate()
+	var quits := [0]
+	RS.quit_hook = func() -> void: quits[0] += 1
 	wc.close_requested.emit()
+	await _physics_frames(2)
+	var quit_ok: bool = quits[0] == 1 and not RS.overlay_active and not RS.twitcher.started and not relay.started
+	_report("startup_x_quits", quit_ok, "quit_calls=%d overlay_active=%s twitch_started=%s relay_started=%s" % [
+		quits[0], RS.overlay_active, RS.twitcher.started, relay.started])
+
+	# --- Save & Start Overlay, then the backlog plays once ---
+	_begin()
+	const PROBE := "smoke_backlog_probe"
+	var probe_runs := [0]
+	var slots_runs0: int = RS.slots.slots_runs
+	var saves0: int = RS.loader.settings_saves_ok
+	var skipped0: int = relay.events_skipped
+	# Stored by nivek while the overlay was not started.
+	var backlog: Array[Dictionary] = []
+	_seq += 1
+	backlog.append({"seq": _seq, "kind": "slots", "id": "smoke-backlog-spin",
+		"data": _slots_body("win", ["seven", "seven", "seven"])})
+	_seq += 1
+	backlog.append({"seq": _seq, "kind": "extension", "id": "smoke-backlog-ext",
+		"data": {"product_sku": PROBE, "bits": 1, "user_login": SMOKE_USER}})
+	var last_seq: int = _seq
+	wc.btn_primary.pressed.emit()
 	await _physics_frames(3)
-	var active: bool = RS.overlay_active and not wc.visible and RS.btn_floating_menu.visible \
-		and not RS.is_overlay_render_gated()
-	var bar_shown: bool = g.is_showing() and _goal_layers().size() == 1 and g.current_goal_id() == 990 \
-		and g.value_text() == "175 / 500" and is_equal_approx(g.progress_ratio(), 0.35)
-	var preview_on: bool = not wc.btn_thanks_preview.disabled
-	_report("startup_gate_open", active and bar_shown and preview_on,
-		"overlay_active=%s bar_shown=%s value='%s' preview_enabled=%s" % [active, bar_shown, g.value_text(), preview_on])
+	var started: bool = RS.overlay_active and not wc.visible and RS.btn_floating_menu.visible \
+		and not RS.is_overlay_render_gated() and RS.twitcher.started and relay.started \
+		and RS.loader.settings_saves_ok == saves0 + 1
+	var bound: bool = RS.twitcher.cheered.is_connected(c.on_cheered) \
+		and RS.twitcher.received_chat_message.is_connected(c.on_chat) \
+		and relay.extension_interaction.is_connected(c.on_extension_interaction) \
+		and relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
+		and RS.summary_mng.summary != null and not wc.btn_thanks_preview.disabled
+	# custom.start() built the effect tables at Start; the probe is generic.
+	c.extension_effects.add(PROBE, func(_u, _d): probe_runs[0] += 1, false, RSEffects.GATE_NONE)
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	_stub_relay_connect(backlog)
+	var played: bool = await _until(func(): return RS.slots.slots_runs == slots_runs0 + 1 and probe_runs[0] == 1, 2.0)
+	# Reconnect: the same backlog re-sent; the cursor skips both.
+	_stub_relay_connect(backlog, false)
+	await _physics_frames(5)
+	var once: bool = played and RS.slots.slots_runs == slots_runs0 + 1 and probe_runs[0] == 1 \
+		and relay.events_skipped == skipped0 + 2 and relay._last_seq == last_seq
+	var idle: bool = await _slots_idle(c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0)
+	c.slots_seconds_scale = 1.0
+	c.extension_effects._entries.erase(PROBE)
+	_report("startup_after_start", started and bound and once and idle,
+		"started+saved=%s consumers_bound=%s backlog_played_once=%s(slots_runs +%d probe_runs %d skipped +%d cursor %d/%d) slots_idle=%s" % [
+		started, bound, once, RS.slots.slots_runs - slots_runs0, probe_runs[0], relay.events_skipped - skipped0,
+		relay._last_seq, last_seq, idle])
 
-	# --- no burst after the close ---
+	# --- reopen mid-stream: Save & Return, X back to the overlay ---
 	_begin()
-	await _wait(0.5)
-	var no_burst: bool = _event_alerts().is_empty() and _thanks_layers().is_empty() and _slots_layers().is_empty() \
-		and _cheer_layers().is_empty() and not _jumpscare_visible() \
-		and RS.thanks.queue.waiting_count() == 0 and not RS.thanks.queue.is_busy() \
-		and RS.thanks.credited == credited0 and RS.slots.slots_runs == slots_runs0 \
-		and RS.custom.jumpscare_queue.waiting_count() == 0 and not RS.custom.jumpscare_queue.is_busy()
-	_eventsub("channel.follow", follow)
-	var live_alert: bool = await _until(func(): return _event_alerts().size() == 1, 1.0)
-	var no_new_drops: bool = RS.overlay_drops == drops_closed
-	_report("startup_gate_no_burst", no_burst and live_alert and no_new_drops,
-		"nothing_after_close=%s live_follow_alert=%s no_new_drops=%s thanks_waiting=%d" % [
-		no_burst, live_alert, no_new_drops, RS.thanks.queue.waiting_count()])
-
-	# --- reopen: first launch gate only ---
-	_begin()
-	for n in _event_alerts():
-		n.queue_free()
-	await get_tree().process_frame
+	var follow := {"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+		"followed_at": "2026-01-01T00:00:00Z"}
 	RS.btn_floating_menu._on_btn_settings_v2_pressed()
 	await _physics_frames(2)
-	var reopened: bool = wc.visible and RS.overlay_active and not RS.is_overlay_render_gated() and g.is_showing()
-	var drops_reopen: Dictionary = RS.overlay_drops.duplicate()
-	_goal_state_frame(_goal_body(990, "Gate goal", 250, 500))
-	var bar_updates: bool = g.is_showing() and g.value_text() == "250 / 500"
+	var reopened: bool = wc.visible and RS.overlay_active and not RS.is_overlay_render_gated() \
+		and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT
 	_eventsub("channel.follow", follow)
 	var alert_live: bool = await _until(func(): return _event_alerts().size() == 1, 1.0)
-	var none_dropped: bool = RS.overlay_drops == drops_reopen
+	var saves1: int = RS.loader.settings_saves_ok
+	var token0: String = s.nivek_device_token
+	wc.ln_device_token.text = "smoke-unsaved-token"
 	wc.close_requested.emit()
 	await _physics_frames(2)
-	var closed_again: bool = not wc.visible and RS.overlay_active and RS.btn_floating_menu.visible
-	_report("startup_gate_reopen", reopened and bar_updates and alert_live and none_dropped and closed_again,
-		"reopen_keeps_overlay=%s bar_updates=%s follow_alert=%s nothing_dropped=%s closed_again=%s" % [
-		reopened, bar_updates, alert_live, none_dropped, closed_again])
+	var x_back: bool = not wc.visible and RS.overlay_active and RS.btn_floating_menu.visible \
+		and quits[0] == 1 and RS.loader.settings_saves_ok == saves1 \
+		and s.nivek_device_token == token0 and wc.ln_device_token.text == token0
+	RS.btn_floating_menu._on_btn_settings_v2_pressed()
+	await _physics_frames(2)
+	var reopened_again: bool = wc.visible and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT
+	wc.btn_primary.pressed.emit()
+	await _physics_frames(2)
+	var returned: bool = reopened_again and not wc.visible and RS.overlay_active and RS.btn_floating_menu.visible \
+		and not RS.is_overlay_render_gated() and quits[0] == 1 and RS.loader.settings_saves_ok == saves1 + 1
+	RS.quit_hook = Callable()
+	_report("startup_reopen", reopened and alert_live and x_back and returned,
+		"reopen_shows_save_and_return+running=%s follow_alert=%s x_back_unsaved_no_quit=%s save_and_return=%s" % [
+		reopened, alert_live, x_back, returned])
 
-	# Restore: settings, relay state, no alerts left, and the goal bar as it was
-	# at boot (never built, no goal), which goal_bar_frames checks (shown == 0).
+	# Restore: no alerts left, settings and relay connection state as before.
 	for n in _event_alerts():
 		n.queue_free()
-	g.hide_now()
-	g._goal = {}
-	g._goal_stale = false
-	g._finished_ids.clear()
-	g._unlock_seen.clear()
-	g.shown = shown0
-	for k: String in saved_settings:
-		s.set(k, saved_settings[k])
+	s.slots_widget_enabled = saved_slots_widget
 	_goal_relay_restore(saved_relay)
 	await _physics_frames(2)
 
 
 func _test_overlay_mode() -> void:
 	_begin()
-	RS.enter_overlay_mode() # what closing the config window does
+	RS.enter_overlay_mode() # what Save & Return / X on the reopened config window do
 	await _physics_frames(3)
 	var overlay_ok: bool = not RS.win_config.visible and RS.btn_floating_menu.visible and RS.mouse_tracker.is_active
 	RS.btn_floating_menu._on_btn_settings_v2_pressed() # floating menu "settings" -> config mode

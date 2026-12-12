@@ -285,23 +285,13 @@ func _cmd(
 		args_max: int = -1,
 		aliases: Array[String] = []
 	) -> void:
-	# Overlay gate (RSMain.overlay_gate): every chat command is dropped while the
-	# config window is open at startup, except !add_me (it only records the user).
-	var gated := callback
-	if cmd_name != "add_me":
-		gated = func(from_username: String, info: TwitchCommandInfo, args: PackedStringArray) -> void:
-			if RS.overlay_gate(&"chat_command"):
-				callback.call(from_username, info, args)
-	var cmd: TwitchCommand = RS.twitcher.add_command(cmd_name, gated, args_min, args_max)
+	var cmd: TwitchCommand = RS.twitcher.add_command(cmd_name, callback, args_min, args_max)
 	cmd.description = description
 	for alias in aliases:
 		cmd.add_alias(alias)
 
 
 func on_chat(t_message: TwitchChatMessage) -> void:
-	# Overlay gate: no chat notification or word triggers while the config window
-	# is open at startup (RSSummaryMng and the chat panel still get the message).
-	if not RS.overlay_gate(&"chat"): return
 	var message: String = t_message.message.text
 	var user_id: int = int(t_message.chatter_user_id)
 	var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
@@ -324,7 +314,6 @@ func on_first_session_message(t_message: TwitchChatMessage) -> void:
 	# kevin_channel_extras. Without OBS it returned here anyway.
 	if not RS.settings.kevin_channel_extras: return
 	if !RS.no_obs_ws.is_stream_on: return
-	if not RS.overlay_gate(&"first_message"): return
 	var user_id: int = int(t_message.chatter_user_id)
 	var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
 	if RS.user_mng.is_user_id_known(user_id):
@@ -339,7 +328,6 @@ func on_first_session_message(t_message: TwitchChatMessage) -> void:
 
 func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 	_log.i("Channel points redeemed. %s -> %s" % [data.username, data.reward_title] )
-	if not RS.overlay_gate(&"channel_points"): return
 	var user: RSUser = await RS.user_mng.get_any_user_from_username(data.username)
 	#if await !RS.no_obs_ws.is_stream_on: chat_on_stream_off(data.username); return
 	# Precedence: generic literal titles, then the Cheer! title (a setting), then
@@ -366,18 +354,15 @@ func _toggle_mic_mute(user: RSUser) -> void:
 
 
 func on_followed(data: RSTwitchEventData):
-	if not RS.overlay_gate(&"event_alert"): return
 	show_event_alert(&"follow", "%s just followed!" % _event_name(data.display_name, data.username), EVENT_ALERT_COLOR_FOLLOW)
 	destructibles_names(data.username)
 func on_raided(data: RSTwitchEventData):
-	if not RS.overlay_gate(&"event_alert"): return
 	var raider_username = data.from_broadcaster_username
 	var raider := _event_name(data.from_broadcaster_display_name, raider_username)
 	var viewers_txt := "1 viewer" if data.viewers == 1 else "%d viewers" % data.viewers
 	show_event_alert(&"raid", "%s is raiding with %s!" % [raider, viewers_txt], EVENT_ALERT_COLOR_RAID)
 	destructibles_names(raider_username, data.viewers)
 func on_subscribed(data: RSTwitchEventData):
-	if not RS.overlay_gate(&"event_alert"): return
 	var who := _event_name(data.display_name, data.username)
 	var tier: int = maxi(data.tier / 1000, 1) # EventSub sends "1000"/"2000"/"3000"
 	var text: String = "%s got a gifted Tier %d sub!" % [who, tier] if data.is_gift \
@@ -391,10 +376,6 @@ func on_cheered(data: RSTwitchEventData):
 		_log.i("Cheer: %d bits from %s: duplicate id %s (seq %d), skipped" % [data.bits, who, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Cheer: %d bits from %s (anon=%s)" % [data.bits, who, data.is_anonymous])
-	# Overlay gate (RSMain.overlay_gate): no banner or names while the config
-	# window is open at startup (RSSummaryMng still counts the cheer).
-	if not RS.overlay_gate(&"cheer"):
-		return
 	# Viewer credit, after the dedupe so a duplicate id gets no second banner.
 	_credit_thanks(RSThanks.KIND_CHEER, RSThanks.ANONYMOUS if data.is_anonymous else who, "", data.bits)
 	# Starter reaction so a cheer visibly does something on the overlay. Spawns the
@@ -413,10 +394,6 @@ func on_power_up(data: RSTwitchEventData):
 		_log.i("Power-up '%s' from %s: duplicate id %s (seq %d), skipped" % [data.power_up_title, data.username, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Power-up: '%s' (%d bits) from %s" % [data.power_up_title, data.bits, data.username])
-	# Overlay gate (RSMain.overlay_gate): dropped while the config window is open
-	# at startup. The id stays seen, so it is never replayed later.
-	if not RS.overlay_gate(&"power_up"):
-		return
 	# These titles are Kevin's channel's power-ups (table default gate KEVIN, so
 	# unmapped titles are ignored too while extras are off).
 	if not RSEffects.gate_open(power_up_effects.gate_for(data.power_up_title)):
@@ -509,10 +486,6 @@ func on_extension_interaction(data: RSTwitchEventData):
 		_log.i("Extension SKU '%s': duplicate id %s (seq %d), skipped" % [data.product_sku, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Extension: sku='%s' (%d bits)" % [data.product_sku, data.bits])
-	# Overlay gate (RSMain.overlay_gate): dropped while the config window is open
-	# at startup. The id stays seen, so it is never replayed later.
-	if not RS.overlay_gate(&"extension"):
-		return
 	# This SKU map is Kevin's extension products (table default gate KEVIN).
 	if not RSEffects.gate_open(extension_effects.gate_for(data.product_sku)):
 		_log.i("Extension SKU '%s' ignored: kevin_channel_extras is off" % data.product_sku)

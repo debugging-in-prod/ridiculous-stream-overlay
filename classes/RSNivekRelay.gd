@@ -156,7 +156,15 @@ func is_enabled() -> bool:
 	return not _url().is_empty() and not _token().is_empty()
 
 
+## True once start() was called. RSMain calls it when the overlay starts
+## ("Save & Start Overlay"), never at launch, so the backlog nivek stored while
+## the app was closed or the config window was open is replayed (seq > cursor)
+## only once the overlay is live.
+var started: bool = false
+
+
 func start() -> void:
+	started = true
 	if not is_enabled():
 		_log.i("nivek relay disabled (relay url or device token not set); cheers stay on the Twitch path")
 		return

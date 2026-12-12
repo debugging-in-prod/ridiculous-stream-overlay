@@ -152,10 +152,6 @@ func on_slots_spun(payload: Dictionary, ctx: Dictionary = {}) -> void:
 	_slots_seen[spin_id] = true
 	while _slots_seen.size() > SLOTS_SEEN_CAP:
 		_slots_seen.erase(_slots_seen.keys()[0])
-	# Overlay gate (RSMain.overlay_gate): no spin while the config window is open
-	# at startup. The spin stays seen, so it never plays later.
-	if not RS.overlay_gate(&"slots"):
-		return
 	var stale := slots_stale_reason(str(data["created_at"]), ctx, Time.get_unix_time_from_system())
 	if not stale.is_empty():
 		slots_stale += 1

@@ -11,6 +11,12 @@ class_name RSWinConfig
 @onready var ck_event_alerts: CheckButton = %ck_event_alerts
 @onready var ck_slots_widget: CheckButton = %ck_slots_widget
 @onready var ck_kevin_channel_extras: CheckButton = %ck_kevin_channel_extras
+## Primary button: "Save & Start Overlay" at launch, "Save & Return" once the
+## overlay is running (refresh_primary_button). The only save button: it also
+## commits the device token field (formerly "Save & Reconnect").
+@onready var btn_primary: Button = %btn_primary
+const PRIMARY_START_TEXT := "Save & Start Overlay"
+const PRIMARY_RETURN_TEXT := "Save & Return"
 
 
 ## Built in code (not in win_config.tscn): pnl_config/scr wraps the margin
@@ -28,7 +34,8 @@ var _boot_fit_noted: bool = false
 
 
 func _ready() -> void:
-	close_requested.connect(hide)
+	# close_requested (X) is handled by RSMain._on_config_close_requested: quit
+	# before the overlay is started, back to the overlay without saving after.
 	_wrap_in_scroll()
 
 
@@ -72,6 +79,44 @@ func start() -> void:
 	RS.twitcher.connected_to_twitch.connect(refresh_twitch_status)
 	refresh_twitch_identity()
 	refresh_twitch_status()
+	refresh_for_mode()
+
+
+#region Primary button / close
+## Primary button text for the current mode, plus the status lines (which read
+## differently before and after Start). RSMain.enter_config_mode calls it.
+func refresh_for_mode() -> void:
+	if not is_node_ready():
+		return
+	refresh_relay_status()
+	refresh_twitch_status()
+	btn_primary.text = PRIMARY_RETURN_TEXT if RS.overlay_active else PRIMARY_START_TEXT
+	btn_primary.tooltip_text = "Saves the settings and returns to the running overlay." if RS.overlay_active \
+		else "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
+
+
+func _on_btn_primary_pressed() -> void:
+	save_and_start()
+
+
+## "Save & Start Overlay" / "Save & Return": saves the settings (RS.save_settings,
+## through apply_device_token when the token field changed, which also
+## reconnects a running relay), closes this window and enters overlay mode. The
+## first time, that starts the overlay (RSMain._activate_overlay).
+func save_and_start() -> void:
+	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
+		apply_device_token()
+	else:
+		RS.save_settings()
+	RS.enter_overlay_mode()
+
+
+## X while the overlay is running: what was not saved is dropped. The device
+## token field goes back to the saved token. (Toggles write RS.settings when
+## clicked and are saved by the debounced autosave, as before.)
+func discard_unsaved() -> void:
+	ln_device_token.text = RS.settings.nivek_device_token
+#endregion
 
 
 func toggle() -> void:
@@ -86,10 +131,15 @@ func toggle() -> void:
 func _on_btn_connect_twitch_pressed() -> void:
 	btn_connect_twitch.disabled = true
 	lb_twitch_status.text = "Connecting..."
-	# connect_to_twitch() applies the chat identity, runs the OAuth setup, and
-	# (via the fix in RSTwitcher) subscribes to channel.chat.message so local
-	# chat commands work. It is idempotent enough to re-run from this button.
-	await RS.twitcher.connect_to_twitch()
+	if RS.overlay_active:
+		# connect_to_twitch() applies the chat identity, runs the OAuth setup, and
+		# (via the fix in RSTwitcher) subscribes to channel.chat.message so local
+		# chat commands work. It is idempotent enough to re-run from this button.
+		await RS.twitcher.connect_to_twitch()
+	else:
+		# Before the overlay is started: sign in only. EventSub and chat start
+		# with the overlay (RSTwitcher.start, which then connects).
+		await RS.twitcher.authorize()
 	btn_connect_twitch.disabled = false
 	refresh_twitch_identity()
 	refresh_twitch_status()
@@ -110,30 +160,34 @@ func refresh_twitch_identity() -> void:
 func refresh_twitch_status() -> void:
 	if not is_node_ready():
 		return
-	lb_twitch_status.text = "Connected." if RS.twitcher.is_connected_to_twitch else "Not connected."
+	if RS.twitcher.is_connected_to_twitch:
+		lb_twitch_status.text = "Connected."
+	elif RS.twitcher.is_authorized and not RS.overlay_active:
+		lb_twitch_status.text = "Signed in. Chat and events connect when the overlay starts."
+	else:
+		lb_twitch_status.text = "Not connected."
 #endregion
 
 
 #region Device token
-func _on_btn_apply_token_pressed() -> void:
-	apply_device_token()
-
-
 func _on_ln_device_token_text_submitted(_new_text: String) -> void:
 	apply_device_token()
 
 
-## Saves the token, reconnects the relay with it, and re-points the cheer
-## consumers -- enabling the relay changes what RSMain.cheer_source() returns.
+## Saves the token; once the overlay is running, also reconnects the relay with
+## it and re-points the cheer consumers (enabling the relay changes what
+## RSMain.cheer_source() returns). Before Start the relay is not running: it
+## starts with the overlay and picks the saved token up then.
 func apply_device_token() -> void:
 	RS.settings.nivek_device_token = ln_device_token.text.strip_edges()
 	# Written now rather than on the save-on-quit path: a token the user has just
 	# pasted should survive a crash, and it is the one setting they cannot retype
 	# from memory.
 	RS.save_settings()
-	if RS.nivek_relay:
-		RS.nivek_relay.restart()
-	RS.rebind_cheer_source()
+	if RS.overlay_active:
+		if RS.nivek_relay:
+			RS.nivek_relay.restart()
+		RS.rebind_cheer_source()
 	refresh_relay_status()
 
 
@@ -152,7 +206,10 @@ func refresh_relay_status() -> void:
 		"file":
 			lb_relay_status.text = "Using the token in nivek_relay.env, which overrides this field."
 		_:
-			lb_relay_status.text = "Connected." if relay.is_ready() else "Connecting..."
+			if not relay.started:
+				lb_relay_status.text = "Connects when the overlay starts."
+			else:
+				lb_relay_status.text = "Connected." if relay.is_ready() else "Connecting..."
 #endregion
 
 
@@ -300,8 +357,8 @@ func _build_thanks_controls() -> void:
 	btn_thanks_preview.name = &"btn_thanks_preview"
 	btn_thanks_preview.text = "Preview"
 	btn_thanks_preview.pressed.connect(_on_btn_thanks_preview_pressed)
-	# The overlay draws nothing until this window is closed the first time
-	# (RSMain overlay gate), so Preview is only offered from then on.
+	# The overlay draws nothing until it is started ("Save & Start Overlay",
+	# RSMain startup rule), so Preview is only offered from then on.
 	_refresh_thanks_preview()
 	if not RS.overlay_activated.is_connected(_refresh_thanks_preview):
 		RS.overlay_activated.connect(_refresh_thanks_preview)
@@ -467,7 +524,7 @@ func _refresh_thanks_preview() -> void:
 		return
 	btn_thanks_preview.disabled = not RS.overlay_active
 	btn_thanks_preview.tooltip_text = "Shows a sample banner on the overlay." if RS.overlay_active \
-		else "Available once this window has been closed and the overlay is running."
+		else "Available once the overlay is started (Save & Start Overlay)."
 #endregion
 
 

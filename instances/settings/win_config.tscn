@@ -58,11 +58,6 @@ placeholder_text = "Paste the device token from peanutbudder.com"
 caret_blink = true
 secret = true
 
-[node name="btn_apply_token" type="Button" parent="pnl_config/mrg/vb" unique_id=283064630]
-unique_name_in_owner = true
-layout_mode = 2
-text = "Save & Reconnect"
-
 [node name="lb_relay_status" type="Label" parent="pnl_config/mrg/vb" unique_id=1488145846]
 unique_name_in_owner = true
 layout_mode = 2
@@ -114,9 +109,18 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Toggle Debug View"
 
+[node name="hs_3" type="HSeparator" parent="pnl_config/mrg/vb"]
+layout_mode = 2
+
+[node name="btn_primary" type="Button" parent="pnl_config/mrg/vb"]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
+text = "Save & Start Overlay"
+
 [connection signal="pressed" from="pnl_config/mrg/vb/btn_connect_twitch" to="." method="_on_btn_connect_twitch_pressed"]
 [connection signal="text_submitted" from="pnl_config/mrg/vb/ln_device_token" to="." method="_on_ln_device_token_text_submitted"]
-[connection signal="pressed" from="pnl_config/mrg/vb/btn_apply_token" to="." method="_on_btn_apply_token_pressed"]
+[connection signal="pressed" from="pnl_config/mrg/vb/btn_primary" to="." method="_on_btn_primary_pressed"]
 [connection signal="toggled" from="pnl_config/mrg/vb/ck_chat_notifications" to="." method="_on_ck_chat_notifications_toggled"]
 [connection signal="toggled" from="pnl_config/mrg/vb/ck_names_on_screen" to="." method="_on_ck_names_on_screen_toggled"]
 [connection signal="toggled" from="pnl_config/mrg/vb/ck_event_alerts" to="." method="_on_ck_event_alerts_toggled"]
