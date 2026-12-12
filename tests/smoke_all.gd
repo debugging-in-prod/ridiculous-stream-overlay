@@ -267,6 +267,8 @@ func _run() -> void:
 	await _test_settings_tmp_fallback_only()
 	_test_settings_obs_port_invalid()
 	await _test_config_warning_band()
+	_test_config_top_edge()
+	_test_main_window_hold_policy()
 	# --- startup rule: nothing above pressed "Save & Start Overlay", so nothing
 	# is started here. Must run before anything else starts the overlay; it ends
 	# with the overlay started (through the primary button). ---
@@ -598,6 +600,93 @@ func _test_config_warning_band() -> void:
 		login_y, fit_ok, wc.size.y, expect_h, natural, content_h, vbar_visible])
 
 
+## The band under the config window's title bar: nothing is drawn at or above
+## the top edge of the config panel and its scroll container (their effective
+## "panel" styles have no top border, top expand margin or top corner radius),
+## and both start at y 0 and span the window. The detail also prints the main
+## theme's own PanelContainer / ScrollContainer "panel" top edges (the binary
+## ui/ridiculous_stream_main.theme), i.e. what drew the band before the fix.
+func _test_config_top_edge() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var pnl := wc.get_node(^"pnl_config") as Control
+	var scr: ScrollContainer = wc.scr_config
+	var flat := func(sb: StyleBox) -> bool: return RSWinConfig.flat_top_edge(sb) == sb
+	var styles_flat: bool = flat.call(pnl.get_theme_stylebox(&"panel")) and flat.call(scr.get_theme_stylebox(&"panel"))
+	var at_top: bool = absf(pnl.position.y) <= 0.5 and absf(pnl.size.x - wc.size.x) <= 1.0 \
+		and absf(pnl.size.y - wc.size.y) <= 1.0
+	var theme: Theme = RS.theme
+	var theme_pnl: StyleBox = theme.get_stylebox(&"panel", &"PanelContainer") \
+		if theme != null and theme.has_stylebox(&"panel", &"PanelContainer") else null
+	var theme_scr: StyleBox = theme.get_stylebox(&"panel", &"ScrollContainer") \
+		if theme != null and theme.has_stylebox(&"panel", &"ScrollContainer") else null
+	_report("config_top_edge", styles_flat and at_top,
+		"effective_styles_flat=%s panel_at_top_full_size=%s(pnl %s/%s win %s) theme_PanelContainer.panel={%s} theme_ScrollContainer.panel={%s}" % [
+		styles_flat, at_top, pnl.position, pnl.size, wc.size, describe_top_edge(theme_pnl), describe_top_edge(theme_scr)])
+
+
+## The parts of a style that draw at or above its top edge, for the logs (also
+## used by tests/config_capture.gd).
+static func describe_top_edge(sb: StyleBox) -> String:
+	if sb == null:
+		return "none"
+	if sb is StyleBoxFlat:
+		var f := sb as StyleBoxFlat
+		return "StyleBoxFlat bg=%s border_top=%d border_color=%s expand_top=%.1f radius_top=%d/%d content_top=%.1f" % [
+			f.bg_color.to_html(), f.border_width_top, f.border_color.to_html(), f.expand_margin_top,
+			f.corner_radius_top_left, f.corner_radius_top_right, f.content_margin_top]
+	if sb is StyleBoxTexture:
+		return "StyleBoxTexture expand_top=%.1f" % (sb as StyleBoxTexture).expand_margin_top
+	return sb.get_class()
+
+
+## RSMain.main_window_hold_for() for every platform (pure, so headless can check
+## all of them), plus what this run actually used.
+func _test_main_window_hold_policy() -> void:
+	_begin()
+	var cases := [
+		["Windows", true, true, RSMain.HOLD_MINIMIZED],
+		["X11", true, true, RSMain.HOLD_MINIMIZED],
+		["macOS", true, true, RSMain.HOLD_MINIMIZED],
+		["Wayland", true, true, RSMain.HOLD_NO_INPUT],
+		["Wayland", false, true, RSMain.HOLD_NONE],
+		["headless", true, true, RSMain.HOLD_NONE],
+		["X11", true, false, RSMain.HOLD_NONE],
+		["Windows", true, false, RSMain.HOLD_NONE],
+	]
+	var bad: PackedStringArray = []
+	for c in cases:
+		var got: String = RSMain.main_window_hold_for(c[0], c[1], c[2])
+		if got != c[3]:
+			bad.append("%s/overlay=%s/native=%s->%s(want %s)" % [c[0], c[1], c[2], got, c[3]])
+	var this_run: String = RSMain.main_window_hold_for(DisplayServer.get_name(), RSDisplay.supports_desktop_overlay(),
+		not RS.win_config.is_embedded())
+	var ok: bool = bad.is_empty() and RS.main_window_hold == this_run
+	_report("main_window_hold_policy", ok, "table=%s this_run=%s(%s, config_embedded=%s)%s" % [
+		"ok" if bad.is_empty() else "BAD", RS.main_window_hold, DisplayServer.get_name(), RS.win_config.is_embedded(),
+		"" if bad.is_empty() else " " + ", ".join(bad)])
+
+
+## The main window's hold state (RSMain._hold_main_window). `held` is what the
+## state must be. Headless the hold is "none", so only the state is checked;
+## where it is "minimized" the window mode is checked too, and "no_input" checks
+## RSMousePass.hold_no_input.
+func _main_window_state_ok(held: bool) -> bool:
+	if RS.main_window_held != held:
+		return false
+	match RS.main_window_hold:
+		RSMain.HOLD_MINIMIZED:
+			return (get_window().mode == Window.MODE_MINIMIZED) == held
+		RSMain.HOLD_NO_INPUT:
+			return RS.mouse_pass.hold_no_input == held
+	return true
+
+
+func _main_window_state() -> String:
+	return "%s held=%s mode=%d no_input=%s" % [RS.main_window_hold, RS.main_window_held, get_window().mode,
+		RS.mouse_pass.hold_no_input]
+
+
 ## Stub of nivek's side of a (re)connect, offline (the relay has no socket in
 ## this test): what _on_open resets, then the stored events, then "ready".
 ## nivek replays only events after the overlay's cursor (hello "since" =
@@ -647,6 +736,8 @@ func _test_startup_start() -> void:
 	var boot_state: bool = not RS.overlay_active and wc.visible and not RS.btn_floating_menu.visible \
 		and wc.btn_primary.text == RSWinConfig.PRIMARY_START_TEXT
 	var render_ok: bool = RS.is_overlay_render_gated() == (not wc.is_embedded())
+	var held_ok: bool = _main_window_state_ok(true)
+	var held_state: String = _main_window_state()
 	var not_started: bool = not RS.twitcher.started and not RS.twitcher.is_ready \
 		and not RS.twitcher.is_connected_to_twitch and not relay.started and relay._ws == null
 	var unbound: bool = not RS.twitcher.cheered.is_connected(c.on_cheered) \
@@ -659,9 +750,9 @@ func _test_startup_start() -> void:
 	var nothing_drawn: bool = _slots_layers().is_empty() and _event_alerts().is_empty() \
 		and _thanks_layers().is_empty() and _goal_layers().is_empty() and not RS.goal_bar.is_showing()
 	var preview_off: bool = wc.btn_thanks_preview != null and wc.btn_thanks_preview.disabled
-	_report("startup_before_start", boot_state and render_ok and not_started and unbound and nothing_drawn and preview_off,
-		"config_only+start_button=%s render_gate_ok=%s(embedded=%s) nothing_started=%s consumers_unbound=%s nothing_drawn=%s preview_disabled=%s" % [
-		boot_state, render_ok, wc.is_embedded(), not_started, unbound, nothing_drawn, preview_off])
+	_report("startup_before_start", boot_state and render_ok and held_ok and not_started and unbound and nothing_drawn and preview_off,
+		"config_only+start_button=%s render_gate_ok=%s(embedded=%s) main_window_held=%s(%s) nothing_started=%s consumers_unbound=%s nothing_drawn=%s preview_disabled=%s" % [
+		boot_state, render_ok, wc.is_embedded(), held_ok, held_state, not_started, unbound, nothing_drawn, preview_off])
 
 	# --- X on the first window quits ---
 	_begin()
@@ -693,7 +784,8 @@ func _test_startup_start() -> void:
 	await _physics_frames(3)
 	var started: bool = RS.overlay_active and not wc.visible and RS.btn_floating_menu.visible \
 		and not RS.is_overlay_render_gated() and RS.twitcher.started and relay.started \
-		and RS.loader.settings_saves_ok == saves0 + 1
+		and RS.loader.settings_saves_ok == saves0 + 1 and _main_window_state_ok(false)
+	var released_state: String = _main_window_state()
 	var bound: bool = RS.twitcher.cheered.is_connected(c.on_cheered) \
 		and RS.twitcher.received_chat_message.is_connected(c.on_chat) \
 		and relay.extension_interaction.is_connected(c.on_extension_interaction) \
@@ -713,8 +805,8 @@ func _test_startup_start() -> void:
 	c.slots_seconds_scale = 1.0
 	c.extension_effects._entries.erase(PROBE)
 	_report("startup_after_start", started and bound and once and idle,
-		"started+saved=%s consumers_bound=%s backlog_played_once=%s(slots_runs +%d probe_runs %d skipped +%d cursor %d/%d) slots_idle=%s" % [
-		started, bound, once, RS.slots.slots_runs - slots_runs0, probe_runs[0], relay.events_skipped - skipped0,
+		"started+saved+main_window_released=%s(%s) consumers_bound=%s backlog_played_once=%s(slots_runs +%d probe_runs %d skipped +%d cursor %d/%d) slots_idle=%s" % [
+		started, released_state, bound, once, RS.slots.slots_runs - slots_runs0, probe_runs[0], relay.events_skipped - skipped0,
 		relay._last_seq, last_seq, idle])
 
 	# --- reopen mid-stream: Save & Return, X back to the overlay ---
@@ -723,8 +815,9 @@ func _test_startup_start() -> void:
 		"followed_at": "2026-01-01T00:00:00Z"}
 	RS.btn_floating_menu._on_btn_settings_v2_pressed()
 	await _physics_frames(2)
+	# Reopening the config mid-stream must not take the main window off screen.
 	var reopened: bool = wc.visible and RS.overlay_active and not RS.is_overlay_render_gated() \
-		and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT
+		and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT and _main_window_state_ok(false)
 	# The follow also runs the names effect (destructibles_names), whose label
 	# renderer has no texture headless: skip it with the existing switch, as the
 	# other follow/cheer checks do. It is read once at dispatch, so restoring it
@@ -748,11 +841,12 @@ func _test_startup_start() -> void:
 	wc.btn_primary.pressed.emit()
 	await _physics_frames(2)
 	var returned: bool = reopened_again and not wc.visible and RS.overlay_active and RS.btn_floating_menu.visible \
-		and not RS.is_overlay_render_gated() and quits[0] == 1 and RS.loader.settings_saves_ok == saves1 + 1
+		and not RS.is_overlay_render_gated() and quits[0] == 1 and RS.loader.settings_saves_ok == saves1 + 1 \
+		and _main_window_state_ok(false)
 	RS.quit_hook = Callable()
 	_report("startup_reopen", reopened and alert_live and x_back and returned,
-		"reopen_shows_save_and_return+running=%s follow_alert=%s x_back_unsaved_no_quit=%s save_and_return=%s" % [
-		reopened, alert_live, x_back, returned])
+		"reopen_shows_save_and_return+running+main_window_shown=%s follow_alert=%s x_back_unsaved_no_quit=%s save_and_return=%s(%s)" % [
+		reopened, alert_live, x_back, returned, _main_window_state()])
 
 	# Restore: no alerts left, settings and relay connection state as before.
 	for n in _event_alerts():
