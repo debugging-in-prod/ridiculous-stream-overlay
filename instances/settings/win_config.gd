@@ -227,24 +227,29 @@ func refresh_settings_warning() -> void:
 	if lb_settings_warning == null:
 		return
 	var vb := lb_twitch_login.get_parent() as Container
+	# Hidden and out of vb first: if anything below fails, the label stays out
+	# of the layout instead of being left visible and empty (an empty Label
+	# still takes one line plus the vb separation, ~32 px).
+	lb_settings_warning.hide()
+	if lb_settings_warning.get_parent() == vb:
+		vb.remove_child(lb_settings_warning)
+	var text: String = ""
 	var loader: RSLoader = RS.loader
-	if not loader.is_settings_save_blocked():
-		lb_settings_warning.text = ""
-		lb_settings_warning.hide()
-		if lb_settings_warning.get_parent() == vb:
-			vb.remove_child(lb_settings_warning)
+	if loader != null and loader.is_settings_save_blocked():
+		if loader.settings_quarantined:
+			var backup: String = loader.settings_backup_path
+			text = "Your settings file could not be read. It was not changed, and nothing will be saved until you restart.\nFile: %s\n%s\nFix or restore the file (or delete it to start fresh), then restart the overlay." % [
+				RSSettings.get_settings_filepath(),
+				("Backup copy: %s" % backup) if not backup.is_empty() else "A backup copy could not be written.",
+			]
+		else:
+			text = "Your settings could not be loaded (%s). Your files were not changed, and nothing will be saved until you restart. Fix the file, then restart the overlay." % loader.settings_save_block_reason
+	lb_settings_warning.text = text
+	# Only a non-empty warning enters vb (at the top) and is shown.
+	if text.strip_edges().is_empty():
 		return
-	if lb_settings_warning.get_parent() != vb:
-		vb.add_child(lb_settings_warning)
-		vb.move_child(lb_settings_warning, 0)
-	if loader.settings_quarantined:
-		var backup: String = loader.settings_backup_path
-		lb_settings_warning.text = "Your settings file could not be read. It was not changed, and nothing will be saved until you restart.\nFile: %s\n%s\nFix or restore the file (or delete it to start fresh), then restart the overlay." % [
-			RSSettings.get_settings_filepath(),
-			("Backup copy: %s" % backup) if not backup.is_empty() else "A backup copy could not be written.",
-		]
-	else:
-		lb_settings_warning.text = "Your settings could not be loaded (%s). Your files were not changed, and nothing will be saved until you restart. Fix the file, then restart the overlay." % loader.settings_save_block_reason
+	vb.add_child(lb_settings_warning)
+	vb.move_child(lb_settings_warning, 0)
 	lb_settings_warning.show()
 #endregion
 
