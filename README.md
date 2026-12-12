@@ -35,15 +35,18 @@ Channel-specific behaviour of the author's channel is off by default (see
    the repo.
 3. Press **F5**. The `RS` autoload loads `rs_main.tscn`; the configured main
    scene is `instances/empty.tscn`. The app opens in config mode: an ordinary
-   window showing the config window. Close the config window to switch to the
-   transparent overlay. The floating menu's settings button brings the config
-   window back.
-   At every launch only the config window is visible. Nothing of the overlay
-   (goal bar, alerts, banners, effects, sounds) shows or plays until you close
-   it the first time. Events that arrive meanwhile update state (the goal bar
-   shows the current progress once you close the window), but alerts and
-   effects from that time are dropped, not played later. Reopening the config
-   window later does not pause the overlay.
+   window showing only the config window. At this point nothing is connected
+   and nothing of the overlay shows or plays: no Twitch EventSub/chat, no nivek
+   relay. "Connect with Twitch" only signs you in. Press **Save & Start
+   Overlay** to save the settings, close the config window and start the
+   transparent overlay; Twitch and the relay connect then. Events that arrived
+   before that are not lost: nivek keeps them and replays them once the relay
+   connects, so they play once, after Start. Closing the config window with its
+   X at this point quits the app.
+   The floating menu's settings button brings the config window back while the
+   overlay keeps running. Its button then reads **Save & Return**; its X goes
+   back to the overlay without saving (toggles still save themselves as you
+   click them, as before; an edited device token is discarded).
 
 After a `git pull`, the gitignored `.godot/` import cache can be out of date
 (new `class_name` scripts are missing from it). The first autoload,

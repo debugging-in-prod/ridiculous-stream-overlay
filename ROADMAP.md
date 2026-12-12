@@ -27,14 +27,18 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
 - Linux/Wayland overlay behaviour needs the patched engine (`godot-patches/`).
   On a stock Godot it falls back to an ordinary window.
 - The app boots into config mode (an ordinary window showing the config
-  window). Closing the config window switches to the transparent overlay.
-- Startup rule (`fix/startup-config-only`): on launch only the config window
-  is visible. The overlay stays inactive until the window is first closed
-  (central gate on `RSMain`: `overlay_active`, `overlay_gate`,
-  `overlay_activated`). While inactive, state is kept and one-shots are
-  dropped, never queued; dropped paid relay events are not replayed.
-  Decided: first launch gate only. Reopening the config mid-stream does not
-  pause the overlay, because pausing would silently drop paid events.
+  window). "Save & Start Overlay" switches to the transparent overlay.
+- Startup rule (`fix/startup-config-only`, approved by Kevin; replaces the
+  earlier drop gate from the PR #50 hold review): on launch the scene tree
+  loads and only the config window is visible, but nothing that receives
+  events or opens a connection is started (nivek relay, Twitch EventSub/chat,
+  event consumers). "Connect with Twitch" only signs in. The config window's
+  primary button "Save & Start Overlay" saves, closes the config and starts
+  them once (`RSMain._start_sources`); the relay then replays what nivek
+  stored after the cursor, so paid events from before Start play once, after
+  it. Nothing is gated once started. X on that first window quits. Reopened
+  mid-stream the overlay keeps running; the button reads "Save & Return" and
+  X returns to the overlay without saving.
   Unconfirmed: the empty band under the config window's title bar. The
   warning label now stays out of the layout, but the static read showed it
   already took no space while hidden. If the band is still there on the
