@@ -38,6 +38,12 @@ Channel-specific behaviour of the author's channel is off by default (see
    window showing the config window. Close the config window to switch to the
    transparent overlay. The floating menu's settings button brings the config
    window back.
+   At every launch only the config window is visible. Nothing of the overlay
+   (goal bar, alerts, banners, effects, sounds) shows or plays until you close
+   it the first time. Events that arrive meanwhile update state (the goal bar
+   shows the current progress once you close the window), but alerts and
+   effects from that time are dropped, not played later. Reopening the config
+   window later does not pause the overlay.
 
 After a `git pull`, the gitignored `.godot/` import cache can be out of date
 (new `class_name` scripts are missing from it). The first autoload,

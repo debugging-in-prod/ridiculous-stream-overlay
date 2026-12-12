@@ -28,6 +28,18 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   On a stock Godot it falls back to an ordinary window.
 - The app boots into config mode (an ordinary window showing the config
   window). Closing the config window switches to the transparent overlay.
+- Startup rule (`fix/startup-config-only`): on launch only the config window
+  is visible. The overlay stays inactive until the window is first closed
+  (central gate on `RSMain`: `overlay_active`, `overlay_gate`,
+  `overlay_activated`). While inactive, state is kept and one-shots are
+  dropped, never queued; dropped paid relay events are not replayed.
+  Decided: first launch gate only. Reopening the config mid-stream does not
+  pause the overlay, because pausing would silently drop paid events.
+  Unconfirmed: the empty band under the config window's title bar. The
+  warning label now stays out of the layout, but the static read showed it
+  already took no space while hidden. If the band is still there on the
+  patched engine, suspect the late resize of the already-mapped config window
+  (`RSWinConfig._fit_height_to_content`) or the binary main theme.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel

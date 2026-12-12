@@ -231,8 +231,23 @@ Websocket to `NIVEK_RELAY_URL` (default
 
 ## 5. Config window (`instances/settings/win_config.gd`, `RSWinConfig`)
 
-Shown at boot (config mode). Closing it enters overlay mode
+Shown at every boot (config mode). Closing it enters overlay mode
 (`RSMain.enter_overlay_mode`). The floating-menu settings button brings it back.
+
+Startup rule (overlay gate, `RSMain.overlay_active` / `overlay_gate` /
+`overlay_activated`): on launch only this window is visible. Until it is
+closed the first time, the main window draws no 2D (root `canvas_cull_mask` 0,
+skipped when this window is embedded), and one-shot events are dropped with one
+log line per kind: chat notifications and word triggers, chat commands (except
+`!add_me`), channel points, follow/raid/sub alerts, cheer thanks and names,
+power-ups, extension SKUs, slots spins and goal unlock moments. Nothing is
+queued, so nothing bursts out on close. Dropped paid relay events stay marked
+seen and are not replayed. State keeps updating (goal bar progress, session
+summary, relay cursor, chat panel), and the goal bar draws the latest active
+goal when the window closes. Reopening the window later does **not** pause the
+overlay (first launch gate only), so paid events mid-stream are never lost
+because a setting was changed. The thanks Preview button is disabled until the
+overlay is active.
 
 | Option | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
@@ -247,7 +262,8 @@ Shown at boot (config mode). Closing it enters overlay mode
 | Kevin channel extras toggle | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing or unreadable. | yes, `settings_autosave` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | Toggle Debug View | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
-| Config ↔ overlay mode | `RSMain.enter_config_mode` / `enter_overlay_mode`, `RSDisplay.start` / `exit_overlay` | Config: overlay invisible and fully click-through, config window visible. Overlay: transparent, always-on-top, click-through except UI. | state switch yes, `overlay_config_switch`. The visual result is manual (checklist below). | Wayland (patched engine): layer-shell surface, input regions. Wayland (stock engine): ordinary window for OBS capture (`RSDisplay.set_capture_window`). Windows: `always_on_top` plus the `rs_clickthrough` DLL (`WS_EX_TRANSPARENT`). |
+| Startup overlay gate | `RSMain.overlay_gate` / `_activate_overlay` (from `enter_overlay_mode`), `RSGoalBar.apply_settings` on `overlay_activated` | Only the config window shows at launch; overlay elements and sounds start after the first close; goal progress received meanwhile is shown then; dropped one-shots never replay | yes, `startup_gate_closed` / `_open` / `_no_burst` / `_reopen` | Render gate needs a native config window (`embed_subwindows=false`); embedded (headless) keeps only the event gate |
+| Config ↔ overlay mode | `RSMain.enter_config_mode` / `enter_overlay_mode`, `RSDisplay.start` / `exit_overlay` | Config: fully click-through, floating menu hidden, config window visible (at boot the overlay draws nothing; on reopen it keeps running). Overlay: transparent, always-on-top, click-through except UI. | state switch yes, `overlay_config_switch`. The visual result is manual (checklist below). | Wayland (patched engine): layer-shell surface, input regions. Wayland (stock engine): ordinary window for OBS capture (`RSDisplay.set_capture_window`). Windows: `always_on_top` plus the `rs_clickthrough` DLL (`WS_EX_TRANSPARENT`). |
 
 ## 6. Platform-specific plumbing (not effects, but user-visible)
 
@@ -432,6 +448,13 @@ behind it (a browser, a video).
 1. **Boot / config mode**
    - [ ] The app opens showing only the config window, as a normal movable
      window. No black full-screen rectangle.
+   - [ ] With an active group goal on nivek (or any relay traffic), nothing of
+     the overlay shows or plays while the config window is open: no goal bar,
+     alert, banner, slots, beans or sound. Closing the window shows the goal
+     bar with the current progress, and nothing that arrived meanwhile bursts
+     out.
+   - [ ] No empty band between the title bar and "Twitch chat:" in the config
+     window (unless a red settings warning is shown there).
 2. **Transparency** (close the config window → overlay mode)
    - [ ] Everything outside the floating menu, panels and effects is fully see-through.
    - [ ] No black or grey bar at the top or edges (Windows: the startup
@@ -460,8 +483,10 @@ behind it (a browser, a video).
    - [ ] Beans land on the visible bottom edge, and the floating menu snaps to
      the real screen edges.
 6. **Config round-trip**
-   - [ ] Menu → settings brings back the config window with the overlay hidden.
-     Closing it restores the overlay with the same transparency and click-through.
+   - [ ] Menu → settings brings back the config window with the floating menu
+     hidden and everything click-through. The overlay keeps running behind it
+     (first launch gate only: alerts and effects still play). Closing it
+     restores the overlay with the same transparency and click-through.
 7. **Audio/visual sync** (needs the relay, or a local trigger)
    - [ ] The jumpscare image and scream start together, and both stop after ~1 s.
    - [ ] `Cheer!` reward: the five cheerleaders rise at the bottom, bounce out

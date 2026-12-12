@@ -737,8 +737,45 @@ goal unlock toggles, so the measured heights printed by `thanks_settings` and
 `config_late_fit` are larger than before; their checks and line formats are
 unchanged.
 
-All 69 checks are expected to pass (69 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 69 features OK`).
+### Startup gate and warning band
+
+These run right after `settings_obs_port_invalid`, before anything closes the
+config window, because they need the overlay still inactive (startup rule, see
+the OVERLAY GATE notes in `RSMain.gd`). They end with the overlay active.
+- `config_warning_band`: with no settings warning, `lb_settings_warning` is
+  hidden, empty and **not** a child of the content VBox, and "Twitch chat:" is
+  the first visible row at y 0, so nothing reserves an empty band under the
+  title bar. The warning case (shown, first row) is `ui_warning` in the
+  `upgrade_corrupt` / `upgrade_wrong_type` steps.
+- `startup_gate_closed`: right after boot (`RS.overlay_active` false, config
+  shown, floating menu hidden) an active goal (seq-0 state frame, then progress
+  175/500), a follow, a cheer with thanks on, a slots spin and a paid extension
+  SKU arrive. The goal is stored (`RSGoalBar.held`) but not drawn. No alert,
+  thanks, slots, cheer or jumpscare element exists and nothing ran. Each kind is
+  counted once in `RS.overlay_drops`, the paid id stays in `paid_seen` (never
+  replayed), the thanks Preview button is disabled, and the root viewport is
+  render-gated unless the config window is embedded (headless: embedded, so
+  that part only checks consistency).
+- `startup_gate_open`: `win_config.close_requested.emit()` (the real close
+  path) activates the overlay, lifts the render gate, enables Preview and draws
+  the bar at the progress received during config ("175 / 500", ratio 0.35).
+- `startup_gate_no_burst`: 0.5 s after the close, nothing dropped above shows
+  up (no layers, thanks queue empty and idle, no thanks/slots/jumpscare runs).
+  A new live follow then shows an alert, and no new drops are counted.
+- `startup_gate_reopen`: floating menu "settings" reopens the config. The
+  overlay stays active (first launch gate only): the bar stays and updates to
+  "250 / 500", a follow still shows an alert, nothing is dropped, and closing
+  again leaves the overlay active.
+
+Which assertion pins which bug: on 4441eec `startup_gate_closed` fails
+(`RS.overlay_active` does not exist and `goal_not_drawn` is false, since the bar
+was drawn on the first frame). `config_warning_band` fails on
+`warning_outside_container` (the label was child 0 of the VBox). Its y-0 part
+passes on 4441eec too, because hidden children take no space.
+
+All 74 checks are expected to pass (74 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 74 features OK`). That is the 69 from before plus
+`config_warning_band` and the four `startup_gate_*` checks.
 
 ## Turning failures into GitHub issues
 
