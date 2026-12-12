@@ -8,6 +8,7 @@ There are four automated headless tests and one manual checklist:
 | `tests/laser_stress.tscn` | Regression test for the beans + laser physics hang (issue #9 / PR #10) | `STRESS_OK` | ~30 s |
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
 | `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
+| `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (e.g. Xvfb with X11). See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
 All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
@@ -757,6 +758,16 @@ the event consumers are not bound there yet.
   (all +-2 px), so no empty strip sits at the top or bottom of the window. The
   warning case (shown, first row) is `ui_warning` in the `upgrade_corrupt` /
   `upgrade_wrong_type` steps.
+- `config_top_edge`: the config panel's and its scroll container's effective
+  "panel" styles draw nothing at or above their top edge (no top border, top
+  expand margin or top corner radius, `RSWinConfig.flat_top_edge`), and the
+  panel starts at y 0 and spans the window. The detail prints the main theme's
+  own `PanelContainer` / `ScrollContainer` "panel" top edge (binary
+  `ui/ridiculous_stream_main.theme`), which is what drew the band.
+- `main_window_hold_policy`: `RSMain.main_window_hold_for()` gives the right
+  hold for every platform (Windows/X11/macOS minimized, Wayland layer shell
+  no input, stock Wayland, headless and an embedded config none), and this run
+  used the hold the policy gives for it (headless: `none`).
 - `startup_before_start`: right after boot (`RS.overlay_active` false, config
   shown, floating menu hidden, primary button "Save & Start Overlay") nothing
   is started: `RSTwitcher.started` / `is_ready` / `is_connected_to_twitch`
@@ -765,14 +776,18 @@ the event consumers are not bound there yet.
   loaded. No slots / alert / thanks / goal element exists, the thanks Preview
   button is disabled, and the root viewport is render-gated unless the config
   window is embedded (headless: embedded, so that part only checks
-  consistency).
+  consistency). The main window is held (`RS.main_window_held`; with the
+  `minimized` hold the window mode is minimized, with `no_input`
+  `RSMousePass.hold_no_input` is on). Headless the hold is `none`, so only the
+  state is checked: whether a real window is minimized or mapped can't be seen
+  headless (use `tests/config_capture.tscn` below on a real display).
 - `startup_x_quits`: `win_config.close_requested.emit()` (the first window's
   X) calls the quit once (intercepted with `RS.quit_hook`) and starts nothing.
 - `startup_after_start`: a slots spin and a paid extension SKU (a generic probe
   entry) wait in a stubbed relay backlog (`_stub_relay_connect`: what nivek
   sends on connect, events after the cursor, then "ready"; no network).
-  `btn_primary.pressed` saves the settings once, closes the config, lifts the
-  render gate, starts Twitch and the relay, and binds the consumers (summary
+  `btn_primary.pressed` saves the settings once, closes the config, releases
+  the main window (not held, not minimized), lifts the render gate, starts Twitch and the relay, and binds the consumers (summary
   loaded, Preview enabled). The backlog then plays: one slots run, one probe
   run, cursor at the last backlog seq. A reconnect that re-sends the same
   backlog plays nothing again (`events_skipped` + 2).
@@ -780,15 +795,38 @@ the event consumers are not bound there yet.
   Return" while the overlay keeps running (a follow still shows an alert). X
   returns to the overlay without saving (an edited token field is reverted,
   `settings_saves_ok` unchanged) and without quitting. Reopened again, Save &
-  Return saves once and returns to the running overlay.
+  Return saves once and returns to the running overlay. The main window stays
+  released (shown) through the reopen, X and Save & Return.
 
 `config_warning_band` fails on 4441eec on `warning_outside_container` (the
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec
 too, because hidden children take no space.
 
-All 74 checks are expected to pass (74 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 74 features OK`). That is the 69 from before plus
-`config_warning_band` and the four `startup_*` checks.
+All 76 checks are expected to pass (76 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 76 features OK`). That is the 69 from before plus
+`config_warning_band`, `config_top_edge`, `main_window_hold_policy` and the
+four `startup_*` checks.
+
+### Config window capture on a real display
+
+`tests/config_capture.tscn` boots the main scene with the same isolation as
+the smoke test, but on a real display driver (not `--headless`), so the config
+window is a native window and the main window hold really runs. It prints
+`CAPTURE` lines: the main window's hold, mode and size, the config window's
+position, size and whether it is native, and the theme's "panel" top edges.
+It saves the config window's image to the `--capture=<path>` user argument and
+ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise). Wrapper (X11
+driver by default, throwaway data dir, relay env vars unset):
+
+```sh
+xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config.png
+```
+
+Under a bare Xvfb there is no window manager, so a minimize request changes
+nothing on screen and the X11 driver may still report the main window as
+windowed; run a window manager inside Xvfb to see the minimize take effect.
+Wayland (layer shell) and Windows still need a by-eye check (manual
+checklist).
 
 ## Turning failures into GitHub issues
 

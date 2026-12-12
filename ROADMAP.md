@@ -26,8 +26,7 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   is manual.
 - Linux/Wayland overlay behaviour needs the patched engine (`godot-patches/`).
   On a stock Godot it falls back to an ordinary window.
-- The app boots into config mode (an ordinary window showing the config
-  window). "Save & Start Overlay" switches to the transparent overlay.
+- The app boots into config mode (only the native config window on screen). "Save & Start Overlay" switches to the transparent overlay.
 - Startup rule (`fix/startup-config-only`, approved by Kevin; replaces the
   earlier drop gate from the PR #50 hold review): on launch the scene tree
   loads and only the config window is visible, but nothing that receives
@@ -39,11 +38,16 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   it. Nothing is gated once started. X on that first window quits. Reopened
   mid-stream the overlay keeps running; the button reads "Save & Return" and
   X returns to the overlay without saving.
-  Unconfirmed: the empty band under the config window's title bar. The
-  warning label now stays out of the layout, but the static read showed it
-  already took no space while hidden. If the band is still there on the
-  patched engine, suspect the late resize of the already-mapped config window
-  (`RSWinConfig._fit_height_to_content`) or the binary main theme.
+  The main window is kept off screen until Start
+  (`fix/main-window-hidden-before-start`): minimized on Windows/X11; on the
+  patched Wayland engine the layer surface can't be hidden from a script, so
+  it stays mapped but draws nothing and takes no input. Unmapping it there
+  needs an engine change (not done). Not yet checked by eye on Wayland or
+  Windows.
+  Band under the config window's title bar: the config panel now uses a copy
+  of the binary main theme's "panel" style with a flat top edge. The smoke
+  check `config_top_edge` prints the theme's original top edge; not yet
+  confirmed by eye.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel

@@ -242,7 +242,19 @@ events or opens a connection is started: no nivek relay socket, no Twitch
 EventSub or chat, and the event consumers (`RSCustom`, `RSSlots`,
 `RSGoalBar`, `RSGoalUnlock`, `RSSummaryMng`, `RSShoutoutMng`) are not started.
 The main window draws no 2D (root `canvas_cull_mask` 0, skipped when this
-window is embedded). "Connect with Twitch" only signs in
+window is embedded) and is kept off screen until Start
+(`RSMain._hold_main_window`, policy `RSMain.main_window_hold_for`): Godot 4.6
+can't hide or unmap the main window, so on Windows/X11/macOS it is minimized
+(re-minimized if restored from the taskbar before Start), on Wayland with the
+patched engine the layer surface stays mapped but takes no input
+(`RSMousePass.hold_no_input`, empty input region), and on stock Wayland
+(capture window) or headless nothing is done. This window is a native window
+(`embed_subwindows=false`), so it shows on its own. Start puts the main window
+back (`_release_main_window`, then `RSDisplay.start`); reopening the config
+mid-stream never hides it. The config panel and scroll container use a copy
+of the theme's "panel" style with a flat top edge (`_flatten_top_edges`), so
+no strip is drawn between the title bar and the first row.
+"Connect with Twitch" only signs in
 (`RSTwitcher.authorize`); EventSub and chat connect at Start (also without
 "connect at startup" once you signed in). Save & Start Overlay starts all of it
 once (`RSMain._start_sources`). The relay then sends `since` = its cursor and
@@ -270,7 +282,7 @@ The thanks Preview button is disabled until the overlay is started.
 | Kevin channel extras toggle | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing or unreadable. | yes, `settings_autosave` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | Toggle Debug View | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
-| Startup rule | `RSMain._activate_overlay` → `_start_sources` (from `enter_overlay_mode`, first time) | Only the config window shows at launch and nothing is connected or consuming events; Save & Start Overlay starts everything once; the relay backlog from before Start plays once after it | yes, `startup_before_start` / `startup_x_quits` / `startup_after_start` / `startup_reopen` | Render gate needs a native config window (`embed_subwindows=false`); embedded (headless) skips the cull |
+| Startup rule | `RSMain._activate_overlay` → `_start_sources` (from `enter_overlay_mode`, first time) | Only the config window shows at launch and nothing is connected or consuming events; Save & Start Overlay starts everything once; the relay backlog from before Start plays once after it | yes, `startup_before_start` / `startup_x_quits` / `startup_after_start` / `startup_reopen` / `main_window_hold_policy` (headless checks the hold state and policy, not the real window; `tests/config_capture.tscn` on a real display) | Render gate needs a native config window (`embed_subwindows=false`); embedded (headless) skips the cull. Main window before Start: minimized (Windows, X11, macOS), mapped but no input (Wayland layer shell), unchanged (stock Wayland, headless) |
 | Config ↔ overlay mode | `RSMain.enter_config_mode` / `enter_overlay_mode`, `RSDisplay.start` / `exit_overlay` | Config: fully click-through, floating menu hidden, config window visible (at boot the overlay draws nothing and nothing is started; on reopen it keeps running). Overlay: transparent, always-on-top, click-through except UI. | state switch yes, `overlay_config_switch`. The visual result is manual (checklist below). | Wayland (patched engine): layer-shell surface, input regions. Wayland (stock engine): ordinary window for OBS capture (`RSDisplay.set_capture_window`). Windows: `always_on_top` plus the `rs_clickthrough` DLL (`WS_EX_TRANSPARENT`). |
 
 ## 6. Platform-specific plumbing (not effects, but user-visible)
@@ -455,7 +467,14 @@ behind it (a browser, a video).
 
 1. **Boot / config mode**
    - [ ] The app opens showing only the config window, as a normal movable
-     window. No black full-screen rectangle.
+     window. No black full-screen rectangle, and no other window of the app on
+     screen (Windows/X11: the overlay window is only a minimized taskbar entry;
+     restoring it from the taskbar minimizes it again). Wayland (patched
+     engine): nothing visible besides the config window, and clicks anywhere
+     else reach the desktop.
+   - [ ] After Save & Start Overlay the overlay window is on screen (full
+     screen, transparent); reopening the config from the floating menu keeps
+     it on screen.
    - [ ] The config window's bottom button reads "Save & Start Overlay". While
      it is open nothing of the overlay shows or plays and the log shows no
      relay or EventSub connection. "Connect with Twitch" signs in and the
