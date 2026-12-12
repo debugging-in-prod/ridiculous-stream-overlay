@@ -224,6 +224,11 @@ cd rso-verify
 tests/verify_isolation.sh /path/to/godot
 ```
 
+CI (`.github/workflows/ci.yml`, job `overlay-tests`) runs it on every pull
+request and push to `main` with the official Godot 4.6.1 Linux build
+(sha256-checked, cached), a throwaway `HOME`/`XDG_*`, no secrets, after a
+headless import. On failure it prints the end of each step log.
+
 What it adds on top of the wrapper:
 - Refuses (exit 2) on co1n (by hostname), in a checkout with `nivek_relay.env`, and unless
   the binary is given as an explicit path (no PATH lookup, no Flatpak) and

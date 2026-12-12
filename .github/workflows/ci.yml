@@ -1,0 +1,106 @@
+# Headless overlay tests: tests/verify_isolation.sh (isolation check, laser
+# stress, smoke suite, upgrade / settings-preservation and stale class cache
+# steps) with the official Godot 4.6.1 Linux editor build.
+#
+# No secrets are used. The only download is the pinned Godot release zip,
+# checked against its sha256. Godot runs with a throwaway HOME and XDG dirs.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  overlay-tests:
+    name: overlay-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GODOT_VERSION: 4.6.1-stable
+      GODOT_ZIP: Godot_v4.6.1-stable_linux.x86_64.zip
+      GODOT_EXE: Godot_v4.6.1-stable_linux.x86_64
+      GODOT_SHA256: cecd0cb6b55e931318a9d7237dc4197d69ea914966787a454808523626e2789f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Cache Godot binary
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot-bin
+          key: godot-${{ env.GODOT_VERSION }}-linux-x86_64-${{ env.GODOT_SHA256 }}
+
+      - name: Download Godot (cache miss)
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/godot-bin"
+          cd "$HOME/godot-bin"
+          curl -fsSL --retry 3 -o "$GODOT_ZIP" \
+            "https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_linux.x86_64.zip"
+          echo "$GODOT_SHA256  $GODOT_ZIP" | sha256sum -c -
+
+      # Runs on cache hits too, so the binary always comes from a verified zip.
+      - name: Verify and unpack Godot
+        run: |
+          set -euo pipefail
+          cd "$HOME/godot-bin"
+          echo "$GODOT_SHA256  $GODOT_ZIP" | sha256sum -c -
+          unzip -o -q "$GODOT_ZIP"
+          test -f "$GODOT_EXE"
+          chmod +x "$GODOT_EXE"
+          echo "GODOT_BIN=$HOME/godot-bin/$GODOT_EXE" >> "$GITHUB_ENV"
+
+      - name: Clean checkout (no nivek_relay.env)
+        run: test ! -e nivek_relay.env
+
+      - name: Throwaway HOME and XDG dirs
+        run: mkdir -p "$RUNNER_TEMP/rso/home" "$RUNNER_TEMP/rso/config" "$RUNNER_TEMP/rso/data" "$RUNNER_TEMP/rso/cache"
+
+      - name: Headless import
+        env:
+          HOME: ${{ runner.temp }}/rso/home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/rso/config
+          XDG_DATA_HOME: ${{ runner.temp }}/rso/data
+          XDG_CACHE_HOME: ${{ runner.temp }}/rso/cache
+        run: |
+          set -uo pipefail
+          unset NIVEK_DEVICE_TOKEN NIVEK_RELAY_URL
+          "$GODOT_BIN" --headless --version
+          timeout 600 "$GODOT_BIN" --headless --path . --import
+          rc=$?
+          if (( rc == 124 )); then echo "::error::import timed out"; exit 1; fi
+          if (( rc != 0 )); then echo "::warning::import exited $rc"; fi
+          test -f .godot/global_script_class_cache.cfg || { echo "::error::import wrote no class cache"; exit 1; }
+
+      - name: tests/verify_isolation.sh
+        env:
+          HOME: ${{ runner.temp }}/rso/home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/rso/config
+          XDG_DATA_HOME: ${{ runner.temp }}/rso/data
+          XDG_CACHE_HOME: ${{ runner.temp }}/rso/cache
+          VERIFY_LOG_DIR: ${{ github.workspace }}/verify-logs
+        run: |
+          set -euo pipefail
+          unset NIVEK_DEVICE_TOKEN NIVEK_RELAY_URL
+          tests/verify_isolation.sh "$GODOT_BIN"
+
+      # No artifacts: print the end of each step log instead. The logs hold
+      # only test output and the fixture's dummy values.
+      - name: Step log tails (on failure)
+        if: failure()
+        env:
+          VERIFY_LOG_DIR: ${{ github.workspace }}/verify-logs
+        run: |
+          shopt -s nullglob
+          for f in "$VERIFY_LOG_DIR"/*.log; do
+            echo "::group::$(basename "$f") (last 100 lines)"
+            tail -n 100 "$f"
+            echo "::endgroup::"
+          done
