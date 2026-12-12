@@ -134,7 +134,7 @@ func _check_blocked() -> void:
 	var loader: RSLoader = RS.loader
 	var path := RSSettings.get_settings_filepath()
 	var at_boot := FileAccess.get_file_as_bytes(path)
-	_report("unreadable_detected", loader.last_load_unreadable, "load_settings did not flag settings.tres as unreadable")
+	_report("unreadable_detected", loader.settings_quarantined, "settings.tres was not quarantined as unreadable")
 	_report("save_blocked", loader.is_settings_save_blocked(), "no save block")
 	var backup: String = loader.settings_backup_path
 	var backup_ok: bool = not backup.is_empty() and backup.get_base_dir() == path.get_base_dir() \
