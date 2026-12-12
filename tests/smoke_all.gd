@@ -725,8 +725,15 @@ func _test_startup_start() -> void:
 	await _physics_frames(2)
 	var reopened: bool = wc.visible and RS.overlay_active and not RS.is_overlay_render_gated() \
 		and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT
+	# The follow also runs the names effect (destructibles_names), whose label
+	# renderer has no texture headless: skip it with the existing switch, as the
+	# other follow/cheer checks do. It is read once at dispatch, so restoring it
+	# right after keeps "Save & Return" from saving it off.
+	var names_was: bool = s.names_on_screen_enabled
+	s.names_on_screen_enabled = false
 	_eventsub("channel.follow", follow)
 	var alert_live: bool = await _until(func(): return _event_alerts().size() == 1, 1.0)
+	s.names_on_screen_enabled = names_was
 	var saves1: int = RS.loader.settings_saves_ok
 	var token0: String = s.nivek_device_token
 	wc.ln_device_token.text = "smoke-unsaved-token"
