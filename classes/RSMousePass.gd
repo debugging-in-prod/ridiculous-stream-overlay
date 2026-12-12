@@ -28,6 +28,16 @@ var supported := false
 var _use_input_regions := false
 var _click_through := true
 var _last_regions: Array[Rect2i] = []
+var _regions_pushed := false
+
+## Set by RSMain until the overlay is started (Wayland layer-shell hold, see
+## RSMain.main_window_hold_for): the main window takes no pointer input at all,
+## whatever the UI rects or the tracker say.
+var hold_no_input := false:
+	set(value):
+		hold_no_input = value
+		if _use_input_regions:
+			_apply_input_regions()
 
 ## Native WS_EX_TRANSPARENT toggler (addons/rs_clickthrough), used on the
 ## non-Wayland click-through path. Null when the extension isn't built.
@@ -109,7 +119,9 @@ func _process(_delta: float) -> void:
 
 func _apply_input_regions() -> void:
 	var regions: Array[Rect2i] = []
-	if PIN_INPUT_REGION_TO_WINDOW:
+	if hold_no_input:
+		pass # empty region: no input anywhere on the main window
+	elif PIN_INPUT_REGION_TO_WINDOW:
 		regions.append(Rect2i(Vector2i.ZERO, get_window().size))
 	elif _click_through:
 		regions = _collect_ui_rects()
@@ -117,8 +129,11 @@ func _apply_input_regions() -> void:
 		# Tracker asked for the whole window to be interactive.
 		regions.append(Rect2i(Vector2i.ZERO, get_window().size))
 
-	if regions == _last_regions:
+	# The surface starts with input everywhere, so the first set (even an empty
+	# one) is always pushed.
+	if _regions_pushed and regions == _last_regions:
 		return
+	_regions_pushed = true
 	_last_regions = regions
 	_applies_since_log += 1
 	# window_set_mouse_passthrough_regions is a Wayland-only DisplayServer method

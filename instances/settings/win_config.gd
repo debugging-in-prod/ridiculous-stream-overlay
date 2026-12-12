@@ -37,6 +37,45 @@ func _ready() -> void:
 	# close_requested (X) is handled by RSMain._on_config_close_requested: quit
 	# before the overlay is started, back to the overlay without saving after.
 	_wrap_in_scroll()
+	_flatten_top_edges()
+
+
+## The band under the title bar: pnl_config and scr have no style of their own,
+## so they use the "panel" styles of ui/ridiculous_stream_main.theme (set on the
+## RSMain root in rs_main.tscn, inherited by this window). The theme is binary;
+## a top edge in those styles (border, expand margin or rounded corners) is what
+## sits between the title bar and the first row, and showed as a thin light strip
+## above "Twitch chat:". Both get a copy of their style with a flat top edge, so
+## the panel colour starts right under the title bar. The rest of each style
+## (colour, sides, padding) is kept. tests/config_capture prints the theme's
+## original top edge.
+func _flatten_top_edges() -> void:
+	for ctrl: Control in [get_node(^"pnl_config") as Control, scr_config]:
+		var style: StyleBox = ctrl.get_theme_stylebox(&"panel")
+		var flat: StyleBox = flat_top_edge(style)
+		if flat != style:
+			ctrl.add_theme_stylebox_override(&"panel", flat)
+
+
+## A copy of `style` with nothing drawn at or above its top edge, or `style`
+## itself when it has no such edge.
+static func flat_top_edge(style: StyleBox) -> StyleBox:
+	if style is StyleBoxFlat:
+		var f := style as StyleBoxFlat
+		if f.border_width_top == 0 and f.expand_margin_top == 0.0 \
+				and f.corner_radius_top_left == 0 and f.corner_radius_top_right == 0:
+			return style
+		f = f.duplicate() as StyleBoxFlat
+		f.border_width_top = 0
+		f.expand_margin_top = 0.0
+		f.corner_radius_top_left = 0
+		f.corner_radius_top_right = 0
+		return f
+	if style is StyleBoxTexture and (style as StyleBoxTexture).expand_margin_top != 0.0:
+		var t := style.duplicate() as StyleBoxTexture
+		t.expand_margin_top = 0.0
+		return t
+	return style
 
 
 func _wrap_in_scroll() -> void:

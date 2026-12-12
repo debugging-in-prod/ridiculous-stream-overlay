@@ -81,8 +81,10 @@ signal all_started
 # nothing that receives events or opens a connection is started: no nivek relay,
 # no Twitch EventSub/chat, no event consumers (custom, slots, goal bar, goal
 # unlock, summary, shoutouts). The config window's "Connect with Twitch" only
-# signs in (RSTwitcher.authorize). The main window draws nothing
-# (_apply_overlay_render_gate).
+# signs in (RSTwitcher.authorize). The main window is kept off screen
+# (_hold_main_window: minimized on Windows/X11, no input on a Wayland layer
+# surface) and draws nothing (_apply_overlay_render_gate); the config is its own
+# native window (display/window/subwindows/embed_subwindows=false).
 # The config window's primary button "Save & Start Overlay" saves the settings,
 # closes the config and starts all of that once (_start_sources). The relay then
 # connects and nivek replays every event after the saved cursor, so paid events
@@ -101,6 +103,17 @@ var quit_hook: Callable = Callable()
 # Root viewport canvas_cull_mask to restore when the overlay activates.
 var _overlay_cull_mask_saved: int = -1
 
+# How the main (root) window is kept off screen until Start. Godot 4.6 cannot
+# hide or unmap the main window (Window.visible can't change on the root), so
+# the closest the platform allows is used, see main_window_hold_for().
+const HOLD_NONE := "none"
+const HOLD_MINIMIZED := "minimized"
+const HOLD_NO_INPUT := "no_input"
+## The hold used this session (main_window_hold_for, set at launch).
+var main_window_hold: String = HOLD_NONE
+## True from launch until Start (_release_main_window). Never set again after.
+var main_window_held := false
+
 # ================================ INIT ========================================
 func _ready() -> void:
 	# RSBoot (the first autoload) found a stale or missing import cache and is
@@ -110,6 +123,8 @@ func _ready() -> void:
 	if boot != null and boot.get(&"boot_ok") == false:
 		return
 	print_rich("[color=]=================================== RIDICULOUS STREAM STARTED ===================================")
+	# First, so the main window leaves the screen as early as scripts can act.
+	_hold_main_window()
 	_tmr_settings_save = Timer.new()
 	_tmr_settings_save.name = &"tmr_settings_save"
 	_tmr_settings_save.one_shot = true
@@ -219,7 +234,10 @@ func start_everything() -> void:
 	# Boot window is 1920x1080 with a title bar (project.godot); on smaller
 	# screens it overflowed. Shrink it to the usable screen area and center it,
 	# and center the config window. Overlay mode resizes to full screen later.
-	RSUtl.fit_and_center_window_to_display(get_window())
+	# A minimized main window is left alone: resizing it could restore it, and it
+	# is only shown at Start, already resized to the screen by RSDisplay.start().
+	if main_window_hold != HOLD_MINIMIZED:
+		RSUtl.fit_and_center_window_to_display(get_window())
 	RSUtl.fit_and_center_window_to_display(win_config)
 	win_config.note_boot_fit()
 	enter_config_mode()
@@ -305,10 +323,57 @@ func is_overlay_render_gated() -> bool:
 	return _overlay_cull_mask_saved != -1
 
 
+## How to keep the main window off screen before Start on this platform.
+## Godot 4.6 has no hidden main window (the root Window's visibility can't be
+## changed and the display server maps it at startup), so:
+## - Windows, X11, macOS: minimized (off screen, a taskbar entry remains).
+##   Restored at Start, and minimized again if the user restores it before.
+## - Wayland with the layer-shell engine: a layer surface can't be minimized or
+##   unmapped from a script, so it stays mapped but takes no input (empty input
+##   region, RSMousePass.hold_no_input) and draws nothing (render gate).
+## - Stock Wayland (an ordinary capture window): none. A minimized Wayland
+##   window can't be restored by the app, so it stays visible but draws nothing.
+## - No native sub-windows (headless, or the config embedded in the main window):
+##   none, since hiding the main window would hide the config too.
+static func main_window_hold_for(display_server: String, overlay_supported: bool, native_subwindows: bool) -> String:
+	if not native_subwindows or display_server == "headless":
+		return HOLD_NONE
+	if display_server == "Wayland":
+		return HOLD_NO_INPUT if overlay_supported else HOLD_NONE
+	return HOLD_MINIMIZED
+
+
+## Launch: keeps the main window off screen until Start (main_window_hold_for).
+func _hold_main_window() -> void:
+	main_window_held = true
+	main_window_hold = main_window_hold_for(DisplayServer.get_name(), RSDisplay.supports_desktop_overlay(),
+		not win_config.is_embedded())
+	match main_window_hold:
+		HOLD_MINIMIZED:
+			get_window().mode = Window.MODE_MINIMIZED
+		HOLD_NO_INPUT:
+			mouse_pass.hold_no_input = true
+	_log.i("main window held until Start: %s (%s)" % [main_window_hold, DisplayServer.get_name()])
+
+
+## Start: puts the main window back on screen, before the config window hides.
+## RSDisplay.start() then applies the overlay geometry and transparency.
+func _release_main_window() -> void:
+	if not main_window_held:
+		return
+	main_window_held = false
+	match main_window_hold:
+		HOLD_MINIMIZED:
+			get_window().mode = Window.MODE_WINDOWED
+		HOLD_NO_INPUT:
+			mouse_pass.hold_no_input = false
+	_log.i("main window released: %s" % main_window_hold)
+
+
 ## Config mode: an ordinary opaque window showing the config menu, overlay removed.
 ## The app boots into this; reopened via the floating-menu settings button.
-## At launch the overlay is not started yet (render gate on, no sources); a
-## reopen later leaves it running.
+## At launch the overlay is not started yet (main window held off screen,
+## render gate on, no sources); a reopen later leaves it running and on screen.
 func enter_config_mode() -> void:
 	# Overlay out of the way: invisible (transparent) and unclickable (full
 	# passthrough), floating menu hidden -- so only the native, movable config
@@ -330,6 +395,7 @@ func enter_config_mode() -> void:
 ## or, once started, its X; the first time, this starts the overlay
 ## (_activate_overlay).
 func enter_overlay_mode() -> void:
+	_release_main_window()
 	win_config.hide()
 	btn_floating_menu.show()
 	display.start()
@@ -438,6 +504,10 @@ func _notification(what: int) -> void:
 	# never write.
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_flush_settings_save()
+	# The minimized main window was restored (taskbar) before Start: back off
+	# screen. Only the main window's focus reaches here, not the config window's.
+	elif what == NOTIFICATION_WM_WINDOW_FOCUS_IN and main_window_held and main_window_hold == HOLD_MINIMIZED:
+		get_window().mode = Window.MODE_MINIMIZED
 
 
 func quit():

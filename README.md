@@ -34,8 +34,11 @@ Channel-specific behaviour of the author's channel is off by default (see
    `editorscriptmanager` and `ridiculous_coding` are not enabled and not in
    the repo.
 3. Press **F5**. The `RS` autoload loads `rs_main.tscn`; the configured main
-   scene is `instances/empty.tscn`. The app opens in config mode: an ordinary
-   window showing only the config window. At this point nothing is connected
+   scene is `instances/empty.tscn`. The app opens in config mode: only the
+   config window, a normal native window, is on screen. The overlay (main)
+   window stays off screen until Start: minimized on Windows and X11 (a taskbar
+   entry remains); on Wayland with the patched engine it can't be hidden, so it
+   draws nothing and lets every click through. At this point nothing is connected
    and nothing of the overlay shows or plays: no Twitch EventSub/chat, no nivek
    relay. "Connect with Twitch" only signs you in. Press **Save & Start
    Overlay** to save the settings, close the config window and start the

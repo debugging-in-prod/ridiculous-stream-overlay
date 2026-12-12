@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Runs res://tests/config_capture.tscn on a real display (not --headless) and
+# saves an image of the config window.
+#
+# Usage:
+#   xvfb-run -a bash tests/run_capture.sh GODOT OUT.png
+#     GODOT   path to a Godot 4.6 binary (default: $GODOT, then godot4/godot on PATH)
+#     OUT     where to write the PNG (default: ./config_capture.png)
+#
+# Environment (all optional):
+#   CAPTURE_DRIVER   display driver (default x11; project.godot asks for wayland)
+#   CAPTURE_TIMEOUT  seconds before the run is killed (default 60)
+#
+# Same isolation as tests/run_smoke.sh: a fresh throwaway user data dir
+# (XDG_DATA_HOME, RSO_SMOKE_DATA_DIR) and the relay env vars unset, so real
+# settings, tokens and the relay cursor are never touched. The scene stubs the
+# network itself. Under a bare Xvfb there is no window manager, so a minimize
+# request has no effect on screen; the log still prints what the app asked for.
+#
+# Exit code: 0 only if CAPTURE_OK appears and Godot exits 0.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+GODOT_BIN="${1:-${GODOT:-}}"
+OUT="${2:-$PWD/config_capture.png}"
+DRIVER="${CAPTURE_DRIVER:-x11}"
+TIMEOUT="${CAPTURE_TIMEOUT:-60}"
+
+if [[ -z "$GODOT_BIN" ]]; then
+	if command -v godot4 >/dev/null 2>&1; then GODOT_BIN="godot4"
+	elif command -v godot >/dev/null 2>&1; then GODOT_BIN="godot"
+	else
+		echo "run_capture: no Godot found. Pass the binary as arg 1 or set GODOT." >&2
+		exit 2
+	fi
+fi
+OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
+
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}"
+mkdir -p "$CACHE_ROOT"
+DATA="$(mktemp -d "$CACHE_ROOT/rso-capture.XXXXXX")"
+LOG="$(mktemp "${TMPDIR:-/tmp}/rso-capture-log.XXXXXX")"
+trap 'rm -rf "$DATA"' EXIT
+unset NIVEK_DEVICE_TOKEN NIVEK_RELAY_URL
+
+echo "run_capture: godot=$GODOT_BIN driver=$DRIVER out=$OUT log=$LOG"
+# Import first (only writes the gitignored .godot/ folder), as run_smoke.sh does.
+XDG_DATA_HOME="$DATA" RSO_SMOKE_DATA_DIR="$DATA" timeout 300 \
+	"$GODOT_BIN" --headless --path "$REPO" --import >>"$LOG" 2>&1
+
+XDG_DATA_HOME="$DATA" RSO_SMOKE_DATA_DIR="$DATA" timeout "$TIMEOUT" \
+	"$GODOT_BIN" --display-driver "$DRIVER" --path "$REPO" res://tests/config_capture.tscn -- --capture="$OUT" 2>&1 | tee -a "$LOG"
+rc=${PIPESTATUS[0]}
+
+if ! grep -q '^CAPTURE_OK$' "$LOG"; then
+	echo "run_capture: FAIL (CAPTURE_OK not found, godot exit code $rc)"
+	exit $(( rc == 0 ? 1 : rc ))
+fi
+if (( rc != 0 )); then
+	echo "run_capture: FAIL (CAPTURE_OK printed but godot exited $rc)"
+	exit "$rc"
+fi
+echo "run_capture: PASS ($OUT)"
+exit 0
