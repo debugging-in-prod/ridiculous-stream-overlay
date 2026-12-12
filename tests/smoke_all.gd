@@ -266,6 +266,11 @@ func _run() -> void:
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
 	_test_settings_obs_port_invalid()
+	await _test_config_warning_band()
+	# --- startup overlay gate: nothing above closed the config window, so the
+	# overlay is still inactive here. Must run before anything closes it; it ends
+	# with the overlay active (closed through win_config.close_requested). ---
+	await _test_startup_gate()
 	await _test_overlay_mode()
 	await _test_panels()
 	await _test_eventsub_parse()
@@ -538,6 +543,178 @@ func _test_settings_obs_port_invalid() -> void:
 	pnl.free()
 	_report("settings_obs_port_invalid", ignored and accepted and not RS._settings_dirty,
 		"ignored=%s accepted=%s before=%d" % [ignored, accepted, before])
+
+
+## Settings warning band (bug: an empty band above "Twitch chat:"). Clean data
+## dir, so there is no warning: the label exists but is hidden and NOT inside
+## the content container, so it can't take layout space; "Twitch chat:" is the
+## first visible row, at the top of the container (y 0). The warning case
+## (visible, in the container, first row) is checked by upgrade_corrupt /
+## upgrade_wrong_type (ui_warning in tests/upgrade_check.gd).
+func _test_config_warning_band() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	await _physics_frames(2)
+	var warn: Label = wc.lb_settings_warning
+	var vb := wc.lb_twitch_login.get_parent() as Container
+	var no_block: bool = not RS.loader.is_settings_save_blocked()
+	var hidden: bool = warn != null and not warn.visible and warn.text.is_empty()
+	var out_of_layout: bool = warn != null and warn.get_parent() != vb
+	var first_visible: Control = null
+	for c in vb.get_children():
+		if c is Control and (c as Control).visible:
+			first_visible = c as Control
+			break
+	var login_first: bool = first_visible == wc.lb_twitch_login
+	var login_top: bool = is_zero_approx(wc.lb_twitch_login.position.y)
+	_report("config_warning_band", no_block and hidden and out_of_layout and login_first and login_top,
+		"no_save_block=%s warning_hidden=%s warning_outside_container=%s first_row=%s twitch_chat_y=%.1f" % [
+		no_block, hidden, out_of_layout, str(first_visible.name) if first_visible != null else "none",
+		wc.lb_twitch_login.position.y])
+
+
+func _gate_drop_delta(before: Dictionary, kind: StringName) -> int:
+	return int(RS.overlay_drops.get(kind, 0)) - int(before.get(kind, 0))
+
+
+## Startup rule (RSMain overlay gate), four reports:
+## - startup_gate_closed: right after boot the config window is open and the
+##   overlay inactive. An active goal (seq-0 state frame, then progress 175/500),
+##   a follow, a cheer (thanks on), a slots spin and a paid extension SKU arrive:
+##   the goal is stored but not drawn, no alert / thanks / slots / cheer /
+##   jumpscare element exists, nothing ran, each kind was dropped once, the root
+##   viewport is render-gated unless the config window is embedded (headless),
+##   and the thanks Preview button is disabled.
+## - startup_gate_open: closing through win_config.close_requested (the real
+##   path) activates the overlay and draws the goal with the progress received
+##   during config ("175 / 500").
+## - startup_gate_no_burst: nothing dropped above shows up after the close
+##   (no layers, thanks queue empty, no runs), and a new live follow does show.
+## - startup_gate_reopen: reopening the config (floating menu "settings") keeps
+##   the overlay active (first launch gate only): the bar stays, a goal update
+##   redraws it, a follow still shows an alert, nothing is dropped.
+func _test_startup_gate() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var relay: RSNivekRelay = RS.nivek_relay
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var saved_settings := {"goal_bar_enabled": s.goal_bar_enabled, "thanks_enabled": s.thanks_enabled,
+		"thanks_min_bits": s.thanks_min_bits, "names_on_screen_enabled": s.names_on_screen_enabled,
+		"event_alerts_enabled": s.event_alerts_enabled, "slots_widget_enabled": s.slots_widget_enabled}
+	var saved_relay := _goal_relay_save()
+	s.goal_bar_enabled = true
+	s.thanks_enabled = true
+	s.thanks_min_bits = 0
+	s.names_on_screen_enabled = false # names render through a SubViewport (see names_disabled_by_config)
+	s.event_alerts_enabled = true
+	s.slots_widget_enabled = true
+	relay._ready_seen = true
+	var base := {"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	var follow := base.merged({"followed_at": "2026-01-01T00:00:00Z"})
+
+	# --- closed ---
+	var boot_state: bool = not RS.overlay_active and wc.visible and not RS.btn_floating_menu.visible
+	var render_ok: bool = RS.is_overlay_render_gated() == (not wc.is_embedded())
+	var drops0: Dictionary = RS.overlay_drops.duplicate()
+	var held0 := g.held
+	var shown0 := g.shown
+	var credited0: int = RS.thanks.credited
+	var thanks_runs0: int = RS.thanks.queue.runs
+	var slots_runs0: int = RS.slots.slots_runs
+	var alert_sfx0: int = RS.event_alerts.event_alert_sfx_plays
+	var bodies0 := _bodies()
+	_goal_state_frame(_goal_body(990, "Gate goal", 100, 500))
+	_goal_state_frame(_goal_body(990, "Gate goal", 175, 500))
+	_eventsub("channel.follow", follow)
+	_eventsub("channel.cheer", base.merged({"is_anonymous": false, "message": "gate", "bits": 500}))
+	RS.slots.on_slots_spun(_slots_body("win", ["seven", "seven", "seven"]))
+	var ext := RSTwitchEventData.create_from_event_body("extension.bits",
+		{"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER})
+	ext.relay_event_id = "smoke-gate-ext-1"
+	RS.custom.on_extension_interaction(ext)
+	await _physics_frames(5)
+	var goal_stored: bool = g.current_goal_id() == 990 and g.current_value() == 175 and g.held == held0 + 2
+	var goal_hidden: bool = not g.is_showing() and _goal_layers().is_empty() and g.shown == shown0
+	var none_shown: bool = _event_alerts().is_empty() and _thanks_layers().is_empty() and _slots_layers().is_empty() \
+		and _cheer_layers().is_empty() and not _jumpscare_visible() and not RS.slots.is_slots_running()
+	var nothing_ran: bool = RS.thanks.credited == credited0 and RS.thanks.queue.runs == thanks_runs0 \
+		and RS.slots.slots_runs == slots_runs0 and RS.event_alerts.event_alert_sfx_plays == alert_sfx0 \
+		and not RS.custom.jumpscare_queue.is_busy() and RS.custom.jumpscare_queue.waiting_count() == 0 \
+		and _bodies() == bodies0
+	var dropped: bool = _gate_drop_delta(drops0, &"event_alert") == 1 and _gate_drop_delta(drops0, &"cheer") == 1 \
+		and _gate_drop_delta(drops0, &"slots") == 1 and _gate_drop_delta(drops0, &"extension") == 1
+	var paid_seen: bool = RS.custom.paid_seen.has("extension:smoke-gate-ext-1")
+	var preview_off: bool = wc.btn_thanks_preview != null and wc.btn_thanks_preview.disabled
+	_report("startup_gate_closed", boot_state and render_ok and goal_stored and goal_hidden and none_shown \
+		and nothing_ran and dropped and paid_seen and preview_off,
+		"inactive+config_shown=%s render_gate_ok=%s(embedded=%s) goal_stored=%s goal_not_drawn=%s no_elements=%s nothing_ran=%s dropped_once_each=%s paid_id_seen=%s preview_disabled=%s drops=%s" % [
+		boot_state, render_ok, wc.is_embedded(), goal_stored, goal_hidden, none_shown, nothing_ran, dropped,
+		paid_seen, preview_off, RS.overlay_drops])
+
+	# --- open: the real close path ---
+	_begin()
+	var drops_closed: Dictionary = RS.overlay_drops.duplicate()
+	wc.close_requested.emit()
+	await _physics_frames(3)
+	var active: bool = RS.overlay_active and not wc.visible and RS.btn_floating_menu.visible \
+		and not RS.is_overlay_render_gated()
+	var bar_shown: bool = g.is_showing() and _goal_layers().size() == 1 and g.current_goal_id() == 990 \
+		and g.value_text() == "175 / 500" and is_equal_approx(g.progress_ratio(), 0.35)
+	var preview_on: bool = not wc.btn_thanks_preview.disabled
+	_report("startup_gate_open", active and bar_shown and preview_on,
+		"overlay_active=%s bar_shown=%s value='%s' preview_enabled=%s" % [active, bar_shown, g.value_text(), preview_on])
+
+	# --- no burst after the close ---
+	_begin()
+	await _wait(0.5)
+	var no_burst: bool = _event_alerts().is_empty() and _thanks_layers().is_empty() and _slots_layers().is_empty() \
+		and _cheer_layers().is_empty() and not _jumpscare_visible() \
+		and RS.thanks.queue.waiting_count() == 0 and not RS.thanks.queue.is_busy() \
+		and RS.thanks.credited == credited0 and RS.slots.slots_runs == slots_runs0 \
+		and RS.custom.jumpscare_queue.waiting_count() == 0 and not RS.custom.jumpscare_queue.is_busy()
+	_eventsub("channel.follow", follow)
+	var live_alert: bool = await _until(func(): return _event_alerts().size() == 1, 1.0)
+	var no_new_drops: bool = RS.overlay_drops == drops_closed
+	_report("startup_gate_no_burst", no_burst and live_alert and no_new_drops,
+		"nothing_after_close=%s live_follow_alert=%s no_new_drops=%s thanks_waiting=%d" % [
+		no_burst, live_alert, no_new_drops, RS.thanks.queue.waiting_count()])
+
+	# --- reopen: first launch gate only ---
+	_begin()
+	for n in _event_alerts():
+		n.queue_free()
+	await get_tree().process_frame
+	RS.btn_floating_menu._on_btn_settings_v2_pressed()
+	await _physics_frames(2)
+	var reopened: bool = wc.visible and RS.overlay_active and not RS.is_overlay_render_gated() and g.is_showing()
+	var drops_reopen: Dictionary = RS.overlay_drops.duplicate()
+	_goal_state_frame(_goal_body(990, "Gate goal", 250, 500))
+	var bar_updates: bool = g.is_showing() and g.value_text() == "250 / 500"
+	_eventsub("channel.follow", follow)
+	var alert_live: bool = await _until(func(): return _event_alerts().size() == 1, 1.0)
+	var none_dropped: bool = RS.overlay_drops == drops_reopen
+	wc.close_requested.emit()
+	await _physics_frames(2)
+	var closed_again: bool = not wc.visible and RS.overlay_active and RS.btn_floating_menu.visible
+	_report("startup_gate_reopen", reopened and bar_updates and alert_live and none_dropped and closed_again,
+		"reopen_keeps_overlay=%s bar_updates=%s follow_alert=%s nothing_dropped=%s closed_again=%s" % [
+		reopened, bar_updates, alert_live, none_dropped, closed_again])
+
+	# Restore: settings, relay state, no alerts left, and the goal bar as it was
+	# at boot (never built, no goal), which goal_bar_frames checks (shown == 0).
+	for n in _event_alerts():
+		n.queue_free()
+	g.hide_now()
+	g._goal = {}
+	g._goal_stale = false
+	g._finished_ids.clear()
+	g._unlock_seen.clear()
+	g.shown = shown0
+	for k: String in saved_settings:
+		s.set(k, saved_settings[k])
+	_goal_relay_restore(saved_relay)
+	await _physics_frames(2)
 
 
 func _test_overlay_mode() -> void:
