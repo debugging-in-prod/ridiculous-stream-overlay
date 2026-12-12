@@ -28,6 +28,7 @@ general/text_to_speech=true
 
 [autoload]
 
+RSBoot="*res://classes/RSBoot.gd"
 RS="*res://rs_main.tscn"
 
 [debug]

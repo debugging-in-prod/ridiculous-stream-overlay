@@ -6,7 +6,7 @@ Ridiculous Stream: a transparent, click-through Godot overlay for Twitch streams
 - Godot **4.6** (`config/features` in `project.godot`), Compatibility renderer (`gl_compatibility`). Physics `Rapier2D` (`addons/godot-rapier2d`).
 - **GDScript only.** There is no C# on main, so a stock (non-.NET) Godot works. The upstream project, https://github.com/iRadEntertainment/ridiculous-stream-overlay, has moved to Godot 4.7 + C#. **Decided: we stay on our Godot 4.6 GDScript fork.** Treat upstream as a reference only; port ideas as GDScript, never bring C# back.
 - Native C++ only in `addons/rs_clickthrough/` (GDExtension for Windows click-through; the Linux build is a no-op stub). Rebuild steps are in its README.
-- Autoload `RS` = `rs_main.tscn` (script `RSMain.gd`). Core classes are in `classes/`, scenes and panels in `instances/`, OBS WebSocket code in `lib/no-obs-ws/`.
+- Autoloads, in order: `RSBoot` (`classes/RSBoot.gd`: stale/missing `.godot` class cache check; imports + restarts once on editor builds, else errors out; must stay first, engine API only, no `class_name` use) then `RS` = `rs_main.tscn` (script `RSMain.gd`, returns early while `RSBoot.boot_ok` is false). Core classes are in `classes/`, scenes and panels in `instances/`, OBS WebSocket code in `lib/no-obs-ws/`.
 
 ## Running
 - Open `project.godot` in the Godot editor, run `<godot-binary> --path <repo>`, or use an exported build.
@@ -15,6 +15,7 @@ Ridiculous Stream: a transparent, click-through Godot overlay for Twitch streams
 - Enabled editor plugins: `kanban_tasks`, `script-ide`, `twitcher` (all bundled). `editorscriptmanager` and `ridiculous_coding` are gitignored upstream tools and are no longer enabled; don't re-add them to `project.godot`.
 - The app boots into config mode; closing the config window enters overlay mode (`RSMain.enter_config_mode` / `enter_overlay_mode`). The first-run welcome flow and the OBS module are disabled in code.
 - Startup window size: `project.godot` still sets 1920x1080 and `RSUtl.fit_and_center_window_to_display()` shrinks it at boot. That fix is not confirmed on the small Windows laptop where it overflowed, so don't treat the oversized-window issue as resolved.
+- **Rule: every change must preserve existing user settings across an update** (never reset them to defaults; migrate when the settings format or location changes) **and pass the upgrade test** (`tests/run_upgrade.sh`, steps 04-09 of `tests/verify_isolation.sh`; add a new `tests/fixtures/upgrade_vN` for a format change).
 - Tests: `docs/TESTING.md` (headless smoke test `tests/smoke_all.tscn`, laser stress test, isolation check `tests/isolation_check.tscn`; always use the `tests/run_smoke.*` wrappers so the real data dir isn't touched). Feature inventory and manual checklist: `docs/FEATURES.md`. `test/` holds manual developer scripts (listed in `docs/TESTING.md`; `--script` runs still load the `RS` autoload and start the nivek relay, so they need a clean checkout without `nivek_relay.env`, a throwaway data dir and the relay env vars unset).
 - Linux/Wayland details, including the patched-engine overlay, are in `LINUX.md` and `godot-patches/README.md`.
 

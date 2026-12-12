@@ -11,9 +11,27 @@ var audio_cache: Dictionary[String, AudioStream] = {}
 var _profile_pic_cache_dir: String:
 	get: return RSSettings.get_profile_pics_path()
 
+## Settings save block. While the reason is set, save_settings() refuses to
+## write settings.tres, so a session that could not read the user's settings
+## never overwrites them with defaults. Set by RSMain.load_settings() at boot
+## (block_settings_save / quarantine_unreadable_settings) and kept until restart.
+var settings_save_block_reason: String = ""
+## True once quarantine_unreadable_settings() ran (settings.tres unreadable).
+var settings_quarantined: bool = false
+## Backup copy of an unreadable settings.tres ("" if none could be written).
+var settings_backup_path: String = ""
+## Saves refused because of the block (read by the config window and tests).
+var settings_saves_refused: int = 0
+## Saves that wrote the temp file and moved it over settings.tres (tests).
+var settings_saves_ok: int = 0
+## True when the last load_settings() found settings.tres but could not use it
+## and fell back to p_default (no usable settings.tmp.tres either).
+var last_load_unreadable: bool = false
+
 
 func load_settings(p_default: RSSettings = null) -> RSSettings:
 	var path_to_settings_file := RSSettings.get_settings_filepath()
+	last_load_unreadable = false
 	if FileAccess.file_exists(path_to_settings_file):
 		# settings.tres always wins when it loads. A leftover settings.tmp.tres
 		# (a save whose write or final move failed, see save_settings) is used
@@ -25,11 +43,13 @@ func load_settings(p_default: RSSettings = null) -> RSSettings:
 		if loaded_settings == null:
 			_log.w("[load_settings] Failed to load settings or was null: %s" % [path_to_settings_file])
 			var from_tmp := _load_settings_tmp()
+			last_load_unreadable = from_tmp == null
 			return from_tmp if from_tmp != null else p_default
 		if loaded_settings is RSSettings:
 			return loaded_settings
 		_log.e("[load_settings] Expected RSSettings but found %s at %s" % [RSUtl.get_type_string(loaded_settings), path_to_settings_file])
 		var tmp_settings := _load_settings_tmp()
+		last_load_unreadable = tmp_settings == null
 		return tmp_settings if tmp_settings != null else p_default
 	else:
 		# An interrupted save can leave only the temp file behind (see save_settings).
@@ -45,6 +65,14 @@ func load_settings(p_default: RSSettings = null) -> RSSettings:
 ## rename it over the real file, so a crash mid-write never truncates it.
 func save_settings(p_settings: RSSettings = null) -> Error:
 	var path_to_settings_file := RSSettings.get_settings_filepath()
+	if is_settings_save_blocked():
+		# One line per attempt: callers save once per debounce burst, close
+		# request or quit, never in a loop.
+		settings_saves_refused += 1
+		var msg := "Settings not saved: %s. %s was not changed." % [settings_save_block_reason, path_to_settings_file]
+		_log.e(msg)
+		push_error(msg)
+		return ERR_LOCKED
 	var tmp_path := _settings_tmp_filepath()
 	var result := ResourceSaver.save(RS.settings if p_settings == null else p_settings, tmp_path)
 	if result != OK:
@@ -71,6 +99,7 @@ func save_settings(p_settings: RSSettings = null) -> Error:
 		# is missing (the Windows remove succeeded) or unreadable.
 		_log.e("Error %d (remove error %d), failed to move %s to %s" % [result, remove_result, tmp_path, path_to_settings_file])
 		return result
+	settings_saves_ok += 1
 	_log.i("Saved settings to %s" % [path_to_settings_file])
 	return OK
 
@@ -94,6 +123,66 @@ func _load_settings_tmp() -> RSSettings:
 		return loaded
 	_log.w("[load_settings] Temp settings file is unreadable: %s" % [tmp_path])
 	return null
+
+
+func is_settings_save_blocked() -> bool:
+	return not settings_save_block_reason.is_empty()
+
+
+## Makes every later save_settings() refuse to write this session. Reasons from
+## several calls are joined.
+func block_settings_save(reason: String) -> void:
+	if settings_save_block_reason.is_empty():
+		settings_save_block_reason = reason
+	else:
+		settings_save_block_reason += "; " + reason
+	var msg := "Settings saving is blocked for this session: %s" % reason
+	_log.e(msg)
+	push_error(msg)
+
+
+## For a settings.tres that exists but could not be read (last_load_unreadable):
+## leaves the file untouched, copies it next to itself and blocks saving, so the
+## defaults now in memory never replace the user's settings.
+func quarantine_unreadable_settings() -> void:
+	var path := RSSettings.get_settings_filepath()
+	settings_quarantined = true
+	settings_backup_path = _backup_unreadable_settings(path)
+	if settings_backup_path.is_empty():
+		block_settings_save("%s could not be read (no backup copy could be written)" % path)
+	else:
+		block_settings_save("%s could not be read (backup copy: %s)" % [path, settings_backup_path])
+
+
+## Byte copy of `path` as "<path>.unreadable-<YYYYMMDDTHHMMSSZ>" (UTC, no colons
+## so the name is valid on Windows). Never replaces an existing file. An earlier
+## backup with the same bytes is reused, so relaunching with the same broken
+## file doesn't pile up copies. Returns the backup path, or "" if no verified
+## copy could be written.
+func _backup_unreadable_settings(path: String) -> String:
+	var original := FileAccess.get_file_as_bytes(path)
+	if FileAccess.get_open_error() != OK:
+		return ""
+	var dir := path.get_base_dir()
+	var prefix := path.get_file() + ".unreadable-"
+	var da := DirAccess.open(dir)
+	if da != null:
+		for f: String in da.get_files():
+			if f.begins_with(prefix) and FileAccess.get_file_as_bytes(dir.path_join(f)) == original:
+				return dir.path_join(f)
+	var t := Time.get_datetime_dict_from_system(true)
+	var stamp := "%04d%02d%02dT%02d%02d%02dZ" % [t["year"], t["month"], t["day"], t["hour"], t["minute"], t["second"]]
+	var backup := path + ".unreadable-" + stamp
+	var n := 1
+	while FileAccess.file_exists(backup):
+		backup = "%s.unreadable-%s-%d" % [path, stamp, n]
+		n += 1
+	if DirAccess.copy_absolute(path, backup) != OK:
+		return ""
+	if FileAccess.get_file_as_bytes(backup) != original:
+		DirAccess.remove_absolute(backup) # our own partial copy, never the original
+		return ""
+	return backup
 
 
 func load_sfx_from_sfx_folder(sfx_name: String) -> AudioStream:

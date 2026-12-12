@@ -16,14 +16,21 @@ static var data_dir: String = OS.get_user_data_dir():
 			if OK == DirAccess.make_dir_recursive_absolute(value):
 				# Only change the directory if it exists and managed to be created
 				data_dir = value
-				_config.set_value("RSSettings", "data_dir", data_dir)
-				_config.save(_CONFIG_PATH)
+				_store_data_dir()
 			else:
 				push_error("Failed to create data directory for Ridiculous Stream: '%s'" % [value])
 		else:
 			data_dir = value
-			_config.set_value("RSSettings", "data_dir", data_dir)
-			_config.save(_CONFIG_PATH)
+			_store_data_dir()
+
+
+## Writes data_dir to settings.ini only when the file holds a different value,
+## so applying the stored value at startup never rewrites settings.ini.
+static func _store_data_dir() -> void:
+	if str(_config.get_value("RSSettings", "data_dir", "")) == data_dir:
+		return
+	_config.set_value("RSSettings", "data_dir", data_dir)
+	_config.save(_CONFIG_PATH)
 
 
 # UTILITIES
