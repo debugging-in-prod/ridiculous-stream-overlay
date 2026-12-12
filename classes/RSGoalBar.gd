@@ -97,6 +97,9 @@ var ignored := 0
 var unlock_moments := 0
 var suppressed := 0
 var stale_replays := 0
+## Frames accepted while the overlay was inactive (config window open at
+## startup): state stored, nothing drawn (RSMain.overlay_gate).
+var held := 0
 ## Tests only: > 0 replaces UNLOCKED_HOLD_S.
 var hold_override := 0.0
 
@@ -129,6 +132,9 @@ func start() -> void:
 		RS.nivek_relay.goal_updated.connect(on_goal_updated)
 		RS.nivek_relay.goal_unlocked.connect(on_goal_unlocked)
 	get_viewport().size_changed.connect(_relayout)
+	# Overlay gate: frames received while the config window is open at startup
+	# are stored, not drawn; the latest active goal is drawn when it closes.
+	RS.overlay_activated.connect(apply_settings)
 	_log.i("Started (enabled=%s position=%s)" % [RS.settings.goal_bar_enabled, preset_or_default(RS.settings.goal_bar_position)])
 
 
@@ -154,6 +160,8 @@ func on_goal_unlocked(data: Dictionary, meta: Dictionary) -> void:
 		reason = "replayed"
 	elif ts > 0.0 and Time.get_unix_time_from_system() - ts > UNLOCK_STALE_S:
 		reason = "older than %.0f s" % UNLOCK_STALE_S
+	elif not RS.overlay_gate(&"goal_unlock"):
+		reason = "overlay inactive, config window open"
 	elif not RS.settings.goal_bar_enabled:
 		reason = "goal bar off"
 	elif not is_showing() or current_goal_id() != id:
@@ -173,11 +181,14 @@ func preview(title: String = "Community goal", current: int = 250, target: int =
 
 ## Re-reads RSSettings.goal_bar_enabled after the config toggle: off hides the
 ## bar (and cancels a running hold); on redraws the stored goal if it is
-## still active.
+## still active. Also runs on RS.overlay_activated (the config window closed
+## for the first time); nothing is drawn before that.
 func apply_settings() -> void:
 	if not RS.settings.goal_bar_enabled:
 		_cancel_hold()
 		hide_now()
+		return
+	if not RS.overlay_active:
 		return
 	if not is_showing() and not _goal.is_empty() and str(_goal["status"]) == STATUS_ACTIVE \
 			and not _finished_ids.has(current_goal_id()) and not _goal_stale:
@@ -347,6 +358,15 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 		_cancel_hold()
 		hide_now()
 		_log.i("Goal %d: replayed frame older than %.0f s, state stored, not drawn" % [id, REPLAY_STALE_S])
+		return true
+	if not force and not RS.overlay_active:
+		# Overlay gate (RSMain.overlay_gate): the config window is still open at
+		# startup. State stored, nothing drawn; apply_settings draws it on
+		# RS.overlay_activated if it is still active. An unlock is finished like
+		# one received while the bar is off: it never pops up late.
+		held += 1
+		if status == STATUS_UNLOCKED:
+			_finished_ids[id] = true
 		return true
 	if not force and not RS.settings.goal_bar_enabled:
 		suppressed += 1

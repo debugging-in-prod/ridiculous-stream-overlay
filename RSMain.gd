@@ -74,6 +74,35 @@ var _settings_ini_locked := false
 
 signal all_started
 
+# ============================ OVERLAY GATE ====================================
+# Startup rule: on launch only the config window is visible. The overlay (every
+# widget, alert, banner, effect and sound in the main window) stays inactive
+# until the user closes the config window the first time (enter_overlay_mode,
+# which win_config.close_requested calls). Reopening the config later does NOT
+# pause the overlay again (first launch gate only), so paid events mid-stream
+# are never lost because the streamer flipped a setting.
+# While inactive:
+#   - render gate: the main window draws no 2D at all (_apply_overlay_render_gate);
+#   - one-shot event entries (alerts, banners, effects, slots, chat commands...)
+#     call overlay_gate(kind) and drop the event when it returns false. Nothing
+#     is queued, so nothing bursts out on close; paid relay events are marked
+#     seen and not replayed;
+#   - state (goal bar progress, summary, relay cursor, dedupe sets) keeps
+#     updating, and widgets that show state redraw on overlay_activated.
+# New overlay widgets must respect this: draw state only while overlay_active,
+# redraw on overlay_activated, and gate one-shot entries with overlay_gate().
+
+## Emitted once, when the config window is first closed and the overlay goes live.
+signal overlay_activated
+## False from boot until the config window is first closed (see above).
+var overlay_active := false
+## One-shot events dropped while the overlay was inactive, by kind (StringName).
+var overlay_drops: Dictionary = {}
+# Kinds already logged during the current inactive period (one line each).
+var _overlay_drop_logged: Dictionary = {}
+# Root viewport canvas_cull_mask to restore when the overlay activates.
+var _overlay_cull_mask_saved: int = -1
+
 # ================================ INIT ========================================
 func _ready() -> void:
 	# RSBoot (the first autoload) found a stale or missing import cache and is
@@ -207,8 +236,70 @@ func start_everything() -> void:
 	all_started.emit()
 
 
+## The overlay gate for one-shot events (alerts, banners, effects, slots spins,
+## chat commands...). True while the overlay is active. Otherwise the event is
+## dropped: counted in overlay_drops[kind], one log line per kind until the
+## overlay activates. Call it at the event's entry, after any dedupe bookkeeping,
+## and return when it is false. Never queue the event for later.
+func overlay_gate(kind: StringName) -> bool:
+	if overlay_active:
+		return true
+	overlay_drops[kind] = int(overlay_drops.get(kind, 0)) + 1
+	if not _overlay_drop_logged.has(kind):
+		_overlay_drop_logged[kind] = true
+		_log.i("overlay inactive (config window open): dropping '%s' events until it is closed" % kind)
+	return false
+
+
+# Sets overlay_active and applies the render gate. Only ever goes true (first
+# launch gate), see the OVERLAY GATE notes at the top.
+func _activate_overlay() -> void:
+	if overlay_active:
+		return
+	overlay_active = true
+	_apply_overlay_render_gate()
+	if not _overlay_drop_logged.is_empty():
+		var parts: PackedStringArray = []
+		for kind: StringName in _overlay_drop_logged:
+			parts.append("%s x%d" % [kind, int(overlay_drops.get(kind, 0))])
+		_log.i("overlay active; dropped while the config window was open: %s" % ", ".join(parts))
+	_overlay_drop_logged.clear()
+	_log.i("overlay active")
+	overlay_activated.emit()
+
+
+## Render gate: while the overlay is inactive the main window draws no 2D at all
+## (canvas_cull_mask 0 culls every CanvasItem, CanvasLayers included), so even
+## nodes outside the gated modules (physics bodies, notifications, panels) stay
+## invisible. The config window is a native sub-window with its own viewport and
+## is not affected. When it is embedded in this viewport instead (headless, or a
+## platform without sub-windows) culling would hide it too, so the cull is
+## skipped there and only the per-event gate applies.
+func _apply_overlay_render_gate() -> void:
+	var vp := get_viewport()
+	if vp == null:
+		return
+	if overlay_active:
+		if _overlay_cull_mask_saved != -1:
+			vp.canvas_cull_mask = _overlay_cull_mask_saved
+			_overlay_cull_mask_saved = -1
+		return
+	if win_config.is_embedded():
+		return
+	if _overlay_cull_mask_saved == -1:
+		_overlay_cull_mask_saved = vp.canvas_cull_mask
+	vp.canvas_cull_mask = 0
+
+
+## True while the render gate hides the main window's 2D (see above).
+func is_overlay_render_gated() -> bool:
+	return _overlay_cull_mask_saved != -1
+
+
 ## Config mode: an ordinary opaque window showing the config menu, overlay removed.
 ## The app boots into this; reopened via the floating-menu settings button.
+## At boot the overlay is still inactive (render gate on, one-shots dropped);
+## a reopen later leaves it active (first launch gate only).
 func enter_config_mode() -> void:
 	# Overlay out of the way: invisible (transparent) and unclickable (full
 	# passthrough), floating menu hidden -- so only the native, movable config
@@ -219,17 +310,20 @@ func enter_config_mode() -> void:
 	get_tree().root.transparent_bg = true
 	get_window().set_flag(Window.FLAG_TRANSPARENT, true)
 	mouse_pass.set_click_through(true)
+	_apply_overlay_render_gate()
 	win_config.show()
-	_log.i("config mode: overlay hidden + passthrough; config shown")
+	_log.i("config mode: overlay %s + passthrough; config shown" % ("live" if overlay_active else "inactive"))
 
 
 ## Overlay mode: the transparent, click-through desktop overlay; config hidden.
-## Entered when the config menu is closed.
+## Entered when the config menu is closed (win_config.close_requested); the
+## first time, this is what activates the overlay (see overlay_gate).
 func enter_overlay_mode() -> void:
 	win_config.hide()
 	btn_floating_menu.show()
 	display.start()
 	mouse_tracker.is_active = true
+	_activate_overlay()
 
 
 # The signal source for cheer events: the nivek relay when it is configured

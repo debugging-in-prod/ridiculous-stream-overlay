@@ -5,6 +5,11 @@
 # interactive (their rects become input regions / disable passthrough), so
 # nothing built here joins that group, and every Control gets
 # MOUSE_FILTER_IGNORE so it never swallows mouse input either.
+#
+# Overlay gate rule: nothing built here may appear before the config window is
+# first closed. Gate the event that triggers a one-shot element with
+# RS.overlay_gate(kind), and draw state widgets only while RS.overlay_active
+# (redraw on RS.overlay_activated). See the OVERLAY GATE notes in RSMain.gd.
 class_name RSOnScreen
 
 

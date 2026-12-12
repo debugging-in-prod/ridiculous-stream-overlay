@@ -295,6 +295,11 @@ func _build_thanks_controls() -> void:
 	btn_thanks_preview.name = &"btn_thanks_preview"
 	btn_thanks_preview.text = "Preview"
 	btn_thanks_preview.pressed.connect(_on_btn_thanks_preview_pressed)
+	# The overlay draws nothing until this window is closed the first time
+	# (RSMain overlay gate), so Preview is only offered from then on.
+	_refresh_thanks_preview()
+	if not RS.overlay_activated.is_connected(_refresh_thanks_preview):
+		RS.overlay_activated.connect(_refresh_thanks_preview)
 	row_pos.add_child(_thanks_caption("Position"))
 	row_pos.add_child(opt_thanks_position)
 	row_pos.add_child(btn_thanks_preview)
@@ -445,10 +450,19 @@ func _on_sp_thanks_min_bits_changed(value: float) -> void:
 	RS.mark_settings_dirty()
 
 
-## Shows a sample banner on the overlay (even when the banner is off).
+## Shows a sample banner on the overlay (even when the banner is off). Not
+## before the overlay is active (the button is disabled until then).
 func _on_btn_thanks_preview_pressed() -> void:
-	if RS.thanks:
+	if RS.thanks and RS.overlay_active:
 		RS.thanks.preview()
+
+
+func _refresh_thanks_preview() -> void:
+	if btn_thanks_preview == null:
+		return
+	btn_thanks_preview.disabled = not RS.overlay_active
+	btn_thanks_preview.tooltip_text = "Shows a sample banner on the overlay." if RS.overlay_active \
+		else "Available once this window has been closed and the overlay is running."
 #endregion
 
 
