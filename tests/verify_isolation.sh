@@ -3,11 +3,17 @@
 #   1. isolation_check  (res://tests/isolation_check.tscn, ISOLATION_OK)
 #   2. laser_stress     (res://tests/laser_stress.tscn, STRESS_OK)
 #   3. smoke suite      (res://tests/smoke_all.tscn, SMOKE_ALL_OK)
-# Each step goes through tests/run_smoke.sh, which supplies the throwaway user
+#   4-9. upgrade and stale import cache checks through tests/run_upgrade.sh
+#      (pass line "run_upgrade: PASS (<case>)"):
+#      4 upgrade_preserve, 5 upgrade_corrupt, 6 upgrade_wrong_type,
+#      7 stale_cache_dry_run, 8 stale_cache_repair, 9 stale_cache_no_godot.
+# Steps 1-3 go through tests/run_smoke.sh, which supplies the throwaway user
 # data dir, clears the relay env vars inside the Godot environment and checks
 # the pass marker under a watchdog. The test scenes apply the in-process stubs
-# (tests/test_isolation.gd, smoke_all.gd). This script adds the preconditions
-# and the sequencing; it does not duplicate those protections.
+# (tests/test_isolation.gd, smoke_all.gd). Steps 4-9 use tests/run_upgrade.sh,
+# which does the same for the upgrade fixture and scratch checkout copies.
+# This script adds the preconditions and the sequencing; it does not duplicate
+# those protections.
 #
 # Usage:
 #   tests/verify_isolation.sh /path/to/godot
@@ -17,7 +23,9 @@
 # Environment (optional):
 #   VERIFY_LOG_DIR  directory for the logs (default: a new temp dir, printed).
 #                   Must not exist yet or must be empty.
-#   SMOKE_TIMEOUT   passed through to run_smoke.sh (watchdog seconds per step).
+#   SMOKE_TIMEOUT   passed through to run_smoke.sh / run_upgrade.sh (watchdog
+#                   seconds per step; run_upgrade.sh has longer defaults for
+#                   the repair steps, see its header).
 #
 # Refuses to run (exit 2):
 #   - on co1n (the streaming PC; its Godot can touch the real overlay data),
@@ -58,7 +66,8 @@ fi
 # Clear relay config and wrapper overrides for every child process. run_smoke.sh
 # clears the relay vars again inside the Godot environment.
 unset NIVEK_DEVICE_TOKEN NIVEK_RELAY_URL RSO_SMOKE_DATA_DIR GODOT \
-	SMOKE_SCENE SMOKE_MARKER SMOKE_LOG SMOKE_KEEP_DATA
+	SMOKE_SCENE SMOKE_MARKER SMOKE_LOG SMOKE_KEEP_DATA \
+	RSO_BOOT_REPAIR_DRY_RUN RSO_BOOT_REPAIRED RSO_UPGRADE_CASE RSO_UPGRADE_DATA_DIR
 
 if [[ -n "${VERIFY_LOG_DIR:-}" ]]; then
 	LOG_DIR="$VERIFY_LOG_DIR"
@@ -88,8 +97,11 @@ DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null | wc
 
 # --- Steps --------------------------------------------------------------------
 
-STEPS=(isolation_check laser_stress smoke_all)
-declare -A RESULT=([isolation_check]="not run" [laser_stress]="not run" [smoke_all]="not run")
+UPGRADE_STEPS=(upgrade_preserve upgrade_corrupt upgrade_wrong_type
+	stale_cache_dry_run stale_cache_repair stale_cache_no_godot)
+STEPS=(isolation_check laser_stress smoke_all "${UPGRADE_STEPS[@]}")
+declare -A RESULT=()
+for s in "${STEPS[@]}"; do RESULT[$s]="not run"; done
 declare -A LOGS=()
 
 summary() {
@@ -101,7 +113,7 @@ summary() {
 	echo "  logs:     $LOG_DIR"
 	local s
 	for s in "${STEPS[@]}"; do
-		printf '  %-16s %s%s\n' "$s" "${RESULT[$s]}" "${LOGS[$s]:+  (${LOGS[$s]})}"
+		printf '  %-20s %s%s\n' "$s" "${RESULT[$s]}" "${LOGS[$s]:+  (${LOGS[$s]})}"
 	done
 	echo "  scope:    nivek relay and Twitch startup only; other network paths are unaudited"
 }
@@ -137,6 +149,24 @@ run_step() {
 	RESULT[$name]="PASS"
 }
 
+# run_upgrade_step CASE NN : runs one tests/run_upgrade.sh case (the step is
+# named after the case). Its pass line is "run_upgrade: PASS (<case>)".
+run_upgrade_step() {
+	local name="$1" n="$2"
+	local log="$LOG_DIR/$n-$name.log"
+	LOGS[$name]="$log"
+	echo
+	echo "verify_isolation: step $n: $name"
+	SMOKE_LOG="$log" bash "$SCRIPT_DIR/run_upgrade.sh" "$GODOT_BIN" "$name"
+	local rc=$?
+	if (( rc != 0 )); then
+		RESULT[$name]="FAIL (run_upgrade.sh exit $rc)"
+		summary
+		exit "$rc"
+	fi
+	RESULT[$name]="PASS"
+}
+
 fail_step() {
 	RESULT[$1]="FAIL ($2)"
 	summary
@@ -164,6 +194,24 @@ run_step smoke_all res://tests/smoke_all.tscn SMOKE_ALL_OK 03
 if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 	fail_step smoke_all "SMOKE FAIL line(s) in log"
 fi
+
+# 4-9. User settings survive an update, an unreadable settings.tres is never
+# overwritten, and a stale or missing class cache is repaired instead of
+# half-starting. run_upgrade.sh prints its pass line to stdout only; also
+# require the marker lines in each step log.
+n=4
+for s in "${UPGRADE_STEPS[@]}"; do
+	run_upgrade_step "$s" "$(printf '%02d' "$n")"
+	case "$s" in
+		upgrade_*) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
+			|| fail_step "$s" "UPGRADE_OK missing" ;;
+		stale_cache_dry_run) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=\[RSGoalUnlock, RSThanks\] action=' \
+			|| fail_step "$s" "RSBOOT decision line missing" ;;
+		stale_cache_*) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=' \
+			|| fail_step "$s" "RSBOOT decision line missing" ;;
+	esac
+	n=$((n + 1))
+done
 
 summary
 echo "verify_isolation: PASS"

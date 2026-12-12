@@ -1,0 +1,262 @@
+# Upgrade / settings-preservation check. Boots the real RS autoload on user
+# data staged by tests/run_upgrade.sh from tests/fixtures/upgrade_v1 (the
+# previous release's format, dummy values only), forces saves through the real
+# paths and re-reads settings.tres from disk.
+#
+# RSO_UPGRADE_CASE selects what is checked:
+#   preserve    every fixture key is loaded, shown in the config window and
+#               still on disk with its fixture value after a debounced save and
+#               a close-request save (new fields may be added).
+#   corrupt     settings.tres is garbage text,
+#   wrong_type  settings.tres is a valid resource that is not an RSSettings:
+#               the save block is on, a backup copy exists with the same bytes,
+#               the config window shows the warning, and the debounced save, the
+#               close-request save and a direct save are all refused with the
+#               file unchanged.
+# RSO_UPGRADE_DATA_DIR is the data folder settings.ini points at.
+#
+# Byte-level checks of the other files (settings.ini, auth.conf,
+# encryption_key.cfg, cursor, backup) are done by the wrapper after Godot exits.
+#
+# Prints one "UPGRADE <name> OK|FAIL <detail>" line per check, then UPGRADE_OK
+# (exit 0) or UPGRADE_FAIL (exit 1). Run it through the wrapper only:
+#   tests/run_upgrade.sh <godot> upgrade_preserve
+#
+# Offline: the fixture itself keeps Twitch (empty redirect_url) and the relay
+# (empty nivek_relay_url) off, so nothing is blanked in memory (that would be
+# written by the forced saves). The relay env vars are unset and its
+# nivek_relay.env cache is pinned empty, as in tests/test_isolation.gd.
+extends Node
+
+const Isolation := preload("res://tests/test_isolation.gd")
+const FIXTURE_SETTINGS := "res://tests/fixtures/upgrade_v1/data/settings.tres"
+const BOOT_TIMEOUT_S := 20.0
+const CASES: Array[String] = ["preserve", "corrupt", "wrong_type"]
+
+var _failures := 0
+var _count := 0
+var _case := ""
+
+
+func _ready() -> void:
+	# RSBoot is repairing the import cache and restarting (or failing): this
+	# process only exits. The restarted process runs the checks.
+	var boot: Node = get_node_or_null(^"/root/RSBoot")
+	if boot != null and boot.get(&"boot_ok") == false:
+		return
+	_case = OS.get_environment("RSO_UPGRADE_CASE")
+	print("UPGRADE case=%s" % _case)
+	# Everything up to the first await runs before RS starts the relay (one
+	# frame from now, RSMain.start_everything).
+	for key in Isolation.RELAY_ENV_VARS:
+		OS.unset_environment(key)
+	RS.child_entered_tree.connect(func(node: Node) -> void:
+		if node is RSNivekRelay:
+			node._env_cache = {}
+			node._env_loaded = true
+	)
+	var started := [false]
+	RS.all_started.connect(func(): started[0] = true, CONNECT_ONE_SHOT)
+	_report("isolated", Isolation.is_isolated(), "user data dir '%s' is not inside RSO_SMOKE_DATA_DIR; use tests/run_upgrade.sh" % OS.get_user_data_dir())
+	_report("clean_checkout", not FileAccess.file_exists("res://nivek_relay.env"), "res://nivek_relay.env exists; use a checkout without it")
+	_report("case", _case in CASES, "RSO_UPGRADE_CASE must be one of %s" % [CASES])
+	if _failures > 0:
+		_finish()
+		return
+	_run.call_deferred(started)
+
+
+func _run(started: Array) -> void:
+	var booted: bool = await _until(func(): return started[0], BOOT_TIMEOUT_S)
+	_report("boot", booted, "RS.all_started not emitted within %.0f s" % BOOT_TIMEOUT_S)
+	if not booted:
+		_finish()
+		return
+	await _frames(2)
+	var relay: RSNivekRelay = RS.nivek_relay
+	var inert: bool = relay != null and not relay.is_enabled() and relay._ws == null \
+		and not RS.twitcher.is_ready and not RS.twitcher.is_connected_to_twitch
+	_report("network_inert", inert, "relay or Twitch started")
+	var expected_dir := OS.get_environment("RSO_UPGRADE_DATA_DIR")
+	_report("data_dir_from_settings_ini", _same_path(RSSettings.data_dir, expected_dir),
+		"RSSettings.data_dir='%s' expected '%s'" % [RSSettings.data_dir, expected_dir])
+	if _case == "preserve":
+		await _check_preserve()
+	else:
+		await _check_blocked()
+	_finish()
+
+
+func _check_preserve() -> void:
+	var expected := _fixture_values()
+	_report("fixture_parsed", expected.size() >= 15 and expected.has("client_secret"), "parsed %d keys from %s" % [expected.size(), FIXTURE_SETTINGS])
+	var loader: RSLoader = RS.loader
+	_report("save_not_blocked", not loader.is_settings_save_blocked(), loader.settings_save_block_reason)
+	var mem_bad := _diff(RS.settings, expected)
+	_report("loaded_in_memory", mem_bad.is_empty(), "differs: %s" % ", ".join(mem_bad))
+
+	# The #48 symptom: the config window showed an empty token field.
+	var wc: RSWinConfig = RS.win_config
+	var token_shown: bool = wc.ln_device_token.text == str(expected.get("nivek_device_token", "?"))
+	_report("ui_token_field", token_shown, "device token field does not show the fixture token (length %d)" % wc.ln_device_token.text.length())
+	_report("ui_broadcaster", wc.lb_twitch_login.text.contains(str(expected.get("broadcaster_name", "?"))), "lb_twitch_login='%s'" % wc.lb_twitch_login.text)
+	_report("ui_no_warning", wc.lb_settings_warning != null and not wc.lb_settings_warning.visible, "settings warning is visible")
+
+	var path := RSSettings.get_settings_filepath()
+	# Real debounced save, through a UI handler. thanks_min_bits is newer than
+	# the fixture format and not in it: it proves the file was rewritten and
+	# that new fields sit next to the old ones.
+	wc._on_sp_thanks_min_bits_changed(7)
+	var pending: bool = RS._settings_dirty
+	await _wait(RS.SETTINGS_SAVE_DELAY_S + 0.5)
+	var flushed: bool = not RS._settings_dirty
+	var after_debounce := _reload(path)
+	var bad1 := _diff(after_debounce, expected)
+	var new_field1: bool = after_debounce != null and after_debounce.thanks_min_bits == 7
+	_report("debounced_save_preserves", pending and flushed and new_field1 and bad1.is_empty(),
+		"pending=%s flushed=%s new_field_written=%s differs: %s" % [pending, flushed, new_field1, ", ".join(bad1)])
+
+	# Close-request save (window X / Alt+F4 path), invoked on RS directly so
+	# the test keeps running.
+	wc._on_sp_thanks_min_bits_changed(9)
+	RS.notification(NOTIFICATION_WM_CLOSE_REQUEST)
+	var flushed2: bool = not RS._settings_dirty
+	var after_close := _reload(path)
+	var bad2 := _diff(after_close, expected)
+	var new_field2: bool = after_close != null and after_close.thanks_min_bits == 9
+	_report("close_request_save_preserves", flushed2 and new_field2 and bad2.is_empty(),
+		"flushed=%s new_field_written=%s differs: %s" % [flushed2, new_field2, ", ".join(bad2)])
+	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
+	print("UPGRADE saves_ok")
+
+
+func _check_blocked() -> void:
+	var loader: RSLoader = RS.loader
+	var path := RSSettings.get_settings_filepath()
+	var at_boot := FileAccess.get_file_as_bytes(path)
+	_report("unreadable_detected", loader.last_load_unreadable, "load_settings did not flag settings.tres as unreadable")
+	_report("save_blocked", loader.is_settings_save_blocked(), "no save block")
+	var backup: String = loader.settings_backup_path
+	var backup_ok: bool = not backup.is_empty() and backup.get_base_dir() == path.get_base_dir() \
+		and backup.get_file().begins_with("settings.tres.unreadable-") \
+		and FileAccess.get_file_as_bytes(backup) == at_boot
+	_report("backup_copy", backup_ok, "backup='%s'" % backup)
+	var wc: RSWinConfig = RS.win_config
+	var warn: Label = wc.lb_settings_warning
+	var warn_ok: bool = warn != null and warn.visible and warn.text.contains(path) \
+		and (backup.is_empty() or warn.text.contains(backup))
+	_report("ui_warning", warn_ok, "warning label missing, hidden or without the paths")
+
+	var refused0: int = loader.settings_saves_refused
+	# Debounced save after a UI change.
+	wc._on_sp_thanks_min_bits_changed(7)
+	await _wait(RS.SETTINGS_SAVE_DELAY_S + 0.5)
+	var refused_debounce: bool = loader.settings_saves_refused == refused0 + 1 and RS._settings_dirty
+	_report("debounced_save_refused", refused_debounce, "refused=%d (was %d) dirty=%s" % [loader.settings_saves_refused, refused0, RS._settings_dirty])
+	# Close-request save.
+	RS.notification(NOTIFICATION_WM_CLOSE_REQUEST)
+	_report("close_request_save_refused", loader.settings_saves_refused == refused0 + 2, "refused=%d" % loader.settings_saves_refused)
+	# Direct save (what RS.quit(), Save & Reconnect and Connect call).
+	RS.save_settings()
+	_report("direct_save_refused", loader.settings_saves_refused == refused0 + 3, "refused=%d" % loader.settings_saves_refused)
+	_report("file_unchanged", FileAccess.get_file_as_bytes(path) == at_boot, "settings.tres changed")
+	_report("no_tmp_written", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres was written")
+	print("UPGRADE saves_refused=%d" % loader.settings_saves_refused)
+
+
+# ============================== helpers =======================================
+## key -> value for every property in the fixture's [resource] section (the
+## pristine copy in the repo, not the staged one).
+func _fixture_values() -> Dictionary:
+	var out: Dictionary = {}
+	var in_resource := false
+	for raw: String in FileAccess.get_file_as_string(FIXTURE_SETTINGS).split("\n"):
+		var line := raw.strip_edges()
+		if line.begins_with("["):
+			in_resource = line == "[resource]"
+			continue
+		var eq := line.find(" = ")
+		if not in_resource or eq < 0:
+			continue
+		var key := line.substr(0, eq)
+		if key != "script":
+			out[key] = str_to_var(line.substr(eq + 3))
+	return out
+
+
+## Keys whose value in `s` differs from `expected` (names only, no values).
+func _diff(s: RSSettings, expected: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	if s == null:
+		out.append("<settings.tres did not load as RSSettings>")
+		return out
+	for key: String in expected:
+		if not _same(s.get(key), expected[key]):
+			out.append(key)
+	return out
+
+
+func _same(a: Variant, b: Variant) -> bool:
+	if a is Array and b is Array:
+		if a.size() != b.size():
+			return false
+		for i in a.size():
+			if not _same(a[i], b[i]):
+				return false
+		return true
+	if typeof(a) == TYPE_FLOAT or typeof(b) == TYPE_FLOAT:
+		return typeof(a) in [TYPE_FLOAT, TYPE_INT] and typeof(b) in [TYPE_FLOAT, TYPE_INT] \
+			and is_equal_approx(float(a), float(b))
+	if (a is String or a is StringName) and (b is String or b is StringName):
+		return String(a) == String(b)
+	return typeof(a) == typeof(b) and a == b
+
+
+func _same_path(a: String, b: String) -> bool:
+	var x := a.replace("\\", "/").trim_suffix("/")
+	var y := b.replace("\\", "/").trim_suffix("/")
+	if OS.get_name() == "Windows":
+		return not y.is_empty() and x.to_lower() == y.to_lower()
+	return not y.is_empty() and x == y
+
+
+## settings.tres as it is on disk now (bypasses the resource cache).
+func _reload(path: String) -> RSSettings:
+	var res: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	return res as RSSettings
+
+
+func _until(cond: Callable, timeout_s: float) -> bool:
+	var deadline := Time.get_ticks_msec() + int(timeout_s * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		if cond.call():
+			return true
+		await get_tree().process_frame
+	return cond.call()
+
+
+func _frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
+
+
+func _wait(seconds: float) -> void:
+	await get_tree().create_timer(seconds).timeout
+
+
+func _report(check: String, ok: bool, detail: String = "") -> void:
+	_count += 1
+	if not ok:
+		_failures += 1
+	print("UPGRADE %s %s %s" % [check, "OK" if ok else "FAIL", "" if ok else detail])
+
+
+func _finish() -> void:
+	if _failures == 0 and _count > 0:
+		print("UPGRADE summary: %d checks OK (case %s)" % [_count, _case])
+		print("UPGRADE_OK")
+		get_tree().quit(0)
+	else:
+		print("UPGRADE summary: %d of %d checks FAILED (case %s)" % [_failures, _count, _case])
+		print("UPGRADE_FAIL")
+		get_tree().quit(1)

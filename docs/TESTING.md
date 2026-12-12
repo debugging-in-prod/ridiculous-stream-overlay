@@ -1,15 +1,16 @@
 # Testing
 
-There are three automated headless tests and one manual checklist:
+There are four automated headless tests and one manual checklist:
 
 | Test | What it covers | Pass marker | Typical time |
 |---|---|---|---|
 | `tests/smoke_all.tscn` | Every headless-testable feature in [FEATURES.md](FEATURES.md): one `SMOKE <name> OK\|FAIL <detail>` line per feature | `SMOKE_ALL_OK` | ~30 s |
 | `tests/laser_stress.tscn` | Regression test for the beans + laser physics hang (issue #9 / PR #10) | `STRESS_OK` | ~30 s |
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
+| `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
-All three automated tests boot the real `RS` autoload (`rs_main.tscn`). The
+All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
 isolation comes from two places:
 
 - **The wrapper** (`tests/run_smoke.sh`, `tests/run_smoke.ps1`) gives each run
@@ -212,8 +213,10 @@ prefer the wrapper.
 ### Verification sequence on a Linux test machine
 
 `tests/verify_isolation.sh` runs `isolation_check`, `laser_stress` and the
-smoke suite in that order, each through `tests/run_smoke.sh`, and stops at the
-first failure. Use it on a machine other than co1n, from a fresh clone:
+smoke suite in that order, each through `tests/run_smoke.sh`, then the six
+upgrade and stale-cache cases through `tests/run_upgrade.sh` (steps 04-09, see
+[below](#upgrade-and-stale-import-cache-tests)), and stops at the first
+failure. Use it on a machine other than co1n, from a fresh clone:
 
 ```bash
 git clone https://github.com/debugging-in-prod/ridiculous-stream-overlay.git rso-verify
@@ -231,11 +234,15 @@ What it adds on top of the wrapper:
 - Requires each `ISOLATION … OK` line, including the positive control
   `control_connects`, the `STRESS: relay and Twitch inert` line, and no
   `SMOKE … FAIL` line, on top of the pass markers.
+- Requires `UPGRADE_OK` in the `upgrade_*` logs and the `RSBOOT missing=`
+  decision line in the `stale_cache_*` logs, on top of `run_upgrade.sh`'s
+  own checks.
 - Writes one log per step (`00-godot-version.log`, `01-isolation_check.log`,
-  `02-laser_stress.log`, `03-smoke_all.log`) to a new temp dir, or to
-  `VERIFY_LOG_DIR` if set (must be empty). It ends with a summary: commit,
-  Godot version, platform and each step's result. Exit code is 0 only if all
-  three steps pass; otherwise nonzero, and later steps are not run.
+  `02-laser_stress.log`, `03-smoke_all.log`, `04-upgrade_preserve.log` ...
+  `09-stale_cache_no_godot.log`) to a new temp dir, or to `VERIFY_LOG_DIR` if
+  set (must be empty). It ends with a summary: commit, Godot version, platform
+  and each step's result. Exit code is 0 only if all nine steps pass;
+  otherwise nonzero, and later steps are not run.
 
 Like the tests themselves, it covers the nivek relay and Twitch startup only.
 A pass does not show the app is fully offline (see **Scope** above). Linux
@@ -272,6 +279,61 @@ process tree (`taskkill /T /F`).
 
 > `run_smoke.ps1` hasn't been run yet. It was written on Linux without
 > PowerShell available. Please report the first Windows run, pass or fail.
+
+## Upgrade and stale import cache tests
+
+Every change must keep existing user settings across an update: no reset to
+defaults, and a migration when the format or the location changes. These
+cases prove it for the previous release's data and cover issue #48 (a stale
+`.godot/` class cache after a pull).
+
+`tests/run_upgrade.sh /path/to/godot CASE` (Linux, explicit binary path,
+refuses on co1n and with `nivek_relay.env`). Same watchdog, log
+(`SMOKE_LOG`), `SMOKE_KEEP_DATA` and exit codes as `run_smoke.sh`. Each run
+gets a throwaway `XDG_DATA_HOME` (= `RSO_SMOKE_DATA_DIR`) under
+`${XDG_CACHE_HOME:-~/.cache}`.
+
+The fixture `tests/fixtures/upgrade_v1/` is the user data the previous release
+wrote (44d70fa format, fake dummy values only; see its README): `settings.ini`
+pointing at a separate data folder whose path has a space (the split layout),
+`settings.tres` with the credentials and a set of non-default values,
+`auth.conf`, `encryption_key.cfg` and `nivek_relay_cursor.txt`. The wrapper
+copies it in before Godot starts. Nothing is blanked in memory: the fixture's
+empty `redirect_url` stops `RSTwitcher.start()` and its empty
+`nivek_relay_url` keeps the relay disabled; the scene pins the relay's
+`nivek_relay.env` cache empty.
+
+| Step | CASE | What it does | Passes when |
+|---|---|---|---|
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after both saves (new fields may be added); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` replaced (new inode) and holding the fixture credentials, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 05 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
+| 06 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 05. |
+| 07 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
+| 08 | `stale_cache_repair` | Same scratch copy plus the fixture, real run (watchdog `UPGRADE_REPAIR_TIMEOUT`, default 300 s). RSBoot imports and restarts; the restarted process runs in its own session but keeps the stdout pipe, so the wrapper sees both. | In order: the decision line, `RSBOOT import exit=`, `RSBOOT repaired: restarting`, `RSBOOT ok ... after_repair=1`, `UPGRADE_OK`; first process exit 0; no `SCRIPT ERROR` after the restart; the classes are back in the cache; the 04 file checks. Non-editor build: exit 3, the error text, RS never started. |
+| 09 | `stale_cache_no_godot` | Like 08 with `.godot/` removed from the copy, so the repair is a full import (watchdog `UPGRADE_NO_GODOT_TIMEOUT`, default 900 s). | As 08; the decision line lists the stripped classes and `RSMain` among many. |
+
+The wrapper kills any Godot it started that is still alive at the end (pids
+from the `RSBOOT` lines, checked against the binary).
+
+Run one case, or all of `verify_isolation.sh`:
+
+```bash
+tests/run_upgrade.sh /path/to/godot upgrade_preserve
+SMOKE_KEEP_DATA=1 tests/run_upgrade.sh /path/to/godot stale_cache_repair   # keep the temp dir
+tests/verify_isolation.sh /path/to/godot
+```
+
+Windows: `tests\run_upgrade.ps1 GODOT CASE` runs `upgrade_preserve`,
+`upgrade_corrupt`, `upgrade_wrong_type` and `stale_cache_dry_run` the same way
+(`APPDATA` isolation, not run yet). The repair cases are Linux only: on
+Windows the restarted process doesn't share the console output. By hand, in a
+scratch copy of the checkout with a stripped cache and a throwaway `APPDATA`,
+run the editor binary with `--path <copy>` and check that a second Godot
+window opens after the import and the app starts normally.
+
+`RSBoot` details: `classes/RSBoot.gd` header. Settings block details:
+`RSLoader.quarantine_unreadable_settings` and README → Settings and local
+data.
 
 ## How the smoke test works
 
