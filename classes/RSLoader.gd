@@ -16,6 +16,8 @@ var _profile_pic_cache_dir: String:
 ## never overwrites them with defaults. Set by RSMain.load_settings() at boot
 ## (block_settings_save / quarantine_unreadable_settings) and kept until restart.
 var settings_save_block_reason: String = ""
+## True once quarantine_unreadable_settings() ran (settings.tres unreadable).
+var settings_quarantined: bool = false
 ## Backup copy of an unreadable settings.tres ("" if none could be written).
 var settings_backup_path: String = ""
 ## Saves refused because of the block (read by the config window and tests).
@@ -141,6 +143,7 @@ func block_settings_save(reason: String) -> void:
 ## defaults now in memory never replace the user's settings.
 func quarantine_unreadable_settings() -> void:
 	var path := RSSettings.get_settings_filepath()
+	settings_quarantined = true
 	settings_backup_path = _backup_unreadable_settings(path)
 	if settings_backup_path.is_empty():
 		block_settings_save("%s could not be read (no backup copy could be written)" % path)

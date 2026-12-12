@@ -222,7 +222,7 @@ func refresh_settings_warning() -> void:
 		lb_settings_warning.text = ""
 		lb_settings_warning.hide()
 		return
-	if loader.last_load_unreadable:
+	if loader.settings_quarantined:
 		var backup: String = loader.settings_backup_path
 		lb_settings_warning.text = "Your settings file could not be read. It was not changed, and nothing will be saved until you restart.\nFile: %s\n%s\nFix or restore the file (or delete it to start fresh), then restart the overlay." % [
 			RSSettings.get_settings_filepath(),
