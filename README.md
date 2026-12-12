@@ -87,6 +87,16 @@ holds `settings.tres`, user records, summaries, caches and custom media
 folders. Back it up before experimenting. `settings.tres` can contain
 credentials, so never commit or share it.
 
+If `settings.tres` exists but can't be read (damaged, or not a settings
+file), the overlay starts with default settings but never overwrites the
+file. It writes a copy next to it, `settings.tres.unreadable-<UTC time>`,
+saves nothing for the rest of the session, and shows a warning at the top of
+the config window. Fix or restore the file (or delete it to start fresh),
+then restart. The same save block, without a copy, applies when
+`settings.ini` can't be read or names a folder that can't be used.
+`settings.ini` itself is only written when it doesn't hold the data folder
+yet.
+
 Media you add (sounds, videos, custom beans) stays on your PC. Godot plays
 WAV, Ogg Vorbis and MP3 audio, and Ogg Theora (`.ogv`) video. Convert other
 video formats yourself, for example

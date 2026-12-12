@@ -60,6 +60,9 @@ var wheel_of_random: RSWheelOfRandom
 const SETTINGS_SAVE_DELAY_S := 0.75
 var _settings_dirty := false
 var _tmr_settings_save: Timer
+# Set by load_settings() when settings.ini could not be read or its data_dir
+# could not be used: settings.ini is then never written this session.
+var _settings_ini_locked := false
 
 @onready var pnls_to_start: Array[Control] = [
 	pnl_chat,
@@ -258,10 +261,20 @@ func load_settings():
 	if FileAccess.file_exists(RSSettings._CONFIG_PATH):
 		var error := RSSettings._config.load(RSSettings._CONFIG_PATH)
 		if OK == error:
-			RSSettings.data_dir = RSSettings._config.get_value("RSSettings", "data_dir", OS.get_user_data_dir())
+			var stored := str(RSSettings._config.get_value("RSSettings", "data_dir", OS.get_user_data_dir()))
+			RSSettings.data_dir = stored
+			if RSSettings.data_dir != stored:
+				# The setter rejected it (not an absolute path, or the folder could
+				# not be created), so we would be looking at the wrong folder.
+				_settings_ini_locked = true
+				loader.block_settings_save("the data folder in %s could not be used: '%s'" % [ProjectSettings.globalize_path(RSSettings._CONFIG_PATH), stored])
 			_log.i("Data folder: %s" %RSSettings.data_dir)
 		else:
 			_log.e("Failed to load global configuration from %s: %d" % [RSSettings._CONFIG_PATH, error])
+			# The data folder it points to is unknown: never rewrite it, and save
+			# nothing into the default folder this session.
+			_settings_ini_locked = true
+			loader.block_settings_save("%s could not be read (error %d)" % [ProjectSettings.globalize_path(RSSettings._CONFIG_PATH), error])
 	else:
 		var error := RSSettings._config.save(RSSettings._CONFIG_PATH)
 		if error != OK:
@@ -269,6 +282,10 @@ func load_settings():
 
 	_log.i("Loading settings from %s..." % RSSettings.data_dir)
 	settings = loader.load_settings(settings)
+	if loader.last_load_unreadable:
+		# settings.tres exists but could not be read, and the defaults are now in
+		# memory: keep the file, back it up and refuse every save this session.
+		loader.quarantine_unreadable_settings()
 
 
 func save_settings():
@@ -277,9 +294,12 @@ func save_settings():
 	_settings_dirty = false
 	if _tmr_settings_save:
 		_tmr_settings_save.stop()
-	_log.i("Saving data dir in settings.ini...")
-	RSSettings._config.set_value("RSSettings", "data_dir", RSSettings.data_dir)
-	RSSettings._config.save(RSSettings._CONFIG_PATH)
+	# settings.ini is written only when it doesn't hold data_dir yet (first run),
+	# and never once it failed to load or held a folder we couldn't use.
+	if not _settings_ini_locked and str(RSSettings._config.get_value("RSSettings", "data_dir", "")) != RSSettings.data_dir:
+		_log.i("Saving data dir in settings.ini...")
+		RSSettings._config.set_value("RSSettings", "data_dir", RSSettings.data_dir)
+		RSSettings._config.save(RSSettings._CONFIG_PATH)
 	_log.i("Saving settings...")
 	if loader.save_settings() != OK:
 		_settings_dirty = true

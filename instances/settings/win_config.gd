@@ -55,6 +55,9 @@ func start() -> void:
 	ck_event_alerts.set_pressed_no_signal(RS.settings.event_alerts_enabled)
 	ck_slots_widget.set_pressed_no_signal(RS.settings.slots_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
+	# Before the thanks rows: their _fit_height_to_content() measures two frames
+	# later, so the warning's height is included.
+	_build_settings_warning()
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
@@ -183,6 +186,51 @@ func _on_ck_kevin_channel_extras_toggled(toggled_on: bool) -> void:
 
 func _on_btn_debug_pressed() -> void:
 	RS.debug_view.visible = !RS.debug_view.visible
+#endregion
+
+
+#region Settings warning
+# Built in code at the top of the window. Visible only when RSLoader blocked
+# settings saves at boot (settings.tres or settings.ini could not be read, see
+# RSMain.load_settings), so the user knows their file was kept and why their
+# saved values are missing.
+## Pre-layout estimate of the warning's height (about five wrapped lines).
+const SETTINGS_WARNING_EXTRA_H := 120
+var lb_settings_warning: Label
+
+
+func _build_settings_warning() -> void:
+	if lb_settings_warning != null:
+		return
+	var vb := lb_twitch_login.get_parent() as Container
+	lb_settings_warning = Label.new()
+	lb_settings_warning.name = &"lb_settings_warning"
+	lb_settings_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lb_settings_warning.add_theme_color_override(&"font_color", Color(1.0, 0.55, 0.35))
+	vb.add_child(lb_settings_warning)
+	vb.move_child(lb_settings_warning, 0)
+	refresh_settings_warning()
+	if lb_settings_warning.visible:
+		size.y += SETTINGS_WARNING_EXTRA_H
+
+
+func refresh_settings_warning() -> void:
+	if lb_settings_warning == null:
+		return
+	var loader: RSLoader = RS.loader
+	if not loader.is_settings_save_blocked():
+		lb_settings_warning.text = ""
+		lb_settings_warning.hide()
+		return
+	if loader.last_load_unreadable:
+		var backup: String = loader.settings_backup_path
+		lb_settings_warning.text = "Your settings file could not be read. It was not changed, and nothing will be saved until you restart.\nFile: %s\n%s\nFix or restore the file (or delete it to start fresh), then restart the overlay." % [
+			RSSettings.get_settings_filepath(),
+			("Backup copy: %s" % backup) if not backup.is_empty() else "A backup copy could not be written.",
+		]
+	else:
+		lb_settings_warning.text = "Your settings could not be loaded (%s). Your files were not changed, and nothing will be saved until you restart. Fix the file, then restart the overlay." % loader.settings_save_block_reason
+	lb_settings_warning.show()
 #endregion
 
 
