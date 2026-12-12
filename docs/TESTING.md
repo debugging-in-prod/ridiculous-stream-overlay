@@ -743,10 +743,16 @@ These run right after `settings_obs_port_invalid`, before anything closes the
 config window, because they need the overlay still inactive (startup rule, see
 the OVERLAY GATE notes in `RSMain.gd`). They end with the overlay active.
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
-  hidden, empty and **not** a child of the content VBox, and "Twitch chat:" is
-  the first visible row at y 0, so nothing reserves an empty band under the
-  title bar. The warning case (shown, first row) is `ui_warning` in the
-  `upgrade_corrupt` / `upgrade_wrong_type` steps.
+  hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
+  the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render
+  puts it at y -1, a rounding quirk of the fractional label height that main
+  has too), so nothing reserves an empty band under the title bar. The window
+  height after the late fit also matches the visible content: `natural_height`
+  equals `content_height()` (skipped only while the vertical scrollbar shows,
+  when rows may re-wrap) and `size.y` equals it capped to the usable screen
+  (all +-2 px), so no empty strip sits at the top or bottom of the window. The
+  warning case (shown, first row) is `ui_warning` in the `upgrade_corrupt` /
+  `upgrade_wrong_type` steps.
 - `startup_gate_closed`: right after boot (`RS.overlay_active` false, config
   shown, floating menu hidden) an active goal (seq-0 state frame, then progress
   175/500), a follow, a cheer with thanks on, a slots spin and a paid extension
@@ -770,8 +776,8 @@ the OVERLAY GATE notes in `RSMain.gd`). They end with the overlay active.
 Which assertion pins which bug: on 4441eec `startup_gate_closed` fails
 (`RS.overlay_active` does not exist and `goal_not_drawn` is false, since the bar
 was drawn on the first frame). `config_warning_band` fails on
-`warning_outside_container` (the label was child 0 of the VBox). Its y-0 part
-passes on 4441eec too, because hidden children take no space.
+`warning_outside_container` (the label was child 0 of the VBox). Its top-row and
+height parts pass on 4441eec too, because hidden children take no space.
 
 All 74 checks are expected to pass (74 `SMOKE` lines including `isolation`; the
 summary reads `SMOKE summary: 74 features OK`). That is the 69 from before plus

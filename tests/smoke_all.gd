@@ -548,9 +548,14 @@ func _test_settings_obs_port_invalid() -> void:
 ## Settings warning band (bug: an empty band above "Twitch chat:"). Clean data
 ## dir, so there is no warning: the label exists but is hidden and NOT inside
 ## the content container, so it can't take layout space; "Twitch chat:" is the
-## first visible row, at the top of the container (y 0). The warning case
-## (visible, in the container, first row) is checked by upgrade_corrupt /
-## upgrade_wrong_type (ui_warning in tests/upgrade_check.gd).
+## first visible row, at the top of the container (|y| <= 2 px: a real 4.6.1
+## desktop render puts it at y -1, a pre-existing rounding quirk of the
+## fractional label height, same on main). The window height after the late
+## fit (_fit_height_to_content) matches the visible content: natural_height is
+## content_height() and size.y is that, capped to the usable screen when there
+## is one (all +-2 px), so no empty strip is left at the top or bottom.
+## The warning case (visible, in the container, first row) is checked by
+## upgrade_corrupt / upgrade_wrong_type (ui_warning in tests/upgrade_check.gd).
 func _test_config_warning_band() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
@@ -558,19 +563,36 @@ func _test_config_warning_band() -> void:
 	var warn: Label = wc.lb_settings_warning
 	var vb := wc.lb_twitch_login.get_parent() as Container
 	var no_block: bool = not RS.loader.is_settings_save_blocked()
-	var hidden: bool = warn != null and not warn.visible and warn.text.is_empty()
-	var out_of_layout: bool = warn != null and warn.get_parent() != vb
+	var hidden: bool = warn != null and not warn.is_visible_in_tree() and warn.text.is_empty()
+	var out_of_layout: bool = warn != null and warn.get_parent() != vb and not vb.is_ancestor_of(warn)
 	var first_visible: Control = null
 	for c in vb.get_children():
 		if c is Control and (c as Control).visible:
 			first_visible = c as Control
 			break
 	var login_first: bool = first_visible == wc.lb_twitch_login
-	var login_top: bool = is_zero_approx(wc.lb_twitch_login.position.y)
-	_report("config_warning_band", no_block and hidden and out_of_layout and login_first and login_top,
-		"no_save_block=%s warning_hidden=%s warning_outside_container=%s first_row=%s twitch_chat_y=%.1f" % [
+	var login_y: float = wc.lb_twitch_login.position.y
+	var login_top: bool = absf(login_y) <= 2.0
+	# Window height vs visible content (late fit ran long ago: boot + the
+	# settings checks above take several seconds).
+	var content_h: int = maxi(wc.content_height(), wc.min_size.y)
+	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
+	if DisplayServer.get_name() == "Wayland":
+		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
+	var has_screen: bool = usable.size.x > 0 and usable.size.y > 0
+	var deco_h: int = wc.get_size_with_decorations().y - wc.size.y
+	var natural: int = wc.natural_height
+	var expect_h: int = maxi(mini(natural, usable.size.y - deco_h), wc.min_size.y) if has_screen else natural
+	# Capped on a small screen, the vertical scrollbar narrows the rows and the
+	# autowrapped labels may re-wrap after the fit measured, so natural vs the
+	# current content is only compared when everything fits.
+	var vbar_visible: bool = wc.scr_config.get_v_scroll_bar().visible
+	var fit_ok: bool = natural > 0 and absi(wc.size.y - expect_h) <= 2 \
+		and (vbar_visible or absi(natural - content_h) <= 2)
+	_report("config_warning_band", no_block and hidden and out_of_layout and login_first and login_top and fit_ok,
+		"no_save_block=%s warning_hidden=%s warning_outside_container=%s first_row=%s twitch_chat_y=%.1f fit=%s(win_h %d expect %d natural %d content %d vbar %s)" % [
 		no_block, hidden, out_of_layout, str(first_visible.name) if first_visible != null else "none",
-		wc.lb_twitch_login.position.y])
+		login_y, fit_ok, wc.size.y, expect_h, natural, content_h, vbar_visible])
 
 
 func _gate_drop_delta(before: Dictionary, kind: StringName) -> int:
