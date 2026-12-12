@@ -190,10 +190,14 @@ func _on_btn_debug_pressed() -> void:
 
 
 #region Settings warning
-# Built in code at the top of the window. Visible only when RSLoader blocked
+# Built in code. Shown at the top of the window only when RSLoader blocked
 # settings saves at boot (settings.tres or settings.ini could not be read, see
 # RSMain.load_settings), so the user knows their file was kept and why their
 # saved values are missing.
+# With no warning the label is hidden AND kept out of the content container
+# (not a child of vb), so it can never reserve layout space: no empty band
+# above "Twitch chat:". It goes into vb, at the top, only when there is a
+# warning to show (refresh_settings_warning).
 ## Pre-layout estimate of the warning's height (about five wrapped lines).
 const SETTINGS_WARNING_EXTRA_H := 120
 var lb_settings_warning: Label
@@ -202,26 +206,37 @@ var lb_settings_warning: Label
 func _build_settings_warning() -> void:
 	if lb_settings_warning != null:
 		return
-	var vb := lb_twitch_login.get_parent() as Container
 	lb_settings_warning = Label.new()
 	lb_settings_warning.name = &"lb_settings_warning"
+	lb_settings_warning.visible = false
 	lb_settings_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lb_settings_warning.add_theme_color_override(&"font_color", Color(1.0, 0.55, 0.35))
-	vb.add_child(lb_settings_warning)
-	vb.move_child(lb_settings_warning, 0)
 	refresh_settings_warning()
 	if lb_settings_warning.visible:
 		size.y += SETTINGS_WARNING_EXTRA_H
 
 
+func _exit_tree() -> void:
+	# Not in the tree while there is no warning: free it with the window.
+	if lb_settings_warning != null and not lb_settings_warning.is_inside_tree():
+		lb_settings_warning.free()
+		lb_settings_warning = null
+
+
 func refresh_settings_warning() -> void:
 	if lb_settings_warning == null:
 		return
+	var vb := lb_twitch_login.get_parent() as Container
 	var loader: RSLoader = RS.loader
 	if not loader.is_settings_save_blocked():
 		lb_settings_warning.text = ""
 		lb_settings_warning.hide()
+		if lb_settings_warning.get_parent() == vb:
+			vb.remove_child(lb_settings_warning)
 		return
+	if lb_settings_warning.get_parent() != vb:
+		vb.add_child(lb_settings_warning)
+		vb.move_child(lb_settings_warning, 0)
 	if loader.settings_quarantined:
 		var backup: String = loader.settings_backup_path
 		lb_settings_warning.text = "Your settings file could not be read. It was not changed, and nothing will be saved until you restart.\nFile: %s\n%s\nFix or restore the file (or delete it to start fresh), then restart the overlay." % [
