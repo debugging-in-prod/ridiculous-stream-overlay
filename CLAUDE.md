@@ -6,7 +6,7 @@ Ridiculous Stream: a transparent, click-through Godot overlay for Twitch streams
 - Godot **4.6** (`config/features` in `project.godot`), Compatibility renderer (`gl_compatibility`). Physics `Rapier2D` (`addons/godot-rapier2d`).
 - **GDScript only.** There is no C# on main, so a stock (non-.NET) Godot works. The upstream project, https://github.com/iRadEntertainment/ridiculous-stream-overlay, has moved to Godot 4.7 + C#. **Decided: we stay on our Godot 4.6 GDScript fork.** Treat upstream as a reference only; port ideas as GDScript, never bring C# back.
 - Native C++ only in `addons/rs_clickthrough/` (GDExtension for Windows click-through; the Linux build is a no-op stub). Rebuild steps are in its README.
-- Autoload `RS` = `rs_main.tscn` (script `RSMain.gd`). Core classes are in `classes/`, scenes and panels in `instances/`, OBS WebSocket code in `lib/no-obs-ws/`.
+- Autoloads, in order: `RSBoot` (`classes/RSBoot.gd`: stale/missing `.godot` class cache check; imports + restarts once on editor builds, else errors out; must stay first, engine API only, no `class_name` use) then `RS` = `rs_main.tscn` (script `RSMain.gd`, returns early while `RSBoot.boot_ok` is false). Core classes are in `classes/`, scenes and panels in `instances/`, OBS WebSocket code in `lib/no-obs-ws/`.
 
 ## Running
 - Open `project.godot` in the Godot editor, run `<godot-binary> --path <repo>`, or use an exported build.

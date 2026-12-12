@@ -76,6 +76,12 @@ signal all_started
 
 # ================================ INIT ========================================
 func _ready() -> void:
+	# RSBoot (the first autoload) found a stale or missing import cache and is
+	# repairing it and restarting, or quitting with an error: do nothing (no
+	# settings load, no saves, no Twitch or relay).
+	var boot: Node = get_node_or_null(^"/root/RSBoot")
+	if boot != null and boot.get(&"boot_ok") == false:
+		return
 	print_rich("[color=]=================================== RIDICULOUS STREAM STARTED ===================================")
 	_tmr_settings_save = Timer.new()
 	_tmr_settings_save.name = &"tmr_settings_save"

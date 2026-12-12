@@ -39,6 +39,15 @@ Channel-specific behaviour of the author's channel is off by default (see
    transparent overlay. The floating menu's settings button brings the config
    window back.
 
+After a `git pull`, the gitignored `.godot/` import cache can be out of date
+(new `class_name` scripts are missing from it). The first autoload,
+`classes/RSBoot.gd`, checks this at startup before `RS` does anything. With an
+editor build of Godot it runs `<godot> --headless --path <repo> --import`
+once and restarts the app with the same command line. If that doesn't fix
+it, or the binary is not an editor build, it shows an error with that
+command and quits (exit code 3) instead of half-starting. A normal start
+logs one `RSBOOT ok ...` line.
+
 ## Twitch setup
 
 Twitch credentials come from `settings.tres` in the data directory (see below),
