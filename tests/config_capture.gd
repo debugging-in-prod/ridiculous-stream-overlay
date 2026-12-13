@@ -48,9 +48,8 @@ func _ready() -> void:
 		print("CAPTURE theme %s.panel {%s}" % [type, Smoke.describe_top_edge(sb)])
 	var pnl := wc.get_node(^"pnl_config") as Control
 	print("CAPTURE config panel {%s}" % Smoke.describe_top_edge(pnl.get_theme_stylebox(&"panel")))
-	print("CAPTURE config opacity transparent=%s transparent_bg=%s FLAG_TRANSPARENT=%s root.transparent_bg=%s bg=%s" % [
-		wc.transparent, wc.transparent_bg, wc.get_flag(Window.FLAG_TRANSPARENT), root.transparent_bg,
-		wc.bg_config.color.to_html() if wc.bg_config != null else "none"])
+	print("CAPTURE config opacity transparent=%s transparent_bg=%s FLAG_TRANSPARENT=%s root.transparent_bg=%s natural_height=%d" % [
+		wc.transparent, wc.transparent_bg, wc.get_flag(Window.FLAG_TRANSPARENT), root.transparent_bg, wc.natural_height])
 	print("CAPTURE config cover window=%s viewport=%s pnl=%s+%s anchors=%s offsets=%s" % [
 		wc.size, wc.get_visible_rect().size, pnl.position, pnl.size,
 		[pnl.anchor_left, pnl.anchor_top, pnl.anchor_right, pnl.anchor_bottom],

@@ -44,16 +44,20 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   it stays mapped but draws nothing and takes no input. Unmapping it there
   needs an engine change (not done). Not yet checked by eye on Wayland or
   Windows.
-  Band under the config window's title bar: PR #51 gave the config panel and
-  its scroll container flat-top copies of the theme's "panel" style, and
-  after that Kevin's crop (Wayland) showed a fully see-through ~12-14 px strip
-  between the title bar and the panel, which wasn't there before that day. PR #52
-  (explicitly opaque window, panel-coloured ColorRect behind the panel) did
-  not remove it. `fix/config-strip-regression` drops the flat-top override,
-  so the panel draws the theme's own styles again (top border and rounded
-  top corners, as before #51), and keeps #52's opaque flags and backing. The
-  smoke check `config_top_edge` asserts there is no override. Not yet
-  confirmed by eye on Wayland or Windows.
+  Band under the config window's title bar: Kevin's crop (Wayland) showed a
+  fully see-through ~12-14 px strip between the title bar and the panel, not
+  there at 44d70fa (last known good). It was already there before PR #51
+  (flat-top panel style) and PR #52 (opaque flags, panel-coloured backing)
+  did not remove it, so it is outside the pixels Godot draws. Cause (most
+  likely; inferred, not confirmed on Wayland): since e4add4d / bf412cc the
+  config window was resized by script while already shown (per-row `size.y`
+  estimates in `start()`, then the late height fit two frames later); at
+  44d70fa the shown window was never resized. `fix/config-strip-regression`
+  creates the config window hidden, sizes it to its content
+  (`RSWinConfig.fit_to_content`) and shows it once at that size; it also drops
+  #51's flat-top override and #52's backing, so the band draws as at 44d70fa.
+  Smoke checks `config_shown_once` (never resized while shown) and
+  `config_top_edge`. Not yet confirmed by eye on Wayland or Windows.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel
