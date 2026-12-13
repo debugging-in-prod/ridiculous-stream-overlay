@@ -94,8 +94,9 @@ func _ready() -> void:
 	_run.call_deferred()
 
 
-## Config window sizes reached while it was shown (config_shown_once).
-var _config_resized_shown: PackedStringArray = []
+## Size changes of the config window while it was shown, as [from, to]
+## (config_shown_once).
+var _config_resized_shown: Array = []
 ## Size the config window was shown at (x < 0 while hidden or not yet shown).
 var _config_shown_size := Vector2i(-1, -1)
 
@@ -114,7 +115,7 @@ func _on_config_size_changed() -> void:
 	if not wc.visible or _config_shown_size.x < 0:
 		return
 	if wc.size != _config_shown_size:
-		_config_resized_shown.append("%s -> %s" % [_config_shown_size, wc.size])
+		_config_resized_shown.append([_config_shown_size, wc.size])
 		_config_shown_size = wc.size
 
 
@@ -289,9 +290,11 @@ func _run() -> void:
 	RS.settings.goal_unlock_effects_enabled = false
 	RS.settings.goal_unlock_thanks_enabled = false
 
-	_test_config_shown_once()
 	await _test_config_window()
 	await _test_config_twitch_note()
+	# After the note checks: the note's grow/shrink steps are the only resizes
+	# of the shown window it allows.
+	_test_config_shown_once()
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
@@ -433,24 +436,64 @@ func _test_config_window() -> void:
 		shown, relay_text.left(40), twitch_text, notif_off, names_off, alerts_off, extras_toggle, still_off, cheer_bound, saved])
 
 
-## Every Control under the config panel except the Twitch note, with its rect,
-## plus the window size and the content minimum sizes (config_twitch_note).
-func _config_layout_snapshot(wc: RSWinConfig) -> PackedStringArray:
-	var out: PackedStringArray = []
-	out.append("window %s" % wc.size)
-	out.append("vb_min %s" % (wc.btn_connect_twitch.get_parent() as Control).get_combined_minimum_size())
-	out.append("mrg_min %s" % (wc.get_node(^"pnl_config/scr/mrg") as Control).get_combined_minimum_size())
-	out.append("content_h %d" % wc.content_height())
+## Global rect of every visible Control under the config panel except the
+## Twitch note, by path, plus "window" (the window's own rect at 0,0)
+## (config_twitch_note). Hidden Controls are left out: containers don't lay them
+## out, so they keep stale rects.
+func _config_rects(wc: RSWinConfig) -> Dictionary:
+	var out := {"window": Rect2(Vector2.ZERO, Vector2(wc.size))}
 	var stack: Array[Node] = [wc.get_node(^"pnl_config")]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
 		if n == wc.lb_twitch_note:
 			continue
-		if n is Control:
+		if n is Control and (n as Control).is_visible_in_tree():
 			var c := n as Control
-			out.append("%s %s+%s vis=%s" % [wc.get_path_to(c), c.global_position, c.size, c.visible])
+			out[str(wc.get_path_to(c))] = Rect2(c.global_position, c.size)
 		stack.append_array(n.get_children())
 	return out
+
+
+## "" when `during` is `before` with the note's line (`step` px) inserted at
+## `note_top`: the window and the note's ancestors `step` px taller (same
+## position and width), every Control that started above the note unchanged,
+## every Control at or below it moved down by exactly `step`. Otherwise the
+## first difference.
+func _note_shift_problem(wc: RSWinConfig, before: Dictionary, during: Dictionary, note_top: float, step: float) -> String:
+	if before.size() != during.size():
+		return "control count %d -> %d" % [before.size(), during.size()]
+	var ancestors := {"window": true}
+	var a: Node = wc.lb_twitch_note.get_parent()
+	while a != null and a != wc:
+		ancestors[str(wc.get_path_to(a))] = true
+		a = a.get_parent()
+	for k: String in before:
+		if not during.has(k):
+			return "missing %s" % k
+		var b: Rect2 = before[k]
+		var d: Rect2 = during[k]
+		var want: Rect2 = b
+		if ancestors.has(k):
+			want = Rect2(b.position, b.size + Vector2(0, step))
+		elif b.position.y >= note_top - 0.5:
+			want = Rect2(b.position + Vector2(0, step), b.size)
+		if not d.position.is_equal_approx(want.position) or not d.size.is_equal_approx(want.size):
+			return "%s %s -> %s (expected %s)" % [k, b, d, want]
+	return ""
+
+
+## "" when `now` equals `before` (every rect back where it was).
+func _rects_problem(before: Dictionary, now: Dictionary) -> String:
+	if before.size() != now.size():
+		return "control count %d -> %d" % [before.size(), now.size()]
+	for k: String in before:
+		if not now.has(k):
+			return "missing %s" % k
+		var b: Rect2 = before[k]
+		var n: Rect2 = now[k]
+		if not n.position.is_equal_approx(b.position) or not n.size.is_equal_approx(b.size):
+			return "%s %s -> %s" % [k, b, n]
+	return ""
 
 
 ## The Twitch button and its connect note (no network: RSTwitcher's test seams
@@ -462,11 +505,18 @@ func _config_layout_snapshot(wc: RSWinConfig) -> PackedStringArray:
 ##   reads a fake cache file (throwaway dir, fake section, no real token).
 ## - Note: "Connected!" (green) on success, "Connect failed: <reason>" (red) on
 ##   failure; full alpha right after, partly faded during the fade, then alpha 0
-##   and hidden (the tween is stepped by TWITCH_NOTE_HOLD_S / _FADE_S). It never
-##   shows on a hidden window, and hiding the window drops it (tween gone).
-## - Layout: showing it changes no window size, no content minimum size and no
-##   other Control's rect; it and its spacer ignore the mouse; the note is not a
-##   container child (its parent is the static spacer).
+##   and out of the layout (the tween is stepped by TWITCH_NOTE_HOLD_S /
+##   _FADE_S). It never shows on a hidden window, and hiding the window drops it
+##   (tween gone, window back to its height while hidden).
+## - Layout, for the success and the error note: no note, no blank line (no
+##   spacer node). Shown, the note sits right under the button (one VBox
+##   separation below it) and the window grows by exactly its line (note height
+##   + separation) in one resize (twitch_note_resizes); Controls above it keep
+##   their rects, Controls below move down by exactly that line. The window
+##   stays that size during the fade and shrinks back to the original height in
+##   one resize once the note is out of the layout; every rect is back.
+## - A note replacing one that is showing (success, then a failed attempt)
+##   resizes nothing.
 ## - The old status labels are gone: no lb_twitch_status / lb_relay_status
 ##   node or property, no node showing their texts.
 func _test_config_twitch_note() -> void:
@@ -498,58 +548,79 @@ func _test_config_twitch_note() -> void:
 	var saved_ok: bool = wc.btn_connect_twitch.text == RSWinConfig.TWITCH_RECONNECT_TEXT
 	if not saved_ok:
 		bad.append("saved button '%s'" % wc.btn_connect_twitch.text)
+	var vb := wc.btn_connect_twitch.get_parent() as Container
+	var sep: float = vb.get_theme_constant(&"separation")
+	var note: Label = wc.lb_twitch_note
+	var no_spacer: bool = wc.find_child("sp_twitch_note", true, false) == null and not ("sp_twitch_note" in wc) \
+		and note.get_parent() == vb and note.get_index() == wc.btn_connect_twitch.get_index() + 1 \
+		and note.mouse_filter == Control.MOUSE_FILTER_IGNORE and not note.visible
+	if not no_spacer:
+		bad.append("note not a hidden direct VBox child under the button (or a spacer is left)")
 	# Layout reference with the button text the success leaves (Reconnect), so
 	# only the note differs between the snapshots.
 	await _physics_frames(2)
-	var before := _config_layout_snapshot(wc)
+	var size0: Vector2i = wc.size
+	var content0: int = wc.content_height()
+	var before := _config_rects(wc)
 	tw.saved_sign_in_hook = func() -> bool: return false
 
-	# --- stubbed success ---
+	# --- stubbed success: grow once by the note's line ---
+	var n0: int = wc.twitch_note_resizes.size()
 	tw.authorize_hook = func() -> bool: return true
 	await wc._on_btn_connect_twitch_pressed()
 	await _physics_frames(2)
-	var note: Label = wc.lb_twitch_note
 	var ok_shown: bool = note.visible and note.text == RSWinConfig.TWITCH_NOTE_OK_TEXT and is_equal_approx(note.modulate.a, 1.0) \
 		and note.get_theme_color(&"font_color") == RSWinConfig.TWITCH_NOTE_OK_COLOR \
 		and wc.btn_connect_twitch.text == RSWinConfig.TWITCH_RECONNECT_TEXT and not wc.btn_connect_twitch.disabled \
 		and not tw.started and not tw.is_connected_to_twitch
 	if not ok_shown:
 		bad.append("success note '%s' vis=%s a=%.2f button '%s'" % [note.text, note.visible, note.modulate.a, wc.btn_connect_twitch.text])
-	var during := _config_layout_snapshot(wc)
-	var layout_same: bool = during == before
-	if not layout_same:
-		for i in maxi(before.size(), during.size()):
-			var b: String = before[i] if i < before.size() else "-"
-			var d: String = during[i] if i < during.size() else "-"
-			if b != d:
-				bad.append("layout changed: '%s' -> '%s'" % [b, d])
-				break
-	var mouse_ok: bool = note.mouse_filter == Control.MOUSE_FILTER_IGNORE \
-		and wc.sp_twitch_note.mouse_filter == Control.MOUSE_FILTER_IGNORE \
-		and note.get_parent() == wc.sp_twitch_note and not (note.get_parent() is Container) \
-		and wc.sp_twitch_note.get_index() == wc.btn_connect_twitch.get_index() + 1
-	if not mouse_ok:
-		bad.append("note mouse/parent")
-	# Fade, driven by stepping the tween: still visible half way into the fade,
-	# then alpha 0 and hidden.
+	# The note's line: its laid-out height plus the VBox separation it adds.
+	var step: float = note.size.y + sep
+	var step_i: int = roundi(step)
+	var note_h: float = note.size.y
+	var during := _config_rects(wc)
+	var btn_bottom: float = wc.btn_connect_twitch.global_position.y + wc.btn_connect_twitch.size.y
+	var ok_grow: bool = note_h > 0.0 and is_equal_approx(step, float(step_i)) \
+		and is_equal_approx(note.global_position.y, btn_bottom + sep) \
+		and wc.size == Vector2i(size0.x, size0.y + step_i) and wc.twitch_note_grow == step_i \
+		and wc.content_height() == content0 + step_i and wc.twitch_note_resizes.size() == n0 + 1
+	var shift := _note_shift_problem(wc, before, during, note.global_position.y, step)
+	if not ok_grow or not shift.is_empty():
+		ok_grow = false
+		bad.append("success grow: size %s -> %s step=%.0f grow=%d resizes +%d note_y=%.0f btn_bottom=%.0f %s" % [
+			size0, wc.size, step, wc.twitch_note_grow, wc.twitch_note_resizes.size() - n0, note.global_position.y, btn_bottom, shift])
+	# Fade, driven by stepping the tween: half way into the fade the note is
+	# still in the layout and the window still grown; at the end the note is out
+	# of the layout and the window back to its height, in one more resize.
 	var tween: Tween = wc.twitch_note_tween
 	var faded_ok := false
 	if tween != null and tween.is_valid():
 		tween.custom_step(RSWinConfig.TWITCH_NOTE_HOLD_S + RSWinConfig.TWITCH_NOTE_FADE_S * 0.5)
+		await _physics_frames(1)
 		var mid_a: float = note.modulate.a
-		var mid_ok: bool = note.visible and mid_a > 0.05 and mid_a < 0.95
+		var mid_ok: bool = note.visible and mid_a > 0.05 and mid_a < 0.95 \
+			and wc.size == Vector2i(size0.x, size0.y + step_i) and wc.twitch_note_resizes.size() == n0 + 1 \
+			and _rects_problem(during, _config_rects(wc)).is_empty()
 		tween.custom_step(RSWinConfig.TWITCH_NOTE_FADE_S)
-		faded_ok = mid_ok and is_zero_approx(note.modulate.a) and not note.visible and wc.twitch_note_tween == null
+		await _physics_frames(2)
+		var back := _rects_problem(before, _config_rects(wc))
+		faded_ok = mid_ok and is_zero_approx(note.modulate.a) and not note.visible and wc.twitch_note_tween == null \
+			and not tween.is_valid() and wc.size == size0 and wc.twitch_note_grow == 0 \
+			and wc.twitch_note_resizes.size() == n0 + 2 and back.is_empty()
 		if not faded_ok:
-			bad.append("fade mid_a=%.2f end_a=%.2f vis=%s" % [mid_a, note.modulate.a, note.visible])
+			bad.append("fade mid_ok=%s mid_a=%.2f end_a=%.2f vis=%s size %s (was %s) resizes +%d %s" % [
+				mid_ok, mid_a, note.modulate.a, note.visible, wc.size, size0, wc.twitch_note_resizes.size() - n0, back])
 	else:
 		bad.append("no fade tween")
 
-	# --- stubbed failure (no saved sign-in) ---
+	# --- stubbed failure (no saved sign-in): same grow and shrink ---
 	tw.is_authorized = false
 	wc.refresh_twitch_button()
 	await _physics_frames(2)
-	var before_err := _config_layout_snapshot(wc)
+	var size_e: Vector2i = wc.size
+	var before_err := _config_rects(wc)
+	var ne: int = wc.twitch_note_resizes.size()
 	tw.authorize_hook = func() -> bool: return false
 	await wc._on_btn_connect_twitch_pressed()
 	await _physics_frames(2)
@@ -559,23 +630,53 @@ func _test_config_twitch_note() -> void:
 		and wc.btn_connect_twitch.text == RSWinConfig.TWITCH_CONNECT_TEXT and not tw.last_connect_error.is_empty()
 	if not err_shown:
 		bad.append("error note '%s' vis=%s button '%s'" % [note.text, note.visible, wc.btn_connect_twitch.text])
-	var err_layout_same: bool = _config_layout_snapshot(wc) == before_err
-	if not err_layout_same:
-		bad.append("layout changed with the error note")
+	var err_step: float = note.size.y + sep
+	var err_text: String = note.text
+	var err_shift := _note_shift_problem(wc, before_err, _config_rects(wc), note.global_position.y, err_step)
+	var err_grow: bool = is_equal_approx(err_step, step) and is_equal_approx(err_step, float(step_i)) \
+		and wc.size == Vector2i(size_e.x, size_e.y + step_i) \
+		and wc.twitch_note_resizes.size() == ne + 1 and err_shift.is_empty()
+	if not err_grow:
+		bad.append("error grow: size %s -> %s step=%.0f resizes +%d %s" % [size_e, wc.size, err_step, wc.twitch_note_resizes.size() - ne, err_shift])
 	if wc.twitch_note_tween != null and wc.twitch_note_tween.is_valid():
 		wc.twitch_note_tween.custom_step(RSWinConfig.TWITCH_NOTE_HOLD_S + RSWinConfig.TWITCH_NOTE_FADE_S + 0.1)
-	var err_faded: bool = not note.visible and is_zero_approx(note.modulate.a)
+	await _physics_frames(2)
+	var err_back := _rects_problem(before_err, _config_rects(wc))
+	var err_faded: bool = not note.visible and is_zero_approx(note.modulate.a) and wc.size == size_e \
+		and wc.twitch_note_resizes.size() == ne + 2 and err_back.is_empty()
 	if not err_faded:
-		bad.append("error note did not fade")
+		bad.append("error note did not fade/shrink: size %s (was %s) resizes +%d %s" % [wc.size, size_e, wc.twitch_note_resizes.size() - ne, err_back])
 
-	# --- hidden window: hiding drops a showing note, and none shows while hidden ---
+	# --- a note replacing one that is showing: no resize in between ---
+	var ns: int = wc.twitch_note_resizes.size()
+	wc.show_twitch_note(RSWinConfig.TWITCH_NOTE_OK_TEXT, true)
+	await _physics_frames(2)
+	var swap_before := _config_rects(wc)
+	var swap_size: Vector2i = wc.size
+	await wc._on_btn_connect_twitch_pressed() # authorize_hook still fails
+	await _physics_frames(2)
+	var swap_ok: bool = note.visible and note.text.begins_with(RSWinConfig.TWITCH_NOTE_ERROR_PREFIX) \
+		and wc.size == swap_size and wc.twitch_note_resizes.size() == ns + 1 \
+		and _rects_problem(swap_before, _config_rects(wc)).is_empty()
+	wc.clear_twitch_note()
+	await _physics_frames(2)
+	swap_ok = swap_ok and not note.visible and wc.twitch_note_tween == null and wc.size == size_e \
+		and wc.twitch_note_resizes.size() == ns + 2
+	if not swap_ok:
+		bad.append("swap: size %s (grown %s, base %s) resizes +%d" % [wc.size, swap_size, size_e, wc.twitch_note_resizes.size() - ns])
+
+	# --- hidden window: hiding drops a showing note (back to its height while
+	# hidden), and none shows while hidden ---
 	var size_before: Vector2i = wc.size
 	wc.show_twitch_note(RSWinConfig.TWITCH_NOTE_OK_TEXT, true)
-	var shown_again: bool = note.visible
+	var shown_again: bool = note.visible and wc.size.y > size_before.y
+	var hide_tween: Tween = wc.twitch_note_tween
 	wc.hide()
-	var dropped: bool = not note.visible and wc.twitch_note_tween == null
+	var dropped: bool = not note.visible and wc.twitch_note_tween == null and hide_tween != null and not hide_tween.is_valid() \
+		and wc.size == size_before and wc.twitch_note_grow == 0
+	var nh: int = wc.twitch_note_resizes.size()
 	wc.show_twitch_note(RSWinConfig.TWITCH_NOTE_OK_TEXT, true)
-	var none_hidden: bool = not note.visible and wc.twitch_note_tween == null
+	var none_hidden: bool = not note.visible and wc.twitch_note_tween == null and wc.twitch_note_resizes.size() == nh
 	wc.show()
 	await _physics_frames(2)
 	var hide_ok: bool = shown_again and dropped and none_hidden and wc.visible and wc.size == size_before
@@ -606,12 +707,13 @@ func _test_config_twitch_note() -> void:
 	tw.last_connect_error = ""
 	wc.clear_twitch_note()
 	wc.refresh_twitch_button()
-	var restored: bool = wc.btn_connect_twitch.text == RSWinConfig.TWITCH_CONNECT_TEXT and not note.visible
-	var ok: bool = bad.is_empty() and fresh_ok and cache_ok and saved_ok and ok_shown and layout_same and mouse_ok \
-		and faded_ok and err_shown and err_layout_same and err_faded and hide_ok and gone and restored
-	_report("config_twitch_note", ok, "fresh=%s cache=%s saved_at_launch=%s success_note=%s layout_unchanged=%s(%d items) mouse_ignore=%s faded=%s error_note=%s('%s') error_faded=%s hidden_window=%s old_labels_gone=%s restored=%s spacer_h=%.0f%s" % [
-		fresh_ok, cache_ok, saved_ok, ok_shown, layout_same and err_layout_same, before.size(), mouse_ok, faded_ok,
-		err_shown, note.text, err_faded, hide_ok, gone, restored, wc.sp_twitch_note.size.y,
+	var restored: bool = wc.btn_connect_twitch.text == RSWinConfig.TWITCH_CONNECT_TEXT and not note.visible \
+		and wc.size == size0 and wc.twitch_note_grow == 0
+	var ok: bool = bad.is_empty() and fresh_ok and cache_ok and saved_ok and no_spacer and ok_shown and ok_grow \
+		and faded_ok and err_shown and err_grow and err_faded and swap_ok and hide_ok and gone and restored
+	_report("config_twitch_note", ok, "fresh=%s cache=%s saved_at_launch=%s no_spacer=%s success_note=%s grow=%s(height %d -> %d, note_h=%.0f + sep %.0f = %.0f, %d rects) faded+shrunk=%s error_note=%s('%s') error_grow+shrink=%s/%s swap_no_resize=%s hidden_window=%s old_labels_gone=%s restored=%s note_resizes=%d%s" % [
+		fresh_ok, cache_ok, saved_ok, no_spacer, ok_shown, ok_grow, size0.y, size0.y + step_i, note_h, sep, step, before.size(),
+		faded_ok, err_shown, err_text, err_grow, err_faded, swap_ok, hide_ok, gone, restored, wc.twitch_note_resizes.size(),
 		"" if bad.is_empty() else " | " + "; ".join(bad)])
 
 
@@ -870,16 +972,62 @@ func _test_config_opaque() -> void:
 		covered, pnl.position, pnl.size, [pnl.offset_left, pnl.offset_top, pnl.offset_right, pnl.offset_bottom], wc.size, client])
 
 
+## The size changes in `observed` ([from, to] pairs) that are not, in order, one
+## of the note's own resizes in `allowed` (RSWinConfig.twitch_note_resizes).
+## `allowed` may hold more (the shrink made while the window is hidden is not
+## observed as a shown resize).
+static func _unsanctioned_resizes(observed: Array, allowed: Array) -> PackedStringArray:
+	var out: PackedStringArray = []
+	var cursor := 0
+	for t: Array in observed:
+		var hit := -1
+		for i in range(cursor, allowed.size()):
+			if allowed[i][0] == t[0] and allowed[i][1] == t[1]:
+				hit = i
+				break
+		if hit < 0:
+			out.append("%s -> %s" % [t[0], t[1]])
+		else:
+			cursor = hit + 1
+	return out
+
+
+## "" when the note's resizes are what the note may do: height only, a grow and
+## then a shrink by the same amount, alternating, ending back at the start.
+static func _note_resize_problem(allowed: Array) -> String:
+	var grown := 0
+	for r: Array in allowed:
+		var from: Vector2i = r[0]
+		var to: Vector2i = r[1]
+		var d: int = to.y - from.y
+		if to.x != from.x or d == 0:
+			return "not a height-only step: %s -> %s" % [from, to]
+		if d > 0:
+			if grown != 0:
+				return "grew twice: %s -> %s" % [from, to]
+			grown = d
+		else:
+			if -d != grown:
+				return "shrink %d after grow %d: %s -> %s" % [-d, grown, from, to]
+			grown = 0
+	return "" if grown == 0 else "left grown by %d" % grown
+
+
 ## Regression check for the see-through strip under the config window's title
 ## bar (Wayland): from launch until now the config window was never resized
-## while shown. It is created hidden (RSWinConfig._init), sized to its content
-## by fit_to_content() and only then shown, so the native window is created at
-## its final size, as at 44d70fa (where the shown window kept the size it was
-## mapped with). The per-row size.y estimates and the late height fit resized
-## the shown window, and the strip appeared. Also: it is shown now, at
-## natural_height (capped to the usable screen when there is one). Headless the
-## window is embedded, so this proves the scripts never resize it on screen at
-## launch; it can't show what a compositor draws next to a native title bar.
+## while shown, except by the Twitch note's own steps (one grow when it enters
+## the layout, one shrink back when it leaves; RSWinConfig.twitch_note_resizes).
+## It runs after config_twitch_note so those steps happened. It is created
+## hidden (RSWinConfig._init), sized to its content by fit_to_content() and only
+## then shown, so the native window is created at its final size, as at 44d70fa
+## (where the shown window kept the size it was mapped with). The per-row size.y
+## estimates and the late height fit resized the shown window, and the strip
+## appeared. Any shown resize that is not one of the note's recorded steps
+## fails (also checked on a made-up resize, so the matcher can't pass
+## everything). Also: it is shown now, at natural_height (capped to the usable
+## screen when there is one), the note's steps given back. Headless the window
+## is embedded, so this proves what the scripts do; it can't show what a
+## compositor draws next to a native title bar.
 func _test_config_shown_once() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
@@ -887,7 +1035,17 @@ func _test_config_shown_once() -> void:
 		wc.size_changed.disconnect(_on_config_size_changed)
 	if wc.visibility_changed.is_connected(_on_config_visibility_changed):
 		wc.visibility_changed.disconnect(_on_config_visibility_changed)
-	var never_resized: bool = _config_resized_shown.is_empty()
+	var allowed: Array = wc.twitch_note_resizes
+	var unsanctioned := _unsanctioned_resizes(_config_resized_shown, allowed)
+	var steps_problem := _note_resize_problem(allowed)
+	# The matcher itself: a shown resize the note didn't make must be caught.
+	var fake := [[Vector2i(460, 500), Vector2i(460, 520)]]
+	var matcher_ok: bool = _unsanctioned_resizes(fake, []).size() == 1 \
+		and _unsanctioned_resizes(fake, fake).is_empty() \
+		and _unsanctioned_resizes(fake + fake, fake).size() == 1 \
+		and not _note_resize_problem(fake).is_empty()
+	var never_resized: bool = unsanctioned.is_empty() and steps_problem.is_empty() and matcher_ok \
+		and wc.twitch_note_grow == 0
 	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
 	if DisplayServer.get_name() == "Wayland":
 		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
@@ -897,8 +1055,9 @@ func _test_config_shown_once() -> void:
 	var expect_h: int = maxi(mini(natural, usable.size.y - deco_h), wc.min_size.y) if has_screen else natural
 	var size_ok: bool = natural >= wc.min_size.y and wc.size.y == expect_h
 	_report("config_shown_once", never_resized and wc.visible and size_ok,
-		"resized_while_shown=%s visible=%s size=%s natural=%d expect_h=%d" % [
-		_config_resized_shown, wc.visible, wc.size, natural, expect_h])
+		"unsanctioned_resizes_while_shown=%s note_steps=%d shown_resizes=%d steps_ok=%s%s matcher_ok=%s visible=%s size=%s natural=%d expect_h=%d" % [
+		unsanctioned, allowed.size(), _config_resized_shown.size(), steps_problem.is_empty(),
+		"" if steps_problem.is_empty() else "(" + steps_problem + ")", matcher_ok, wc.visible, wc.size, natural, expect_h])
 
 
 ## The parts of a style that draw at or above its top edge, for the logs (also
@@ -1056,11 +1215,19 @@ func _test_startup_start() -> void:
 	backlog.append({"seq": _seq, "kind": "extension", "id": "smoke-backlog-ext",
 		"data": {"product_sku": PROBE, "bits": 1, "user_login": SMOKE_USER}})
 	var last_seq: int = _seq
+	# A Twitch note showing when Save & Start is pressed: dropped with its fade,
+	# and the window back to its height (given back while hidden).
+	var config_size0: Vector2i = wc.size
+	wc.show_twitch_note(RSWinConfig.TWITCH_NOTE_OK_TEXT, true)
+	var note_tween: Tween = wc.twitch_note_tween
+	var note_was_up: bool = wc.lb_twitch_note.visible and wc.size.y > config_size0.y
 	wc.btn_primary.pressed.emit()
 	await _physics_frames(3)
+	var note_cleared: bool = note_was_up and not wc.lb_twitch_note.visible and wc.twitch_note_tween == null \
+		and note_tween != null and not note_tween.is_valid() and wc.twitch_note_grow == 0 and wc.size == config_size0
 	var started: bool = RS.overlay_active and not wc.visible and RS.btn_floating_menu.visible \
 		and not RS.is_overlay_render_gated() and RS.twitcher.started and relay.started \
-		and RS.loader.settings_saves_ok == saves0 + 1 and _main_window_state_ok(false)
+		and RS.loader.settings_saves_ok == saves0 + 1 and _main_window_state_ok(false) and note_cleared
 	var released_state: String = _main_window_state()
 	var bound: bool = RS.twitcher.cheered.is_connected(c.on_cheered) \
 		and RS.twitcher.received_chat_message.is_connected(c.on_chat) \
@@ -1081,8 +1248,8 @@ func _test_startup_start() -> void:
 	c.slots_seconds_scale = 1.0
 	c.extension_effects._entries.erase(PROBE)
 	_report("startup_after_start", started and bound and once and idle,
-		"started+saved+main_window_released=%s(%s) consumers_bound=%s backlog_played_once=%s(slots_runs +%d probe_runs %d skipped +%d cursor %d/%d) slots_idle=%s" % [
-		started, released_state, bound, once, RS.slots.slots_runs - slots_runs0, probe_runs[0], relay.events_skipped - skipped0,
+		"started+saved+main_window_released+twitch_note_cleared=%s(%s note_cleared=%s) consumers_bound=%s backlog_played_once=%s(slots_runs +%d probe_runs %d skipped +%d cursor %d/%d) slots_idle=%s" % [
+		started, released_state, note_cleared, bound, once, RS.slots.slots_runs - slots_runs0, probe_runs[0], relay.events_skipped - skipped0,
 		relay._last_seq, last_seq, idle])
 
 	# --- reopen mid-stream: Save & Return, X back to the overlay ---

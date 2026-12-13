@@ -3,16 +3,25 @@
 # saves an image of the config window.
 #
 # Usage:
-#   xvfb-run -a bash tests/run_capture.sh GODOT OUT.png [STATE]
+#   xvfb-run -a bash tests/run_capture.sh GODOT OUT.png [STATE]       (X11, Xvfb)
+#   CAPTURE_DRIVER=wayland bash tests/run_capture.sh GODOT OUT.png [STATE]
 #     GODOT   path to a Godot 4.6 binary (default: $GODOT, then godot4/godot on PATH)
 #     OUT     where to write the PNG (default: ./config_capture.png)
-#     STATE   optional Twitch state to render: fresh, saved, connected or error
-#             (default: $CAPTURE_STATE, else none; see tests/config_capture.gd)
+#     STATE   optional Twitch state to render: fresh, saved, connected, error or
+#             faded (default: $CAPTURE_STATE, else none; see
+#             tests/config_capture.gd)
 #
 # Environment (all optional):
-#   CAPTURE_DRIVER   display driver (default x11; project.godot asks for wayland)
+#   CAPTURE_DRIVER   display driver: x11 (default; needs DISPLAY, e.g. from
+#                    xvfb-run) or wayland (needs WAYLAND_DISPLAY: run it inside
+#                    a Wayland session or a nested/headless compositor; the
+#                    window appears on that compositor)
 #   CAPTURE_TIMEOUT  seconds before the run is killed (default 60)
 #   CAPTURE_STATE    same as STATE
+#
+# Every run prints "CAPTURE state=<state|none> height=<h> min_alpha_all=<a>"
+# (the config window height and the lowest alpha over the whole captured
+# viewport) and fails if min_alpha_all < 1.
 #
 # Same isolation as tests/run_smoke.sh: a fresh throwaway user data dir
 # (XDG_DATA_HOME, RSO_SMOKE_DATA_DIR) and the relay env vars unset, so real
@@ -40,6 +49,21 @@ if [[ -z "$GODOT_BIN" ]]; then
 	fi
 fi
 OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
+
+case "$DRIVER" in
+	wayland)
+		if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+			echo "run_capture: CAPTURE_DRIVER=wayland but WAYLAND_DISPLAY is not set (run it inside a Wayland session or compositor)." >&2
+			exit 2
+		fi
+		;;
+	x11)
+		if [[ -z "${DISPLAY:-}" ]]; then
+			echo "run_capture: no DISPLAY for the x11 driver. Run it under xvfb-run -a, or set CAPTURE_DRIVER=wayland in a Wayland session." >&2
+			exit 2
+		fi
+		;;
+esac
 
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$CACHE_ROOT"
@@ -70,5 +94,6 @@ if (( rc != 0 )); then
 	echo "run_capture: FAIL (CAPTURE_OK printed but godot exited $rc)"
 	exit "$rc"
 fi
+grep '^CAPTURE state=.* min_alpha_all=' "$LOG" | tail -n 1
 echo "run_capture: PASS ($OUT)"
 exit 0

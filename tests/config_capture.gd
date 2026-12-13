@@ -4,26 +4,35 @@
 # throwaway user data dir), waits for the config window, prints the main window
 # state, the config window's position, size and whether it is native, saves an
 # image of the config window to the --capture=<path> user argument, prints
-# CAPTURE_OK and quits (CAPTURE_FAIL and exit 1 otherwise, also when the top
-# rows of the image are not fully opaque). Use the wrapper:
+# CAPTURE_OK and quits (CAPTURE_FAIL and exit 1 otherwise, also when any pixel
+# of the captured viewport, not only the top rows, is below full alpha). It
+# always prints
+#   CAPTURE state=<state|none> height=<config window height> min_alpha_all=<a>
+# Use the wrapper:
 #   xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config.png [state]
+#   CAPTURE_DRIVER=wayland bash tests/run_capture.sh <godot> /tmp/config.png [state]
 #
 # Optional user argument --state=<state> (run_capture.sh arg 3 or CAPTURE_STATE)
-# renders the top of the config window in one Twitch state, through the
-# RSTwitcher test seams (no network, no auth.conf read or written):
+# renders the config window in one Twitch state, through the RSTwitcher test
+# seams (no network, no auth.conf read or written):
 #   fresh      no saved sign-in: button "Connect with Twitcher", no note
 #   saved      a saved sign-in at launch: button "Reconnect with Twitcher"
 #   connected  stubbed successful connect: "Reconnect with Twitcher" and the
 #              "Connected!" note, captured before it fades (its tween paused)
 #   error      stubbed failed connect: "Connect with Twitcher" and the
 #              "Connect failed: ..." note, captured before it fades
-# The window must keep its size through the state change (CAPTURE_FAIL if not).
+#   faded      the "Connected!" note shown, then faded and out of the layout
+#              (its tween stepped to the end), window shrunk back
+# fresh/saved: the window keeps its size. connected/error: it grows by exactly
+# the note's line (RSWinConfig.twitch_note_grow, in one recorded resize).
+# faded: it is back at its height after exactly one grow and one shrink.
+# CAPTURE_FAIL otherwise.
 extends Node
 
 const Isolation := preload("res://tests/test_isolation.gd")
 const Smoke := preload("res://tests/smoke_all.gd")
 const SETTLE_FRAMES := 30
-const STATES: PackedStringArray = ["fresh", "saved", "connected", "error"]
+const STATES: PackedStringArray = ["fresh", "saved", "connected", "error", "faded"]
 
 
 func _ready() -> void:
@@ -93,15 +102,30 @@ func _ready() -> void:
 		for x in img.get_width():
 			min_alpha = minf(min_alpha, img.get_pixel(x, y).a)
 	print("CAPTURE config top %d rows: min_alpha=%.3f first_pixel=%s" % [rows, min_alpha, img.get_pixel(img.get_width() / 2, 0).to_html()])
+	# The whole viewport: after a note grow or shrink, a region left undrawn
+	# would show here as alpha below 1 (a stale compositor region outside the
+	# viewport still can't be seen from inside Godot).
+	var min_alpha_all := 1.0
+	for y in img.get_height():
+		for x in img.get_width():
+			min_alpha_all = minf(min_alpha_all, img.get_pixel(x, y).a)
+	print("CAPTURE state=%s height=%d min_alpha_all=%.3f image=%dx%d" % [
+		state if not state.is_empty() else "none", wc.size.y, min_alpha_all, img.get_width(), img.get_height()])
 	var err := img.save_png(path)
 	if err != OK:
 		_fail("could not save %s (error %d)" % [path, err])
 		return
 	print("CAPTURE saved %s (%dx%d)" % [path, img.get_width(), img.get_height()])
-	# The window is opaque: any top-row pixel below full alpha would show the
-	# desktop through the band under the title bar.
+	# The window is opaque: any pixel below full alpha would show the desktop
+	# through it (the band under the title bar, or a strip left by a resize).
 	if min_alpha < 1.0:
 		_fail("config window top %d rows are not opaque (min_alpha=%.3f)" % [rows, min_alpha])
+		return
+	if min_alpha_all < 1.0:
+		_fail("config window viewport is not opaque everywhere (min_alpha_all=%.3f)" % min_alpha_all)
+		return
+	if img.get_height() != wc.size.y:
+		_fail("captured viewport height %d differs from the window height %d" % [img.get_height(), wc.size.y])
 		return
 	print("CAPTURE_OK")
 	get_tree().quit(0)
@@ -119,27 +143,37 @@ func _user_arg(prefix: String) -> String:
 
 
 ## Puts the config window in `state` (see the header) and checks the button,
-## the note and that the window kept its size. Returns "" or what is wrong.
+## the note and the window height. Returns "" or what is wrong.
 func _apply_state(state: String) -> String:
 	var wc: RSWinConfig = RS.win_config
 	var tw: RSTwitcher = RS.twitcher
 	var size_before: Vector2i = wc.size
-	var want_button: String = RSWinConfig.TWITCH_RECONNECT_TEXT if state in ["saved", "connected"] \
+	var resizes0: int = wc.twitch_note_resizes.size()
+	var want_button: String = RSWinConfig.TWITCH_RECONNECT_TEXT if state in ["saved", "connected", "faded"] \
 		else RSWinConfig.TWITCH_CONNECT_TEXT
 	var want_note: String = ""
-	if state == "connected" or state == "error":
-		var succeed: bool = state == "connected"
+	var grew_by: int = 0
+	if state in ["connected", "error", "faded"]:
+		var succeed: bool = state != "error"
 		tw.authorize_hook = func() -> bool: return succeed
 		await wc._on_btn_connect_twitch_pressed()
-		# Hold the note at full alpha for the capture (it would start fading after
-		# TWITCH_NOTE_HOLD_S).
-		if wc.twitch_note_tween != null and wc.twitch_note_tween.is_valid():
-			wc.twitch_note_tween.pause()
-		want_note = RSWinConfig.TWITCH_NOTE_OK_TEXT if succeed else RSWinConfig.TWITCH_NOTE_ERROR_PREFIX
+		grew_by = wc.twitch_note_grow
+		if state == "faded":
+			# Let it fade and leave the layout now (the durations stepped, not waited).
+			await get_tree().process_frame
+			if wc.twitch_note_tween != null and wc.twitch_note_tween.is_valid():
+				wc.twitch_note_tween.custom_step(RSWinConfig.TWITCH_NOTE_HOLD_S + RSWinConfig.TWITCH_NOTE_FADE_S + 0.1)
+		else:
+			# Hold the note at full alpha for the capture (it would start fading
+			# after TWITCH_NOTE_HOLD_S).
+			if wc.twitch_note_tween != null and wc.twitch_note_tween.is_valid():
+				wc.twitch_note_tween.pause()
+			want_note = RSWinConfig.TWITCH_NOTE_OK_TEXT if succeed else RSWinConfig.TWITCH_NOTE_ERROR_PREFIX
 	var note: Label = wc.lb_twitch_note
-	print("CAPTURE state=%s button='%s' note_visible=%s note='%s' note_alpha=%.2f note_rect=%s+%s spacer_h=%.0f size %s -> %s" % [
+	var resizes: int = wc.twitch_note_resizes.size() - resizes0
+	print("CAPTURE state=%s button='%s' note_visible=%s note='%s' note_alpha=%.2f note_min_h=%.0f grew_by=%d note_resizes=%d size %s -> %s" % [
 		state, wc.btn_connect_twitch.text, note.visible, note.text, note.modulate.a,
-		note.global_position, note.size, wc.sp_twitch_note.size.y, size_before, wc.size])
+		note.get_combined_minimum_size().y, grew_by, resizes, size_before, wc.size])
 	if wc.btn_connect_twitch.text != want_button:
 		return "state %s: button reads '%s', want '%s'" % [state, wc.btn_connect_twitch.text, want_button]
 	if want_note.is_empty():
@@ -147,8 +181,25 @@ func _apply_state(state: String) -> String:
 			return "state %s: note visible ('%s')" % [state, note.text]
 	elif not (note.visible and note.text.begins_with(want_note) and note.modulate.a > 0.99):
 		return "state %s: note '%s' visible=%s alpha=%.2f, want '%s...'" % [state, note.text, note.visible, note.modulate.a, want_note]
-	if wc.size != size_before:
-		return "state %s: config window resized %s -> %s" % [state, size_before, wc.size]
+	match state:
+		"connected", "error":
+			# Grown by the note's line (note height + VBox separation) in one resize.
+			# grew_by is 0 only when the screen had no room (then no resize).
+			var vb := wc.btn_connect_twitch.get_parent() as Control
+			var line: int = roundi(note.get_combined_minimum_size().y) + vb.get_theme_constant(&"separation")
+			var want_resizes: int = 1 if grew_by > 0 else 0
+			if wc.size != Vector2i(size_before.x, size_before.y + grew_by) or resizes != want_resizes \
+					or (grew_by > 0 and grew_by != line):
+				return "state %s: window %s -> %s, grew_by=%d (note line %d), note resizes %d" % [
+					state, size_before, wc.size, grew_by, line, resizes]
+		"faded":
+			var want_resizes: int = 2 if grew_by > 0 else 0
+			if wc.size != size_before or resizes != want_resizes or wc.twitch_note_tween != null:
+				return "state faded: window %s -> %s (grew_by=%d), note resizes %d, tween %s" % [
+					size_before, wc.size, grew_by, resizes, wc.twitch_note_tween]
+		_:
+			if wc.size != size_before:
+				return "state %s: config window resized %s -> %s" % [state, size_before, wc.size]
 	return ""
 
 
