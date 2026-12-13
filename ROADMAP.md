@@ -56,8 +56,27 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   creates the config window hidden, sizes it to its content
   (`RSWinConfig.fit_to_content`) and shows it once at that size; it also drops
   #51's flat-top override and #52's backing, so the band draws as at 44d70fa.
-  Smoke checks `config_shown_once` (never resized while shown) and
-  `config_top_edge`. Not yet confirmed by eye on Wayland or Windows.
+  Smoke checks `config_shown_once` (never resized while shown, except by the
+  Twitch note's steps below) and `config_top_edge`. Not yet confirmed by eye
+  on Wayland or Windows.
+  Twitch connect note (PR #54, Kevin's call): no fixed blank spacer under the
+  Connect button. The note takes its own line while it shows and the config
+  window grows by that line (note height + 8 px VBox separation, as the VBox
+  lays it out in whole pixels, so within 1 px: 31 px for the 23.75 px note on
+  4.6.1), then shrinks back by exactly the change it made once the fade has
+  finished, back to exactly its old height. That is the one sanctioned resize
+  of the shown config window: one height-only size set per transition, in the
+  same call as the note's show/hide (so no frame shows the note laid out in
+  the old size or a left-over blank line), never during the fade; hiding the
+  window gives the line back while it is hidden (Godot destroys a hidden
+  native sub-window, `Window::set_visible`). Resizing a shown window is what
+  the strip came with, so this needs a look by eye on Kevin's Wayland/libdecor
+  setup (no strip under the title bar or at the bottom after the grow and the
+  shrink); `tests/run_capture.sh` states `connected` / `error` / `faded` (also
+  with `CAPTURE_DRIVER=wayland`) check what Godot renders, not what the
+  compositor shows; with `CAPTURE_HOLD=<s>` the run holds each state after
+  `CAPTURE_READY` so a compositor screenshot can show the real frame. If the strip comes back with the note, the fallback is an
+  overlay note that takes no layout space (no resize at all).
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel

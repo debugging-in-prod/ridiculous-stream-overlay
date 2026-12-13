@@ -255,11 +255,14 @@ mid-stream never hides it. The config window is created hidden
 (`RSWinConfig._init`), sized to its content and centred by `fit_to_content()`
 and only then shown, so it is never resized on screen at launch (a script
 resize of the shown window left a see-through strip under its title bar on
-Wayland). The config panel and scroll container draw the theme's own "panel"
+Wayland). The one resize of the shown window is the Twitch connect note's:
+the window grows once by the note's line when it appears and shrinks back once
+after it has faded (see the button row below). The config panel and scroll container draw the theme's own "panel"
 styles (no override), and the window is explicitly opaque
 (`transparent`/`transparent_bg` off, set in `_init`).
-"Connect with Twitch" only signs in
-(`RSTwitcher.authorize`); EventSub and chat connect at Start (also without
+"Connect with Twitcher" ("Reconnect with Twitcher" once a sign-in is saved)
+only signs in (`RSTwitcher.authorize`) and reports the result in a short note
+under the button that fades out; EventSub and chat connect at Start (also without
 "connect at startup" once you signed in). Save & Start Overlay starts all of it
 once (`RSMain._start_sources`). The relay then sends `since` = its cursor and
 nivek replays every event stored after it, so cheers, power-ups, extension
@@ -274,11 +277,11 @@ The thanks Preview button is disabled until the overlay is started.
 | Option | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
 | Twitch chat login label | `refresh_twitch_identity` | "Twitch chat: <broadcaster_name>" or "(no account configured)" | covered indirectly by `config_window` | same |
-| Connect with Twitcher button | `_on_btn_connect_twitch_pressed` → before Start `RSTwitcher.authorize` (sign-in only), after Start `RSTwitcher.connect_to_twitch` | Before Start: "Connecting..." then "Signed in. Chat and events connect when the overlay starts." After: "Connecting..." then "Connected." | no: OAuth/network. Status text "Not connected." is checked in `config_window`. | same |
+| Connect with Twitcher button | `_on_btn_connect_twitch_pressed` → before Start `RSTwitcher.authorize` (sign-in only), after Start `RSTwitcher.connect_to_twitch`; text from `refresh_twitch_button` (`RSTwitcher.has_saved_sign_in`: a token section in `user://auth.conf`, or a sign-in this session) | Reads "Connect with Twitcher", or "Reconnect with Twitcher" when a sign-in is saved (from launch) or after a successful connect. Disabled while connecting. No status line under it: a note just under the button shows "Connected!" (green) or "Connect failed: <short reason>" (red, `RSTwitcher.last_connect_error` / `connect_failed`) for 3 s, then fades out (`show_twitch_note`). With no note there is no blank line under the button. When the note appears it takes its own line under the button (one line, a long reason ends in "…"), the rows below move down by that line and the window grows by exactly that much (note height + 8 px separation) in one resize; it keeps that size during the fade and shrinks back to its original height in one resize once the note is gone (`_set_twitch_note_in_layout`). A new note replacing a showing one (e.g. success, then an error) doesn't resize. No room below on the screen: grows only as far as fits (the rest scrolls); maximized: no resize. Hiding the window or Save & Start drops the note and restores the height while the window is hidden. | real sign-in no (OAuth/network); button texts, note, fade, grow/shrink and row shifts with a stubbed sign-in: `config_twitch_note`; only the note's resizes allowed while shown: `config_shown_once`; on a real display `tests/run_capture.sh` states `connected` / `error` / `faded` | Wayland/libdecor: the on-screen grow/shrink needs a look by eye (no strip under the title bar or at the bottom) |
 | peanutbudderbot device token (field; Enter or the primary button applies it) | `apply_device_token` | Saves settings immediately. Once started it also restarts the relay and rebinds cheer consumers (`RSMain.rebind_cheer_source`); before Start the relay just picks the token up when it starts | yes with an empty token, `config_window` (save + relay not started + no consumer bound yet). A real token needs network. | same |
 | Primary button: Save & Start Overlay / Save & Return (`btn_primary`) | `_on_btn_primary_pressed` → `save_and_start` (`apply_device_token` if the token field changed, else `RS.save_settings`) → `RSMain.enter_overlay_mode` | First press: saves, closes the config, starts Twitch/relay/consumers once. Mid-stream: saves and returns, overlay keeps running | yes, `startup_after_start` / `startup_reopen` | same |
 | Config window X (`close_requested`) | `RSMain._on_config_close_requested` | Before Start: quits the app (`quit_from_config`). After: back to the overlay without saving (`RSWinConfig.discard_unsaved`), no quit | yes, `startup_x_quits` / `startup_reopen` (quit intercepted with `RS.quit_hook`) | same |
-| Relay status label | `refresh_relay_status` | "No device token set…", "Using NIVEK_DEVICE_TOKEN from the environment…", "Using the token in nivek_relay.env…", "Connects when the overlay starts." (before Start), "Connecting...", or "Connected." | yes, `config_window` (unset case) | same |
+| Relay status (device token field tooltip; no label under the field) | `refresh_relay_status` → `relay_status_text` | "No device token set…", "Using NIVEK_DEVICE_TOKEN from the environment…", "Using the token in nivek_relay.env…", "Device token for the peanutbudderbot relay." (before Start), "Relay connecting...", or "Relay connected." | yes, `config_window` (unset case) | same |
 | Chat notifications toggle | `_on_ck_chat_notifications_toggled` | Turns the notification burst on/off | yes, `config_window` + `chat_notification` | same |
 | Names on screen toggle | `_on_ck_names_on_screen_toggled` | Turns names on/off for follows, raids, cheers, `!n` and the names button. Doesn't affect the follow/raid/sub alerts. | yes, `config_window` + `names_disabled_by_config` | same |
 | Follow / raid / sub alerts toggle (`ck_event_alerts`) | `_on_ck_event_alerts_toggled` → `RSSettings.event_alerts_enabled` (default on) | Turns the follow/raid/sub banner and its sound on/off | yes, `config_window` + `event_alerts` | same |
@@ -481,9 +484,12 @@ behind it (a browser, a video).
      it on screen.
    - [ ] The config window's bottom button reads "Save & Start Overlay". While
      it is open nothing of the overlay shows or plays and the log shows no
-     relay or EventSub connection. "Connect with Twitch" signs in and the
-     status reads "Signed in. Chat and events connect when the overlay
-     starts."
+     relay or EventSub connection. "Connect with Twitcher" signs in: a
+     green "Connected!" shows just under the button for about 3 s and fades
+     out, and the button then reads "Reconnect with Twitcher" (also on the
+     next launch). A failed sign-in shows a red "Connect failed: ..." the same
+     way. The window keeps its size and no row moves while the note shows or
+     fades, and there is no empty line under the device token field.
    - [ ] Send a cheer / extension purchase / slots spin while the window is
      open (or while the app is closed). Press Save & Start Overlay: the relay
      connects and the event plays once, after the window closes.

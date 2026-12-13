@@ -40,7 +40,9 @@ Channel-specific behaviour of the author's channel is off by default (see
    entry remains); on Wayland with the patched engine it can't be hidden, so it
    draws nothing and lets every click through. At this point nothing is connected
    and nothing of the overlay shows or plays: no Twitch EventSub/chat, no nivek
-   relay. "Connect with Twitch" only signs you in. Press **Save & Start
+   relay. "Connect with Twitcher" only signs you in; a short "Connected!" (or
+   "Connect failed: ...") note under it confirms, and once a sign-in is saved
+   the button reads "Reconnect with Twitcher". Press **Save & Start
    Overlay** to save the settings, close the config window and start the
    transparent overlay; Twitch and the relay connect then. Events that arrived
    before that are not lost: nivek keeps them and replays them once the relay
