@@ -2,10 +2,12 @@ extends Window
 class_name RSWinConfig
 
 @onready var lb_twitch_login: Label = %lb_twitch_login
+## "Connect with Twitcher", or "Reconnect with Twitcher" once a sign-in is saved
+## (refresh_twitch_button). The connect result shows briefly in lb_twitch_note.
 @onready var btn_connect_twitch: Button = %btn_connect_twitch
-@onready var lb_twitch_status: Label = %lb_twitch_status
+## Its status (env/file override, no token, relay state) is the tooltip
+## (refresh_relay_status); there is no status label under it.
 @onready var ln_device_token: LineEdit = %ln_device_token
-@onready var lb_relay_status: Label = %lb_relay_status
 @onready var ck_chat_notifications: CheckButton = %ck_chat_notifications
 @onready var ck_names_on_screen: CheckButton = %ck_names_on_screen
 @onready var ck_event_alerts: CheckButton = %ck_event_alerts
@@ -51,6 +53,9 @@ func _ready() -> void:
 	# (ui/ridiculous_stream_main.theme, inherited from the RSMain root), as at
 	# 44d70fa: don't override them.
 	_wrap_in_scroll()
+	# Closing or hiding the window (X, Save & Start, Save & Return) drops the
+	# Twitch connect note and its fade.
+	visibility_changed.connect(_on_visibility_changed_note)
 
 
 func _wrap_in_scroll() -> void:
@@ -77,6 +82,7 @@ func start() -> void:
 	ck_slots_widget.set_pressed_no_signal(RS.settings.slots_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	# Sized to all of this by fit_to_content(), before the window is first shown.
+	_build_twitch_note()
 	_build_settings_warning()
 	_build_thanks_controls()
 	_build_goal_bar_controls()
@@ -86,23 +92,26 @@ func start() -> void:
 		RS.nivek_relay.status_changed.connect(refresh_relay_status)
 	refresh_relay_status()
 	# Reflect the Twitch connection: which login's chat we'll subscribe to
-	# (RS.settings.broadcaster_name -- see RSTwitcher.apply_chat_identity) and
-	# whether we're connected. connected_to_twitch fires when a connect succeeds
-	# (manual button or auto_connect), so keep the status label in sync with it.
-	RS.twitcher.connected_to_twitch.connect(refresh_twitch_status)
+	# (RS.settings.broadcaster_name -- see RSTwitcher.apply_chat_identity) and,
+	# in the button text, whether a sign-in is saved. connected_to_twitch /
+	# connect_failed also fire for the connect at Start (auto_connect or a saved
+	# sign-in); the note shows for those only while this window is open.
+	RS.twitcher.connected_to_twitch.connect(_on_twitch_connected)
+	RS.twitcher.connect_failed.connect(_on_twitch_connect_failed)
 	refresh_twitch_identity()
-	refresh_twitch_status()
+	refresh_twitch_button()
 	refresh_for_mode()
 
 
 #region Primary button / close
-## Primary button text for the current mode, plus the status lines (which read
-## differently before and after Start). RSMain.enter_config_mode calls it.
+## Primary button text for the current mode, plus the Twitch button and the
+## device token tooltip (which read differently before and after Start).
+## RSMain.enter_config_mode calls it.
 func refresh_for_mode() -> void:
 	if not is_node_ready():
 		return
 	refresh_relay_status()
-	refresh_twitch_status()
+	refresh_twitch_button()
 	btn_primary.text = PRIMARY_RETURN_TEXT if RS.overlay_active else PRIMARY_START_TEXT
 	btn_primary.tooltip_text = "Saves the settings and returns to the running overlay." if RS.overlay_active \
 		else "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
@@ -117,6 +126,7 @@ func _on_btn_primary_pressed() -> void:
 ## reconnects a running relay), closes this window and enters overlay mode. The
 ## first time, that starts the overlay (RSMain._activate_overlay).
 func save_and_start() -> void:
+	clear_twitch_note()
 	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
 		apply_device_token()
 	else:
@@ -141,21 +151,168 @@ func toggle() -> void:
 
 
 #region Twitch connection
+const TWITCH_CONNECT_TEXT := "Connect with Twitcher"
+const TWITCH_RECONNECT_TEXT := "Reconnect with Twitcher"
+const TWITCH_NOTE_OK_TEXT := "Connected!"
+const TWITCH_NOTE_ERROR_PREFIX := "Connect failed: "
+## The note stays fully visible this long, then fades out over TWITCH_NOTE_FADE_S
+## and is hidden (show_twitch_note).
+const TWITCH_NOTE_HOLD_S := 3.0
+const TWITCH_NOTE_FADE_S := 0.6
+## The theme has no success/error colours; a readable green and red on the dark
+## panel (same kind of fixed tint as lb_settings_warning).
+const TWITCH_NOTE_OK_COLOR := Color(0.45, 0.88, 0.5)
+const TWITCH_NOTE_ERROR_COLOR := Color(1.0, 0.47, 0.42)
+
+## Static spacer right under btn_connect_twitch, built in code
+## (_build_twitch_note), always in the VBox with a fixed minimum height: the
+## VBox's 8 px separation is too small for a line of text, so this reserves the
+## rest of one note line. It never changes size, so showing or hiding the note
+## changes no layout and can't resize the window.
+var sp_twitch_note: Control
+## The connect note ("Connected!" / "Connect failed: ..."). A child of the
+## spacer (a plain Control, not a container), so it takes no layout space and
+## no container lays it out: anchored to the spacer's rect, extended up over
+## the VBox separation above it. Ignores the mouse. Hidden (alpha 0) except for
+## TWITCH_NOTE_HOLD_S + TWITCH_NOTE_FADE_S after a connect attempt.
+var lb_twitch_note: Label
+## The note's hold + fade (null when no note is showing).
+var twitch_note_tween: Tween
+var _twitch_connecting := false
+
+
 func _on_btn_connect_twitch_pressed() -> void:
+	if _twitch_connecting:
+		return
+	_twitch_connecting = true
 	btn_connect_twitch.disabled = true
-	lb_twitch_status.text = "Connecting..."
+	clear_twitch_note()
+	var ok: bool = false
 	if RS.overlay_active:
 		# connect_to_twitch() applies the chat identity, runs the OAuth setup, and
 		# (via the fix in RSTwitcher) subscribes to channel.chat.message so local
 		# chat commands work. It is idempotent enough to re-run from this button.
-		await RS.twitcher.connect_to_twitch()
+		ok = await RS.twitcher.connect_to_twitch()
 	else:
 		# Before the overlay is started: sign in only. EventSub and chat start
 		# with the overlay (RSTwitcher.start, which then connects).
-		await RS.twitcher.authorize()
+		ok = await RS.twitcher.authorize()
+	_twitch_connecting = false
 	btn_connect_twitch.disabled = false
 	refresh_twitch_identity()
-	refresh_twitch_status()
+	refresh_twitch_button()
+	if ok:
+		show_twitch_note(TWITCH_NOTE_OK_TEXT, true)
+	else:
+		show_twitch_note(twitch_error_text(RS.twitcher.last_connect_error), false)
+
+
+## "Connect failed: <reason>", one short line (the reason comes from
+## RSTwitcher and never holds a token or secret).
+static func twitch_error_text(reason: String) -> String:
+	var r := reason.strip_edges()
+	if r.is_empty():
+		r = "unknown error"
+	return TWITCH_NOTE_ERROR_PREFIX + r.left(60)
+
+
+## Connect at Start or from elsewhere while this window is open: same note as
+## the button. The button's own attempt shows its note itself.
+func _on_twitch_connected() -> void:
+	refresh_twitch_button()
+	if not _twitch_connecting:
+		show_twitch_note(TWITCH_NOTE_OK_TEXT, true)
+
+
+func _on_twitch_connect_failed(reason: String) -> void:
+	refresh_twitch_button()
+	if not _twitch_connecting:
+		show_twitch_note(twitch_error_text(reason), false)
+
+
+## "Reconnect with Twitcher" once a sign-in is saved (user://auth.conf) or was
+## made this session, "Connect with Twitcher" otherwise
+## (RSTwitcher.has_saved_sign_in). The tooltip says what the button does now.
+func refresh_twitch_button() -> void:
+	if not is_node_ready():
+		return
+	btn_connect_twitch.text = TWITCH_RECONNECT_TEXT if RS.twitcher.has_saved_sign_in() else TWITCH_CONNECT_TEXT
+	btn_connect_twitch.tooltip_text = "Reconnects Twitch chat and events." if RS.overlay_active \
+		else "Signs in to Twitch. Chat and events connect when the overlay starts."
+
+
+func _build_twitch_note() -> void:
+	if lb_twitch_note != null:
+		return
+	var vb := btn_connect_twitch.get_parent() as Container
+	var sep: int = vb.get_theme_constant(&"separation")
+	sp_twitch_note = Control.new()
+	sp_twitch_note.name = &"sp_twitch_note"
+	sp_twitch_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(sp_twitch_note)
+	vb.move_child(sp_twitch_note, btn_connect_twitch.get_index() + 1)
+
+	lb_twitch_note = Label.new()
+	lb_twitch_note.name = &"lb_twitch_note"
+	lb_twitch_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# One line, never wider than the spacer: clip_text keeps the label's minimum
+	# width at 0, so a long reason is cut with an ellipsis instead of growing it.
+	lb_twitch_note.autowrap_mode = TextServer.AUTOWRAP_OFF
+	lb_twitch_note.clip_text = true
+	lb_twitch_note.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	lb_twitch_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lb_twitch_note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lb_twitch_note.visible = false
+	lb_twitch_note.modulate.a = 0.0
+	sp_twitch_note.add_child(lb_twitch_note)
+	var line_h: int = ceili(lb_twitch_note.get_theme_font(&"font").get_height(lb_twitch_note.get_theme_font_size(&"font_size")))
+	# The note spans the separation above the spacer plus the spacer: one line.
+	sp_twitch_note.custom_minimum_size = Vector2(0, maxi(line_h - sep, 0))
+	lb_twitch_note.set_anchors_preset(Control.PRESET_FULL_RECT)
+	lb_twitch_note.offset_left = 0
+	lb_twitch_note.offset_right = 0
+	lb_twitch_note.offset_top = -sep
+	lb_twitch_note.offset_bottom = 0
+
+
+## Shows `text` under the Twitch button (green when `ok`, red otherwise) for
+## TWITCH_NOTE_HOLD_S, then fades it out over TWITCH_NOTE_FADE_S and hides it.
+## Not shown while this window is hidden. Changes no layout (see sp_twitch_note).
+func show_twitch_note(text: String, ok: bool) -> void:
+	clear_twitch_note()
+	if lb_twitch_note == null or not visible:
+		return
+	lb_twitch_note.text = text
+	lb_twitch_note.add_theme_color_override(&"font_color", TWITCH_NOTE_OK_COLOR if ok else TWITCH_NOTE_ERROR_COLOR)
+	lb_twitch_note.modulate.a = 1.0
+	lb_twitch_note.show()
+	twitch_note_tween = lb_twitch_note.create_tween()
+	twitch_note_tween.tween_interval(TWITCH_NOTE_HOLD_S)
+	twitch_note_tween.tween_property(lb_twitch_note, ^"modulate:a", 0.0, TWITCH_NOTE_FADE_S)
+	twitch_note_tween.tween_callback(_on_twitch_note_faded)
+
+
+## End of the fade: hidden, and the (finishing) tween is let go, not killed
+## from inside its own callback.
+func _on_twitch_note_faded() -> void:
+	twitch_note_tween = null
+	lb_twitch_note.hide()
+	lb_twitch_note.modulate.a = 0.0
+
+
+## Hides the note at once and stops its fade.
+func clear_twitch_note() -> void:
+	if twitch_note_tween != null and twitch_note_tween.is_valid():
+		twitch_note_tween.kill()
+	twitch_note_tween = null
+	if lb_twitch_note != null:
+		lb_twitch_note.hide()
+		lb_twitch_note.modulate.a = 0.0
+
+
+func _on_visibility_changed_note() -> void:
+	if not visible:
+		clear_twitch_note()
 
 
 ## Shows the Twitch login whose chat will be connected -- the broadcaster the
@@ -170,15 +327,6 @@ func refresh_twitch_identity() -> void:
 		lb_twitch_login.text = "Twitch chat: %s" % login
 
 
-func refresh_twitch_status() -> void:
-	if not is_node_ready():
-		return
-	if RS.twitcher.is_connected_to_twitch:
-		lb_twitch_status.text = "Connected."
-	elif RS.twitcher.is_authorized and not RS.overlay_active:
-		lb_twitch_status.text = "Signed in. Chat and events connect when the overlay starts."
-	else:
-		lb_twitch_status.text = "Not connected."
 #endregion
 
 
@@ -204,25 +352,28 @@ func apply_device_token() -> void:
 	refresh_relay_status()
 
 
+## The relay status is the device token field's tooltip (no label under the
+## field, so it takes no layout space).
 func refresh_relay_status() -> void:
 	if not is_node_ready():
 		return
+	ln_device_token.tooltip_text = relay_status_text()
+
+
+func relay_status_text() -> String:
 	var relay: RSNivekRelay = RS.nivek_relay
 	if relay == null:
-		lb_relay_status.text = "Relay unavailable."
-		return
+		return "Relay unavailable."
 	match relay.token_source():
 		"unset":
-			lb_relay_status.text = "No device token set. Bits and overlay commands will not reach this overlay."
+			return "No device token set. Bits and overlay commands will not reach this overlay."
 		"env":
-			lb_relay_status.text = "Using NIVEK_DEVICE_TOKEN from the environment, which overrides this field."
+			return "Using NIVEK_DEVICE_TOKEN from the environment, which overrides this field."
 		"file":
-			lb_relay_status.text = "Using the token in nivek_relay.env, which overrides this field."
-		_:
-			if not relay.started:
-				lb_relay_status.text = "Connects when the overlay starts."
-			else:
-				lb_relay_status.text = "Connected." if relay.is_ready() else "Connecting..."
+			return "Using the token in nivek_relay.env, which overrides this field."
+	if not relay.started:
+		return "Device token for the peanutbudderbot relay."
+	return "Relay connected." if relay.is_ready() else "Relay connecting..."
 #endregion
 
 

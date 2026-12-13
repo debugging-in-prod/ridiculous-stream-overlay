@@ -35,6 +35,20 @@ signal subscribed(RSTwitchEventData)
 signal cheered(RSTwitchEventData)
 
 signal connected_to_twitch
+## A sign-in (authorize) or connect (connect_to_twitch) failed. `reason` is a
+## short text for the config window, never a token or secret (also kept in
+## last_connect_error).
+signal connect_failed(reason: String)
+## Why the last sign-in or connect failed ("" after a success).
+var last_connect_error: String = ""
+
+## Test seams (tests/smoke_all.gd, tests/config_capture.gd); never set in the app.
+## authorize_hook, when valid, replaces auth.authorize() in authorize(): called
+## with no arguments, returns the sign-in result (bool), no network.
+var authorize_hook: Callable
+## saved_sign_in_hook, when valid, replaces the saved-token check in
+## has_saved_sign_in() (returns bool), so no auth.conf is read or written.
+var saved_sign_in_hook: Callable
 
 
 ## Starts EventSub and chat. Called once, by RSMain when the overlay starts
@@ -67,21 +81,72 @@ func authorize() -> bool:
 	apply_chat_identity()
 	apply_broadcaster_id(RS.settings.broadcaster_id)
 	_log.i("Signing in (no EventSub/chat until the overlay starts)...")
-	is_authorized = await auth.authorize()
+	if authorize_hook.is_valid():
+		var hooked: Variant = await authorize_hook.call()
+		is_authorized = bool(hooked)
+	else:
+		is_authorized = await auth.authorize()
 	if is_authorized:
+		last_connect_error = ""
 		_log.i("Signed in to Twitch")
 	else:
-		_log.e("Twitch sign-in failed")
+		_fail_connect(sign_in_failure_reason())
 	return is_authorized
 
 
-func connect_to_twitch():
+## Short reason for a failed sign-in, for the config window. The add-on's
+## auth.authorize() only returns false, so this names the one cause we can see
+## from here (no Twitch application in the settings) or says it didn't finish.
+func sign_in_failure_reason() -> String:
+	if RS.settings.client_id.is_empty():
+		return "no Twitch client ID in settings"
+	return "sign-in was not completed"
+
+
+func _fail_connect(reason: String) -> void:
+	last_connect_error = reason
+	_log.e("Twitch sign-in/connect failed: %s" % reason)
+	connect_failed.emit(reason)
+
+
+## True when a Twitch sign-in is saved or was made this session, so the config
+## window offers "Reconnect with Twitcher". Reads only whether the token cache
+## (user://auth.conf, OAuthToken._cache_path) has a section for this token's
+## identifier with an expiry; it never decrypts or logs a token.
+func has_saved_sign_in() -> bool:
+	if is_authorized or is_connected_to_twitch:
+		return true
+	if saved_sign_in_hook.is_valid():
+		return bool(saved_sign_in_hook.call())
+	var token: OAuthToken = auth.token if auth != null else null
+	if token == null:
+		return false
+	if token.has_refresh_token() or token.is_token_valid():
+		return true
+	return cache_has_sign_in(token._cache_path, token._identifier)
+
+
+## Whether the ConfigFile at `cache_path` holds a token saved under `identifier`
+## (the section OAuthToken._persist_tokens writes, with a non-zero expire_date;
+## OAuthToken.remove_tokens erases it). Read-only; token values are not read.
+static func cache_has_sign_in(cache_path: String, identifier: String) -> bool:
+	if cache_path.is_empty() or identifier.is_empty() or not FileAccess.file_exists(cache_path):
+		return false
+	var cfg := ConfigFile.new()
+	if cfg.load(cache_path) != OK or not cfg.has_section(identifier):
+		return false
+	return cfg.has_section_key(identifier, "access_token") and int(cfg.get_value(identifier, "expire_date", 0)) != 0
+
+
+## Returns whether it connected. On failure emits connect_failed.
+func connect_to_twitch() -> bool:
 	apply_credentials()
 	apply_chat_identity()
 	apply_broadcaster_id(RS.settings.broadcaster_id)
 	_log.i("Connecting...")
 	is_connected_to_twitch = await service.setup()
 	if is_connected_to_twitch:
+		last_connect_error = ""
 		connected_to_twitch.emit()
 		_log.i("Connected to Twitch!")
 		# Subscribe to channel.chat.message now that apply_chat_identity() has pointed
@@ -92,7 +157,8 @@ func connect_to_twitch():
 		# present -- the bug be3ae8c was working around. subscribe() is idempotent.
 		await twitch_chat.subscribe()
 	else:
-		_log.e("Not Connected to Twitch!")
+		_fail_connect("could not connect to Twitch")
+	return is_connected_to_twitch
 
 
 ## rs_main.tscn ships the original author's Twitch application credentials baked

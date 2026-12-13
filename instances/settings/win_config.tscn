@@ -38,12 +38,6 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Connect with Twitcher"
 
-[node name="lb_twitch_status" type="Label" parent="pnl_config/mrg/vb"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "..."
-autowrap_mode = 3
-
 [node name="hs_twitch" type="HSeparator" parent="pnl_config/mrg/vb"]
 layout_mode = 2
 
@@ -57,12 +51,6 @@ layout_mode = 2
 placeholder_text = "Paste the device token from peanutbudder.com"
 caret_blink = true
 secret = true
-
-[node name="lb_relay_status" type="Label" parent="pnl_config/mrg/vb" unique_id=1488145846]
-unique_name_in_owner = true
-layout_mode = 2
-text = "..."
-autowrap_mode = 3
 
 [node name="hs_1" type="HSeparator" parent="pnl_config/mrg/vb" unique_id=696002908]
 layout_mode = 2
