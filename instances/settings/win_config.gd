@@ -173,14 +173,15 @@ const TWITCH_NOTE_ERROR_COLOR := Color(1.0, 0.47, 0.42)
 ## The connect note ("Connected!" / "Connect failed: ..."), built in code
 ## (_build_twitch_note) and placed in the VBox right under btn_connect_twitch.
 ## Hidden, and so out of the layout (no blank line), except while a note shows:
-## then it takes its line in the layout and the window grows by exactly the
-## space it takes (its height plus one VBox separation,
-## _set_twitch_note_in_layout). One line: a long reason is cut with an
+## then it takes its line in the layout and the window grows by the space it
+## takes (its height plus one VBox separation, in the VBox's whole pixels, so
+## within 1 px of that; _set_twitch_note_in_layout). One line: a long reason is cut with an
 ## ellipsis, so its height never depends on the text. Ignores the mouse.
 var lb_twitch_note: Label
 ## The note's hold + fade (null when no note is fading).
 var twitch_note_tween: Tween
-## Pixels the window grew by for the note, given back when it leaves the layout
+## Pixels the window actually grew by for the note (its height read back after
+## the size set, minus the height before), given back when it leaves the layout
 ## (0 while no note is in the layout, or when there was no room to grow, see
 ## _twitch_note_grow_room).
 var twitch_note_grow: int = 0
@@ -335,10 +336,16 @@ func _stop_twitch_note_tween() -> void:
 ## The space it takes is measured with content_height(), the measure
 ## fit_to_content() sizes the window with: a container's minimum size is
 ## invalidated synchronously when a child is shown or hidden, so no layout pass
-## is needed. The line can be fractional (the label's font height); the window
-## grows by it rounded up (twitch_note_grow_px) and shrinks by the same stored
-## twitch_note_grow, so it comes back to exactly its old height. The window
-## keeps its width and position and grows downward.
+## is needed. That space is whole pixels and can be up to 1 px less than the
+## label's own height + separation: BoxContainer sums and lays out its
+## children's minimum sizes as integers (Godot 4.6 box_container.cpp,
+## get_minimum_size / _resort), so a 23.75 px note line moves the rows below it
+## by 23 + 8 = 31 px and the label overhangs 0.75 px into the separation gap.
+## The window grows by that measured space (twitch_note_grow_px rounds any
+## fraction left from padding up). twitch_note_grow stores the size change the
+## window actually made (read back after the set, in case the window clamps it)
+## and the shrink gives back exactly that, so the window returns to exactly its
+## old height. The window keeps its width and position and grows downward.
 ## This is the one sanctioned resize of the config window after it was first
 ## shown (see _init): a single size set per transition, never during the fade.
 ## Hiding the window runs the shrink while it is hidden (its native window is
@@ -349,12 +356,15 @@ func _set_twitch_note_in_layout(in_layout: bool) -> void:
 	if in_layout:
 		var before_h: float = content_height_f()
 		lb_twitch_note.show()
-		twitch_note_grow = _twitch_note_grow_room(twitch_note_grow_px(content_height_f() - before_h))
-		if twitch_note_grow > 0:
-			_resize_for_twitch_note(size.y + twitch_note_grow)
+		var want: int = _twitch_note_grow_room(twitch_note_grow_px(content_height_f() - before_h))
+		twitch_note_grow = 0
+		if want > 0:
+			var from_h: int = size.y
+			_resize_for_twitch_note(from_h + want)
+			twitch_note_grow = size.y - from_h
 	else:
 		lb_twitch_note.hide()
-		if twitch_note_grow > 0:
+		if twitch_note_grow != 0:
 			_resize_for_twitch_note(size.y - twitch_note_grow)
 		twitch_note_grow = 0
 
@@ -661,9 +671,10 @@ func content_height_f() -> float:
 	return h
 
 
-## Whole pixels the window grows by for a layout step of `step` px: rounded up,
-## so no sub-pixel part of the content is clipped (a hair of float noise above a
-## whole number does not add a pixel). The shrink gives back the same amount.
+## Whole pixels the window asks to grow by for a content-height step of `step`
+## px: rounded up, so no sub-pixel part of the content is clipped (a hair of
+## float noise above a whole number does not add a pixel). The shrink gives back
+## what the window actually grew by (twitch_note_grow), not this value.
 static func twitch_note_grow_px(step: float) -> int:
 	return ceili(step - 0.01)
 
