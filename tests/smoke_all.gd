@@ -601,35 +601,49 @@ func _test_config_warning_band() -> void:
 		login_y, fit_ok, wc.size.y, expect_h, natural, content_h, vbar_visible])
 
 
-## The band under the config window's title bar: nothing is drawn at or above
-## the top edge of the config panel and its scroll container (their effective
-## "panel" styles have no top border, top expand margin or top corner radius),
-## and both start at y 0 and span the window. The detail also prints the main
-## theme's own PanelContainer / ScrollContainer "panel" top edges (the binary
-## ui/ridiculous_stream_main.theme), i.e. what drew the band before the fix.
+## The band under the config window's title bar, as it was before PR #51
+## (regression check for the see-through strip): the config panel and its scroll
+## container have no "panel" style override, so they draw the main theme's own
+## styles (ui/ridiculous_stream_main.theme, top border and rounded top corners
+## included; PR #51 replaced them with flat-top copies and the strip appeared);
+## pnl_config starts at y 0 and spans the window; scr sits right under the
+## panel style's top margin and the margin container keeps its 16 px top margin,
+## so the first row is where it was. Headless (embedded window) this can't show
+## what the compositor draws next to a native title bar: that needs
+## tests/config_capture on a real display and a look on Wayland/Windows.
 func _test_config_top_edge() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
 	var pnl := wc.get_node(^"pnl_config") as Control
 	var scr: ScrollContainer = wc.scr_config
-	var flat := func(sb: StyleBox) -> bool: return RSWinConfig.flat_top_edge(sb) == sb
-	var styles_flat: bool = flat.call(pnl.get_theme_stylebox(&"panel")) and flat.call(scr.get_theme_stylebox(&"panel"))
-	var at_top: bool = absf(pnl.position.y) <= 0.5 and absf(pnl.size.x - wc.size.x) <= 1.0 \
-		and absf(pnl.size.y - wc.size.y) <= 1.0
+	var mrg := wc.get_node(^"pnl_config/scr/mrg") as MarginContainer
+	var no_override: bool = not pnl.has_theme_stylebox_override(&"panel") \
+		and not scr.has_theme_stylebox_override(&"panel")
 	var theme: Theme = RS.theme
 	var theme_pnl: StyleBox = theme.get_stylebox(&"panel", &"PanelContainer") \
 		if theme != null and theme.has_stylebox(&"panel", &"PanelContainer") else null
 	var theme_scr: StyleBox = theme.get_stylebox(&"panel", &"ScrollContainer") \
 		if theme != null and theme.has_stylebox(&"panel", &"ScrollContainer") else null
-	_report("config_top_edge", styles_flat and at_top,
-		"effective_styles_flat=%s panel_at_top_full_size=%s(pnl %s/%s win %s) theme_PanelContainer.panel={%s} theme_ScrollContainer.panel={%s}" % [
-		styles_flat, at_top, pnl.position, pnl.size, wc.size, describe_top_edge(theme_pnl), describe_top_edge(theme_scr)])
+	var pnl_style: StyleBox = pnl.get_theme_stylebox(&"panel")
+	var scr_style: StyleBox = scr.get_theme_stylebox(&"panel")
+	var theme_styles: bool = (theme_pnl == null or pnl_style == theme_pnl) \
+		and (theme_scr == null or scr_style == theme_scr)
+	var at_top: bool = absf(pnl.position.y) <= 0.5 and absf(pnl.size.x - wc.size.x) <= 1.0 \
+		and absf(pnl.size.y - wc.size.y) <= 1.0
+	var pnl_top: float = pnl_style.get_margin(SIDE_TOP) if pnl_style != null else 0.0
+	var scr_ok: bool = absf(scr.position.y - pnl_top) <= 0.5
+	var mrg_ok: bool = mrg.get_theme_constant(&"margin_top") == 16
+	_report("config_top_edge", no_override and theme_styles and at_top and scr_ok and mrg_ok,
+		"no_override=%s theme_styles=%s panel_at_top_full_size=%s(pnl %s/%s win %s) scr_y=%.1f(expect %.1f) mrg_top=%d theme_PanelContainer.panel={%s} theme_ScrollContainer.panel={%s}" % [
+		no_override, theme_styles, at_top, pnl.position, pnl.size, wc.size, scr.position.y, pnl_top,
+		mrg.get_theme_constant(&"margin_top"), describe_top_edge(theme_pnl), describe_top_edge(theme_scr)])
 
 
 ## The config window is opaque (transparent and transparent_bg off, while the
 ## root stays transparent) and pnl_config plus the opaque panel-coloured bg
 ## behind it cover the whole client rect: full-rect anchors, zero offsets, size
-## == window size == viewport visible size.
+## == window size == viewport visible size. The bg is visible and ignores the
+## mouse (clicks reach the panel's controls).
 func _test_config_opaque() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
@@ -638,7 +652,8 @@ func _test_config_opaque() -> void:
 	var bg: ColorRect = wc.bg_config
 	var pnl := wc.get_node(^"pnl_config") as Control
 	var bg_ok: bool = bg != null and bg.get_parent() == wc and bg.get_index() < pnl.get_index() \
-		and is_equal_approx(bg.color.a, 1.0) and bg.color.is_equal_approx(wc.panel_color())
+		and is_equal_approx(bg.color.a, 1.0) and bg.color.is_equal_approx(wc.panel_color()) \
+		and bg.visible and bg.mouse_filter == Control.MOUSE_FILTER_IGNORE
 	var client := Vector2(wc.get_visible_rect().size)
 	var cover := func(c: Control) -> bool:
 		return c != null and c.anchor_left == 0.0 and c.anchor_top == 0.0 and c.anchor_right == 1.0 and c.anchor_bottom == 1.0 \
@@ -646,8 +661,9 @@ func _test_config_opaque() -> void:
 			and c.position.is_zero_approx() and c.size.distance_to(Vector2(wc.size)) <= 1.0 and c.size.distance_to(client) <= 1.0
 	var covered: bool = cover.call(pnl) and cover.call(bg)
 	_report("config_opaque", opaque and root_transparent and bg_ok and covered,
-		"opaque=%s(transparent %s transparent_bg %s) root_transparent_bg=%s bg=%s(color %s) covered=%s(pnl %s+%s offsets %s bg %s win %s client %s)" % [
+		"opaque=%s(transparent %s transparent_bg %s) root_transparent_bg=%s bg=%s(color %s visible %s mouse_filter %d) covered=%s(pnl %s+%s offsets %s bg %s win %s client %s)" % [
 		opaque, wc.transparent, wc.transparent_bg, root_transparent, bg_ok, bg.color.to_html() if bg != null else "none",
+		bg.visible if bg != null else false, bg.mouse_filter if bg != null else -1,
 		covered, pnl.position, pnl.size, [pnl.offset_left, pnl.offset_top, pnl.offset_right, pnl.offset_bottom],
 		bg.size if bg != null else Vector2.ZERO, wc.size, client])
 

@@ -4,7 +4,8 @@
 # throwaway user data dir), waits for the config window, prints the main window
 # state, the config window's position, size and whether it is native, saves an
 # image of the config window to the --capture=<path> user argument, prints
-# CAPTURE_OK and quits (CAPTURE_FAIL and exit 1 otherwise). Use the wrapper:
+# CAPTURE_OK and quits (CAPTURE_FAIL and exit 1 otherwise, also when the top
+# rows of the image are not fully opaque). Use the wrapper:
 #   xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config.png
 extends Node
 
@@ -73,6 +74,11 @@ func _ready() -> void:
 		_fail("could not save %s (error %d)" % [path, err])
 		return
 	print("CAPTURE saved %s (%dx%d)" % [path, img.get_width(), img.get_height()])
+	# The window is opaque: any top-row pixel below full alpha would show the
+	# desktop through the band under the title bar.
+	if min_alpha < 1.0:
+		_fail("config window top %d rows are not opaque (min_alpha=%.3f)" % [rows, min_alpha])
+		return
 	print("CAPTURE_OK")
 	get_tree().quit(0)
 

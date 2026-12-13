@@ -758,17 +758,22 @@ the event consumers are not bound there yet.
   (all +-2 px), so no empty strip sits at the top or bottom of the window. The
   warning case (shown, first row) is `ui_warning` in the `upgrade_corrupt` /
   `upgrade_wrong_type` steps.
-- `config_top_edge`: the config panel's and its scroll container's effective
-  "panel" styles draw nothing at or above their top edge (no top border, top
-  expand margin or top corner radius, `RSWinConfig.flat_top_edge`), and the
-  panel starts at y 0 and spans the window. The detail prints the main theme's
-  own `PanelContainer` / `ScrollContainer` "panel" top edge (binary
-  `ui/ridiculous_stream_main.theme`), which is what drew the band.
+- `config_top_edge`: regression check for the see-through strip under the
+  config window's title bar. The config panel and its scroll container have no
+  "panel" style override, so they draw the main theme's own `PanelContainer` /
+  `ScrollContainer` "panel" styles (binary `ui/ridiculous_stream_main.theme`,
+  top border and rounded top corners included, as before PR #51). The panel
+  starts at y 0 and spans the window, the scroll container sits at the panel
+  style's top margin and the margin container keeps its 16 px top margin. The
+  detail prints the theme's top edges. Headless (embedded window) it can't see
+  what the compositor shows next to a native title bar; that needs
+  `tests/config_capture` on a real display and a look on Wayland/Windows.
 - `config_opaque`: the config window is opaque (`transparent`,
   `transparent_bg` and `FLAG_TRANSPARENT` off) while the root stays
   transparent, and `pnl_config` plus the opaque panel-coloured `bg` ColorRect
   behind it (`RSWinConfig.bg_config`) have full-rect anchors, zero offsets and
-  the window's (= viewport's) size.
+  the window's (= viewport's) size. The `bg` is visible and its mouse filter is
+  `MOUSE_FILTER_IGNORE`.
 - `main_window_hold_policy`: `RSMain.main_window_hold_for()` gives the right
   hold for every platform (Windows/X11/macOS minimized, Wayland layer shell
   no input, stock Wayland, headless and an embedded config none), and this run
@@ -824,7 +829,8 @@ and the minimum alpha of the top 16 rows Godot rendered. The image is the
 config window's own viewport, so a strip the compositor shows outside it
 (ROADMAP.md, band under the title bar) is not in it.
 It saves the config window's image to the `--capture=<path>` user argument and
-ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise). Wrapper (X11
+ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise, also when the
+minimum alpha of those top rows is below 1). Wrapper (X11
 driver by default, throwaway data dir, relay env vars unset):
 
 ```sh
