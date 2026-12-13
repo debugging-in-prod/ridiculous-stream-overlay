@@ -3,13 +3,16 @@
 # saves an image of the config window.
 #
 # Usage:
-#   xvfb-run -a bash tests/run_capture.sh GODOT OUT.png
+#   xvfb-run -a bash tests/run_capture.sh GODOT OUT.png [STATE]
 #     GODOT   path to a Godot 4.6 binary (default: $GODOT, then godot4/godot on PATH)
 #     OUT     where to write the PNG (default: ./config_capture.png)
+#     STATE   optional Twitch state to render: fresh, saved, connected or error
+#             (default: $CAPTURE_STATE, else none; see tests/config_capture.gd)
 #
 # Environment (all optional):
 #   CAPTURE_DRIVER   display driver (default x11; project.godot asks for wayland)
 #   CAPTURE_TIMEOUT  seconds before the run is killed (default 60)
+#   CAPTURE_STATE    same as STATE
 #
 # Same isolation as tests/run_smoke.sh: a fresh throwaway user data dir
 # (XDG_DATA_HOME, RSO_SMOKE_DATA_DIR) and the relay env vars unset, so real
@@ -26,6 +29,7 @@ GODOT_BIN="${1:-${GODOT:-}}"
 OUT="${2:-$PWD/config_capture.png}"
 DRIVER="${CAPTURE_DRIVER:-x11}"
 TIMEOUT="${CAPTURE_TIMEOUT:-60}"
+STATE="${3:-${CAPTURE_STATE:-}}"
 
 if [[ -z "$GODOT_BIN" ]]; then
 	if command -v godot4 >/dev/null 2>&1; then GODOT_BIN="godot4"
@@ -44,13 +48,18 @@ LOG="$(mktemp "${TMPDIR:-/tmp}/rso-capture-log.XXXXXX")"
 trap 'rm -rf "$DATA"' EXIT
 unset NIVEK_DEVICE_TOKEN NIVEK_RELAY_URL
 
-echo "run_capture: godot=$GODOT_BIN driver=$DRIVER out=$OUT log=$LOG"
+USER_ARGS=(--capture="$OUT")
+if [[ -n "$STATE" ]]; then
+	USER_ARGS+=(--state="$STATE")
+fi
+
+echo "run_capture: godot=$GODOT_BIN driver=$DRIVER out=$OUT state=${STATE:-none} log=$LOG"
 # Import first (only writes the gitignored .godot/ folder), as run_smoke.sh does.
 XDG_DATA_HOME="$DATA" RSO_SMOKE_DATA_DIR="$DATA" timeout 300 \
 	"$GODOT_BIN" --headless --path "$REPO" --import >>"$LOG" 2>&1
 
 XDG_DATA_HOME="$DATA" RSO_SMOKE_DATA_DIR="$DATA" timeout "$TIMEOUT" \
-	"$GODOT_BIN" --display-driver "$DRIVER" --path "$REPO" res://tests/config_capture.tscn -- --capture="$OUT" 2>&1 | tee -a "$LOG"
+	"$GODOT_BIN" --display-driver "$DRIVER" --path "$REPO" res://tests/config_capture.tscn -- "${USER_ARGS[@]}" 2>&1 | tee -a "$LOG"
 rc=${PIPESTATUS[0]}
 
 if ! grep -q '^CAPTURE_OK$' "$LOG"; then

@@ -291,6 +291,7 @@ func _run() -> void:
 
 	_test_config_shown_once()
 	await _test_config_window()
+	await _test_config_twitch_note()
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
@@ -394,8 +395,9 @@ func _test_config_window() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
 	var shown: bool = wc.visible
-	var relay_text: String = wc.lb_relay_status.text
-	var twitch_text: String = wc.lb_twitch_status.text
+	# The relay status is the device token field's tooltip (no label under it).
+	var relay_text: String = wc.ln_device_token.tooltip_text
+	var twitch_text: String = wc.btn_connect_twitch.text
 	# Toggles write straight into RS.settings.
 	wc._on_ck_chat_notifications_toggled(false)
 	var notif_off: bool = RS.settings.chat_notifications_enabled == false
@@ -425,10 +427,192 @@ func _test_config_window() -> void:
 		and not RS.twitcher.cheered.is_connected(RS.custom.on_cheered) \
 		and not RS.nivek_relay.cheered.is_connected(RS.custom.on_cheered)
 	var saved: bool = FileAccess.file_exists(RSSettings.get_settings_filepath())
-	var ok: bool = shown and relay_text.begins_with("No device token") and twitch_text == "Not connected." \
+	var ok: bool = shown and relay_text.begins_with("No device token") and twitch_text == RSWinConfig.TWITCH_CONNECT_TEXT \
 		and notif_off and names_off and alerts_off and extras_toggle and still_off and cheer_bound and saved
-	_report("config_window", ok, "shown_at_boot=%s relay_status='%s' twitch_status='%s' toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_not_started=%s cheer_source_twitcher_unbound=%s settings_saved=%s" % [
+	_report("config_window", ok, "shown_at_boot=%s relay_tooltip='%s' twitch_button='%s' toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_not_started=%s cheer_source_twitcher_unbound=%s settings_saved=%s" % [
 		shown, relay_text.left(40), twitch_text, notif_off, names_off, alerts_off, extras_toggle, still_off, cheer_bound, saved])
+
+
+## Every Control under the config panel except the Twitch note, with its rect,
+## plus the window size and the content minimum sizes (config_twitch_note).
+func _config_layout_snapshot(wc: RSWinConfig) -> PackedStringArray:
+	var out: PackedStringArray = []
+	out.append("window %s" % wc.size)
+	out.append("vb_min %s" % (wc.btn_connect_twitch.get_parent() as Control).get_combined_minimum_size())
+	out.append("mrg_min %s" % (wc.get_node(^"pnl_config/scr/mrg") as Control).get_combined_minimum_size())
+	out.append("content_h %d" % wc.content_height())
+	var stack: Array[Node] = [wc.get_node(^"pnl_config")]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n == wc.lb_twitch_note:
+			continue
+		if n is Control:
+			var c := n as Control
+			out.append("%s %s+%s vis=%s" % [wc.get_path_to(c), c.global_position, c.size, c.visible])
+		stack.append_array(n.get_children())
+	return out
+
+
+## The Twitch button and its connect note (no network: RSTwitcher's test seams
+## authorize_hook / saved_sign_in_hook stand in for the OAuth sign-in and the
+## auth.conf check). Before Start, nothing here starts Twitch.
+## - Button: "Connect with Twitcher" with no saved sign-in; "Reconnect with
+##   Twitcher" with a saved one at launch (refresh_twitch_button, what start()
+##   runs) and after a stubbed successful sign-in. RSTwitcher.cache_has_sign_in
+##   reads a fake cache file (throwaway dir, fake section, no real token).
+## - Note: "Connected!" (green) on success, "Connect failed: <reason>" (red) on
+##   failure; full alpha right after, partly faded during the fade, then alpha 0
+##   and hidden (the tween is stepped by TWITCH_NOTE_HOLD_S / _FADE_S). It never
+##   shows on a hidden window, and hiding the window drops it (tween gone).
+## - Layout: showing it changes no window size, no content minimum size and no
+##   other Control's rect; it and its spacer ignore the mouse; the note is not a
+##   container child (its parent is the static spacer).
+## - The old status labels are gone: no lb_twitch_status / lb_relay_status
+##   node or property, no node showing their texts.
+func _test_config_twitch_note() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var tw: RSTwitcher = RS.twitcher
+	await _physics_frames(2)
+	var bad: PackedStringArray = []
+
+	# --- button text ---
+	tw.saved_sign_in_hook = Callable()
+	wc.refresh_twitch_button()
+	var fresh_ok: bool = not tw.has_saved_sign_in() and wc.btn_connect_twitch.text == RSWinConfig.TWITCH_CONNECT_TEXT
+	if not fresh_ok:
+		bad.append("fresh button '%s'" % wc.btn_connect_twitch.text)
+	var fake_cache := "user://rso_smoke_sign_in.conf"
+	var cfg := ConfigFile.new()
+	cfg.set_value("RSO-Smoke", "access_token", "not-a-token")
+	cfg.set_value("RSO-Smoke", "expire_date", 1)
+	cfg.save(fake_cache)
+	var cache_ok: bool = RSTwitcher.cache_has_sign_in(fake_cache, "RSO-Smoke") \
+		and not RSTwitcher.cache_has_sign_in(fake_cache, "RSO-Other") \
+		and not RSTwitcher.cache_has_sign_in("user://rso_smoke_missing.conf", "RSO-Smoke")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(fake_cache))
+	if not cache_ok:
+		bad.append("cache_has_sign_in")
+	tw.saved_sign_in_hook = func() -> bool: return true
+	wc.refresh_twitch_button()
+	var saved_ok: bool = wc.btn_connect_twitch.text == RSWinConfig.TWITCH_RECONNECT_TEXT
+	if not saved_ok:
+		bad.append("saved button '%s'" % wc.btn_connect_twitch.text)
+	# Layout reference with the button text the success leaves (Reconnect), so
+	# only the note differs between the snapshots.
+	await _physics_frames(2)
+	var before := _config_layout_snapshot(wc)
+	tw.saved_sign_in_hook = func() -> bool: return false
+
+	# --- stubbed success ---
+	tw.authorize_hook = func() -> bool: return true
+	await wc._on_btn_connect_twitch_pressed()
+	await _physics_frames(2)
+	var note: Label = wc.lb_twitch_note
+	var ok_shown: bool = note.visible and note.text == RSWinConfig.TWITCH_NOTE_OK_TEXT and is_equal_approx(note.modulate.a, 1.0) \
+		and note.get_theme_color(&"font_color") == RSWinConfig.TWITCH_NOTE_OK_COLOR \
+		and wc.btn_connect_twitch.text == RSWinConfig.TWITCH_RECONNECT_TEXT and not wc.btn_connect_twitch.disabled \
+		and not tw.started and not tw.is_connected_to_twitch
+	if not ok_shown:
+		bad.append("success note '%s' vis=%s a=%.2f button '%s'" % [note.text, note.visible, note.modulate.a, wc.btn_connect_twitch.text])
+	var during := _config_layout_snapshot(wc)
+	var layout_same: bool = during == before
+	if not layout_same:
+		for i in maxi(before.size(), during.size()):
+			var b: String = before[i] if i < before.size() else "-"
+			var d: String = during[i] if i < during.size() else "-"
+			if b != d:
+				bad.append("layout changed: '%s' -> '%s'" % [b, d])
+				break
+	var mouse_ok: bool = note.mouse_filter == Control.MOUSE_FILTER_IGNORE \
+		and wc.sp_twitch_note.mouse_filter == Control.MOUSE_FILTER_IGNORE \
+		and note.get_parent() == wc.sp_twitch_note and not (note.get_parent() is Container) \
+		and wc.sp_twitch_note.get_index() == wc.btn_connect_twitch.get_index() + 1
+	if not mouse_ok:
+		bad.append("note mouse/parent")
+	# Fade, driven by stepping the tween: still visible half way into the fade,
+	# then alpha 0 and hidden.
+	var tween: Tween = wc.twitch_note_tween
+	var faded_ok := false
+	if tween != null and tween.is_valid():
+		tween.custom_step(RSWinConfig.TWITCH_NOTE_HOLD_S + RSWinConfig.TWITCH_NOTE_FADE_S * 0.5)
+		var mid_a: float = note.modulate.a
+		var mid_ok: bool = note.visible and mid_a > 0.05 and mid_a < 0.95
+		tween.custom_step(RSWinConfig.TWITCH_NOTE_FADE_S)
+		faded_ok = mid_ok and is_zero_approx(note.modulate.a) and not note.visible and wc.twitch_note_tween == null
+		if not faded_ok:
+			bad.append("fade mid_a=%.2f end_a=%.2f vis=%s" % [mid_a, note.modulate.a, note.visible])
+	else:
+		bad.append("no fade tween")
+
+	# --- stubbed failure (no saved sign-in) ---
+	tw.is_authorized = false
+	wc.refresh_twitch_button()
+	await _physics_frames(2)
+	var before_err := _config_layout_snapshot(wc)
+	tw.authorize_hook = func() -> bool: return false
+	await wc._on_btn_connect_twitch_pressed()
+	await _physics_frames(2)
+	var err_shown: bool = note.visible and note.text.begins_with(RSWinConfig.TWITCH_NOTE_ERROR_PREFIX) \
+		and note.text.length() > RSWinConfig.TWITCH_NOTE_ERROR_PREFIX.length() \
+		and note.get_theme_color(&"font_color") == RSWinConfig.TWITCH_NOTE_ERROR_COLOR \
+		and wc.btn_connect_twitch.text == RSWinConfig.TWITCH_CONNECT_TEXT and not tw.last_connect_error.is_empty()
+	if not err_shown:
+		bad.append("error note '%s' vis=%s button '%s'" % [note.text, note.visible, wc.btn_connect_twitch.text])
+	var err_layout_same: bool = _config_layout_snapshot(wc) == before_err
+	if not err_layout_same:
+		bad.append("layout changed with the error note")
+	if wc.twitch_note_tween != null and wc.twitch_note_tween.is_valid():
+		wc.twitch_note_tween.custom_step(RSWinConfig.TWITCH_NOTE_HOLD_S + RSWinConfig.TWITCH_NOTE_FADE_S + 0.1)
+	var err_faded: bool = not note.visible and is_zero_approx(note.modulate.a)
+	if not err_faded:
+		bad.append("error note did not fade")
+
+	# --- hidden window: hiding drops a showing note, and none shows while hidden ---
+	var size_before: Vector2i = wc.size
+	wc.show_twitch_note(RSWinConfig.TWITCH_NOTE_OK_TEXT, true)
+	var shown_again: bool = note.visible
+	wc.hide()
+	var dropped: bool = not note.visible and wc.twitch_note_tween == null
+	wc.show_twitch_note(RSWinConfig.TWITCH_NOTE_OK_TEXT, true)
+	var none_hidden: bool = not note.visible and wc.twitch_note_tween == null
+	wc.show()
+	await _physics_frames(2)
+	var hide_ok: bool = shown_again and dropped and none_hidden and wc.visible and wc.size == size_before
+	if not hide_ok:
+		bad.append("hidden window shown_again=%s dropped=%s none_while_hidden=%s size %s -> %s" % [
+			shown_again, dropped, none_hidden, size_before, wc.size])
+
+	# --- old labels gone ---
+	var old_texts := ["Not connected.", "Signed in. Chat and events connect when the overlay starts.",
+		"Connects when the overlay starts.", "Connected.", "Connecting..."]
+	var gone: bool = wc.find_child("lb_twitch_status", true, false) == null \
+		and wc.find_child("lb_relay_status", true, false) == null \
+		and not ("lb_twitch_status" in wc) and not ("lb_relay_status" in wc)
+	var stack: Array[Node] = [wc]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if (n is Label and (n as Label).text in old_texts) or (n is Button and (n as Button).text in old_texts):
+			gone = false
+			bad.append("old text on %s" % wc.get_path_to(n))
+		stack.append_array(n.get_children())
+	if not gone:
+		bad.append("old labels present")
+
+	# Restore: no seams, not signed in, plain button, no note.
+	tw.authorize_hook = Callable()
+	tw.saved_sign_in_hook = Callable()
+	tw.is_authorized = false
+	tw.last_connect_error = ""
+	wc.clear_twitch_note()
+	wc.refresh_twitch_button()
+	var restored: bool = wc.btn_connect_twitch.text == RSWinConfig.TWITCH_CONNECT_TEXT and not note.visible
+	var ok: bool = bad.is_empty() and fresh_ok and cache_ok and saved_ok and ok_shown and layout_same and mouse_ok \
+		and faded_ok and err_shown and err_layout_same and err_faded and hide_ok and gone and restored
+	_report("config_twitch_note", ok, "fresh=%s cache=%s saved_at_launch=%s success_note=%s layout_unchanged=%s(%d items) mouse_ignore=%s faded=%s error_note=%s('%s') error_faded=%s hidden_window=%s old_labels_gone=%s restored=%s spacer_h=%.0f%s" % [
+		fresh_ok, cache_ok, saved_ok, ok_shown, layout_same and err_layout_same, before.size(), mouse_ok, faded_ok,
+		err_shown, note.text, err_faded, hide_ok, gone, restored, wc.sp_twitch_note.size.y,
+		"" if bad.is_empty() else " | " + "; ".join(bad)])
 
 
 ## A config-window toggle is written to settings.tres (the throwaway one) after
