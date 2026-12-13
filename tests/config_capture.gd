@@ -23,10 +23,19 @@
 #              "Connect failed: ..." note, captured before it fades
 #   faded      the "Connected!" note shown, then faded and out of the layout
 #              (its tween stepped to the end), window shrunk back
-# fresh/saved: the window keeps its size. connected/error: it grows by exactly
-# the note's line (RSWinConfig.twitch_note_grow, in one recorded resize).
-# faded: it is back at its height after exactly one grow and one shrink.
+# fresh/saved: the window keeps its size. connected/error: it grows by the
+# note's line (label height + VBox separation) within 1px, in one recorded
+# resize, and RSWinConfig.twitch_note_grow is that actual height change.
+# faded: it is back at exactly its height after one grow and one shrink.
 # CAPTURE_FAIL otherwise.
+#
+# Once the state is reached and drawn it prints
+#   CAPTURE_READY state=<state|none> height=<config window height>
+# (flushed; also on stderr in release builds) and keeps the window unchanged
+# for CAPTURE_HOLD seconds (environment, default 0: capture right away), so an
+# external screenshot tool (any compositor's, X11 or Wayland) can capture the
+# real window with its frame after that line. Then it saves the viewport image
+# and checks it as above.
 extends Node
 
 const Isolation := preload("res://tests/test_isolation.gd")
@@ -68,6 +77,25 @@ func _ready() -> void:
 
 	var root := get_window()
 	var wc: RSWinConfig = RS.win_config
+	# The state is reached and drawn: tell an external screenshot tool, then keep
+	# the window as it is for CAPTURE_HOLD seconds (the note's tween stays paused,
+	# nothing resizes) so the real window, with its compositor frame, can be
+	# captured from outside. 0 (default) captures right away, as in CI.
+	var hold_s: float = _hold_seconds()
+	if hold_s < 0.0:
+		_fail("CAPTURE_HOLD='%s' is not a number of seconds >= 0" % OS.get_environment("CAPTURE_HOLD"))
+		return
+	var held_size: Vector2i = wc.size
+	_print_flushed("CAPTURE_READY state=%s height=%d" % [state if not state.is_empty() else "none", wc.size.y])
+	if hold_s > 0.0:
+		print("CAPTURE holding %.1fs" % hold_s)
+		await get_tree().create_timer(hold_s, true).timeout
+		for i in 2:
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		if wc.size != held_size or not wc.visible:
+			_fail("config window changed during the hold: %s -> %s visible=%s" % [held_size, wc.size, wc.visible])
+			return
 	print("CAPTURE display=%s overlay_active=%s" % [DisplayServer.get_name(), RS.overlay_active])
 	print("CAPTURE main_window hold=%s held=%s mode=%d ds_mode=%d visible=%s pos=%s size=%s render_gated=%s" % [
 		RS.main_window_hold, RS.main_window_held, root.mode, DisplayServer.window_get_mode(DisplayServer.MAIN_WINDOW_ID),
@@ -135,6 +163,26 @@ func _capture_path() -> String:
 	return _user_arg("--capture=")
 
 
+## CAPTURE_HOLD in seconds (unset or empty: 0; -1 when it is not a number >= 0).
+func _hold_seconds() -> float:
+	var raw := OS.get_environment("CAPTURE_HOLD").strip_edges()
+	if raw.is_empty():
+		return 0.0
+	if not raw.is_valid_float() or raw.to_float() < 0.0:
+		return -1.0
+	return raw.to_float()
+
+
+## print() flushes stdout only when application/run/flush_stdout_on_print is on
+## (default in debug/editor builds, off in release templates). On a release
+## build the line also goes to stderr, which is never buffered, so a tool
+## watching the output sees it right away.
+func _print_flushed(line: String) -> void:
+	print(line)
+	if not OS.is_debug_build():
+		printerr(line)
+
+
 func _user_arg(prefix: String) -> String:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with(prefix):
@@ -157,7 +205,8 @@ func _apply_state(state: String) -> String:
 		var succeed: bool = state != "error"
 		tw.authorize_hook = func() -> bool: return succeed
 		await wc._on_btn_connect_twitch_pressed()
-		grew_by = wc.twitch_note_grow
+		# The window's actual height change (what twitch_note_grow stores).
+		grew_by = wc.size.y - size_before.y
 		if state == "faded":
 			# Let it fade and leave the layout now (the durations stepped, not waited).
 			await get_tree().process_frame
@@ -171,8 +220,8 @@ func _apply_state(state: String) -> String:
 			want_note = RSWinConfig.TWITCH_NOTE_OK_TEXT if succeed else RSWinConfig.TWITCH_NOTE_ERROR_PREFIX
 	var note: Label = wc.lb_twitch_note
 	var resizes: int = wc.twitch_note_resizes.size() - resizes0
-	print("CAPTURE state=%s button='%s' note_visible=%s note='%s' note_alpha=%.2f note_min_h=%.0f grew_by=%d note_resizes=%d size %s -> %s" % [
-		state, wc.btn_connect_twitch.text, note.visible, note.text, note.modulate.a,
+	print("CAPTURE state=%s height=%d button='%s' note_visible=%s note='%s' note_alpha=%.2f note_min_h=%.2f grew_by=%d note_resizes=%d size %s -> %s" % [
+		state, wc.size.y, wc.btn_connect_twitch.text, note.visible, note.text, note.modulate.a,
 		note.get_combined_minimum_size().y, grew_by, resizes, size_before, wc.size])
 	if wc.btn_connect_twitch.text != want_button:
 		return "state %s: button reads '%s', want '%s'" % [state, wc.btn_connect_twitch.text, want_button]
@@ -183,15 +232,17 @@ func _apply_state(state: String) -> String:
 		return "state %s: note '%s' visible=%s alpha=%.2f, want '%s...'" % [state, note.text, note.visible, note.modulate.a, want_note]
 	match state:
 		"connected", "error":
-			# Grown by the note's line (note height + VBox separation) in one resize.
-			# grew_by is 0 only when the screen had no room (then no resize).
+			# Grown by the note's line (note height + VBox separation) within 1px
+			# (the VBox lays out whole pixels) in one resize, and twitch_note_grow
+			# holds that actual change. grew_by is 0 only when the screen had no
+			# room (then no resize).
 			var vb := wc.btn_connect_twitch.get_parent() as Control
-			var line: int = roundi(note.get_combined_minimum_size().y) + vb.get_theme_constant(&"separation")
+			var line: float = note.get_combined_minimum_size().y + vb.get_theme_constant(&"separation")
 			var want_resizes: int = 1 if grew_by > 0 else 0
-			if wc.size != Vector2i(size_before.x, size_before.y + grew_by) or resizes != want_resizes \
-					or (grew_by > 0 and grew_by != line):
-				return "state %s: window %s -> %s, grew_by=%d (note line %d), note resizes %d" % [
-					state, size_before, wc.size, grew_by, line, resizes]
+			if wc.size.x != size_before.x or resizes != want_resizes or wc.twitch_note_grow != grew_by \
+					or (grew_by > 0 and absf(float(grew_by) - line) > 1.0):
+				return "state %s: window %s -> %s, grew_by=%d (stored %d, note line %.2f), note resizes %d" % [
+					state, size_before, wc.size, grew_by, wc.twitch_note_grow, line, resizes]
 		"faded":
 			var want_resizes: int = 2 if grew_by > 0 else 0
 			if wc.size != size_before or resizes != want_resizes or wc.twitch_note_tween != null:

@@ -16,8 +16,15 @@
 #                    xvfb-run) or wayland (needs WAYLAND_DISPLAY: run it inside
 #                    a Wayland session or a nested/headless compositor; the
 #                    window appears on that compositor)
-#   CAPTURE_TIMEOUT  seconds before the run is killed (default 60)
+#   CAPTURE_TIMEOUT  seconds before the run is killed (default 60; CAPTURE_HOLD
+#                    is added to it)
 #   CAPTURE_STATE    same as STATE
+#   CAPTURE_HOLD     seconds to keep the window unchanged after the state is
+#                    reached (default 0, as in CI). The run prints
+#                    "CAPTURE_READY state=<s> height=<h>" when the hold starts,
+#                    so an external compositor screenshot tool can capture the
+#                    real window (with its title bar/frame) after that line,
+#                    e.g. CAPTURE_HOLD=6. Works the same on X11 and Wayland.
 #
 # Every run prints "CAPTURE state=<state|none> height=<h> min_alpha_all=<a>"
 # (the config window height and the lowest alpha over the whole captured
@@ -39,6 +46,14 @@ OUT="${2:-$PWD/config_capture.png}"
 DRIVER="${CAPTURE_DRIVER:-x11}"
 TIMEOUT="${CAPTURE_TIMEOUT:-60}"
 STATE="${3:-${CAPTURE_STATE:-}}"
+HOLD="${CAPTURE_HOLD:-0}"
+if ! [[ "$HOLD" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+	echo "run_capture: CAPTURE_HOLD='$HOLD' is not a number of seconds >= 0." >&2
+	exit 2
+fi
+export CAPTURE_HOLD="$HOLD"
+# The hold counts on top of the timeout (whole seconds, rounded up).
+TIMEOUT=$(( TIMEOUT + ${HOLD%%.*} + 1 ))
 
 if [[ -z "$GODOT_BIN" ]]; then
 	if command -v godot4 >/dev/null 2>&1; then GODOT_BIN="godot4"
@@ -77,7 +92,7 @@ if [[ -n "$STATE" ]]; then
 	USER_ARGS+=(--state="$STATE")
 fi
 
-echo "run_capture: godot=$GODOT_BIN driver=$DRIVER out=$OUT state=${STATE:-none} log=$LOG"
+echo "run_capture: godot=$GODOT_BIN driver=$DRIVER out=$OUT state=${STATE:-none} hold=${HOLD}s log=$LOG"
 # Import first (only writes the gitignored .godot/ folder), as run_smoke.sh does.
 XDG_DATA_HOME="$DATA" RSO_SMOKE_DATA_DIR="$DATA" timeout 300 \
 	"$GODOT_BIN" --headless --path "$REPO" --import >>"$LOG" 2>&1
@@ -94,6 +109,7 @@ if (( rc != 0 )); then
 	echo "run_capture: FAIL (CAPTURE_OK printed but godot exited $rc)"
 	exit "$rc"
 fi
+grep -m 1 '^CAPTURE_READY ' "$LOG"
 grep '^CAPTURE state=.* min_alpha_all=' "$LOG" | tail -n 1
 echo "run_capture: PASS ($OUT)"
 exit 0
