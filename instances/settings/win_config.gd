@@ -27,106 +27,30 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ## reachable by scrolling instead of being clipped. At the normal size the
 ## content fits and no horizontal scrollbar shows.
 var scr_config: ScrollContainer
-## Window position right after RSMain's boot fit (note_boot_fit()). The late fit
-## in _fit_height_to_content() only re-centres while the window is still there.
-var _boot_fit_position: Vector2i
-var _boot_fit_noted: bool = false
-## Built in code: a full-rect ColorRect in the panel colour behind pnl_config, so
-## any client pixel the panel leaves uncovered is the panel colour.
-var bg_config: ColorRect
-## Panel colour of ui/ridiculous_stream_main.theme, used for bg_config when the
-## panel style is not a StyleBoxFlat.
-const PANEL_COLOR_FALLBACK := Color("#4a4871")
 
 
 func _init() -> void:
 	# The config window is an ordinary opaque window, whatever the overlay does:
 	# project.godot allows per-pixel transparency and the root is transparent, so
-	# say it explicitly. Set here, before the native window is created when this
-	# visible Window enters the tree, so it is never mapped transparent.
+	# say it explicitly. Set here, before the native window is created.
 	transparent = false
 	transparent_bg = false
+	# Hidden until RSMain shows it (enter_config_mode), so the native window is
+	# first created at its final size (fit_to_content). Never resize the config
+	# window while it is on screen at launch: a script resize of the shown native
+	# window left a see-through strip between the title bar and the panel on
+	# Wayland (regression from the late height fit, absent at 44d70fa, where the
+	# window kept the size it was mapped with).
+	visible = false
 
 
 func _ready() -> void:
 	# close_requested (X) is handled by RSMain._on_config_close_requested: quit
 	# before the overlay is started, back to the overlay without saving after.
+	# pnl_config and scr keep the theme's own "panel" styles
+	# (ui/ridiculous_stream_main.theme, inherited from the RSMain root), as at
+	# 44d70fa: don't override them.
 	_wrap_in_scroll()
-	_flatten_top_edges()
-	_cover_client_area()
-
-
-## The band under the title bar: keep the window opaque and the panel (with an
-## opaque background in its own colour behind it) on the whole client rect, also
-## after every resize. Only touches the transparent flag if something turned it
-## on: changing it on a shown native window re-creates platform state.
-func _cover_client_area() -> void:
-	if transparent:
-		transparent = false
-	transparent_bg = false
-	var pnl := get_node(^"pnl_config") as Control
-	bg_config = ColorRect.new()
-	bg_config.name = &"bg"
-	bg_config.color = panel_color()
-	bg_config.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(bg_config)
-	move_child(bg_config, pnl.get_index())
-	_fit_to_client_rect()
-	size_changed.connect(_fit_to_client_rect)
-
-
-func _fit_to_client_rect() -> void:
-	for ctrl: Control in [bg_config, get_node(^"pnl_config") as Control]:
-		ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-
-
-## Opaque fill colour of the config panel's style (PANEL_COLOR_FALLBACK when it
-## has none).
-func panel_color() -> Color:
-	var style: StyleBox = (get_node(^"pnl_config") as Control).get_theme_stylebox(&"panel")
-	if style is StyleBoxFlat and (style as StyleBoxFlat).draw_center:
-		var c: Color = (style as StyleBoxFlat).bg_color
-		c.a = 1.0
-		return c
-	return PANEL_COLOR_FALLBACK
-
-
-## The band under the title bar: pnl_config and scr have no style of their own,
-## so they use the "panel" styles of ui/ridiculous_stream_main.theme (set on the
-## RSMain root in rs_main.tscn, inherited by this window). The theme is binary;
-## a top edge in those styles (border, expand margin or rounded corners) is what
-## sits between the title bar and the first row, and showed as a thin light strip
-## above "Twitch chat:". Both get a copy of their style with a flat top edge, so
-## the panel colour starts right under the title bar. The rest of each style
-## (colour, sides, padding) is kept. tests/config_capture prints the theme's
-## original top edge.
-func _flatten_top_edges() -> void:
-	for ctrl: Control in [get_node(^"pnl_config") as Control, scr_config]:
-		var style: StyleBox = ctrl.get_theme_stylebox(&"panel")
-		var flat: StyleBox = flat_top_edge(style)
-		if flat != style:
-			ctrl.add_theme_stylebox_override(&"panel", flat)
-
-
-## A copy of `style` with nothing drawn at or above its top edge, or `style`
-## itself when it has no such edge.
-static func flat_top_edge(style: StyleBox) -> StyleBox:
-	if style is StyleBoxFlat:
-		var f := style as StyleBoxFlat
-		if f.border_width_top == 0 and f.expand_margin_top == 0.0 \
-				and f.corner_radius_top_left == 0 and f.corner_radius_top_right == 0:
-			return style
-		f = f.duplicate() as StyleBoxFlat
-		f.border_width_top = 0
-		f.expand_margin_top = 0.0
-		f.corner_radius_top_left = 0
-		f.corner_radius_top_right = 0
-		return f
-	if style is StyleBoxTexture and (style as StyleBoxTexture).expand_margin_top != 0.0:
-		var t := style.duplicate() as StyleBoxTexture
-		t.expand_margin_top = 0.0
-		return t
-	return style
 
 
 func _wrap_in_scroll() -> void:
@@ -152,8 +76,7 @@ func start() -> void:
 	ck_event_alerts.set_pressed_no_signal(RS.settings.event_alerts_enabled)
 	ck_slots_widget.set_pressed_no_signal(RS.settings.slots_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
-	# Before the thanks rows: their _fit_height_to_content() measures two frames
-	# later, so the warning's height is included.
+	# Sized to all of this by fit_to_content(), before the window is first shown.
 	_build_settings_warning()
 	_build_thanks_controls()
 	_build_goal_bar_controls()
@@ -345,8 +268,6 @@ func _on_btn_debug_pressed() -> void:
 # (not a child of vb), so it can never reserve layout space: no empty band
 # above "Twitch chat:". It goes into vb, at the top, only when there is a
 # warning to show (refresh_settings_warning).
-## Pre-layout estimate of the warning's height (about five wrapped lines).
-const SETTINGS_WARNING_EXTRA_H := 120
 var lb_settings_warning: Label
 
 
@@ -359,8 +280,6 @@ func _build_settings_warning() -> void:
 	lb_settings_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lb_settings_warning.add_theme_color_override(&"font_color", Color(1.0, 0.55, 0.35))
 	refresh_settings_warning()
-	if lb_settings_warning.visible:
-		size.y += SETTINGS_WARNING_EXTRA_H
 
 
 func _exit_tree() -> void:
@@ -408,17 +327,14 @@ func refresh_settings_warning() -> void:
 # (460 - 2*16 margin - scrollbar, about 400 px), or a horizontal scrollbar
 # appears (scr scrolls sideways instead of clipping). Hence short texts and at
 # most one setting per row.
-## Pre-layout estimate of the added height (four rows plus separations), so the
-## boot fit sees roughly the right size; _fit_height_to_content() sets the exact
-## height once the containers have laid out.
-const THANKS_EXTRA_H := 204
 var ck_thanks: CheckButton
 var opt_thanks_position: OptionButton
 var sp_thanks_duration: SpinBox
 var sp_thanks_min_bits: SpinBox
 var btn_thanks_preview: Button
-## Window height that shows every row without scrolling, measured after layout
-## (0 until then). The boot fit may still make the window smaller than this.
+## Window height that shows every row without scrolling, measured by
+## fit_to_content() before the window is first shown (0 until then). The fit to
+## the screen may still make the window smaller than this.
 var natural_height: int = 0
 
 
@@ -485,15 +401,12 @@ func _build_thanks_controls() -> void:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
-	# Estimate now, so RSMain's boot fit (RSUtl.fit_and_center_window_to_display)
-	# works on roughly the right size; the exact height follows after layout.
-	size.y += THANKS_EXTRA_H
-	_fit_height_to_content()
 
 
 ## Height the window needs to show every row without scrolling: the margin
 ## container's minimum height plus the panel and scroll container padding.
-## Autowrapped labels only report their real height after a layout pass.
+## Autowrapped labels report their real height only at their final width (after
+## a layout pass, or after fit_to_content() gave them that width).
 func content_height() -> int:
 	var pnl := scr_config.get_parent() as PanelContainer
 	var mrg := get_node(^"pnl_config/scr/mrg") as Control
@@ -527,48 +440,32 @@ func scroll_viewport_width() -> float:
 	return w
 
 
-## Called by RSMain right after its boot fit of this window, so the late fit can
-## tell whether the user has moved the window since.
-func note_boot_fit() -> void:
-	_boot_fit_position = position
-	_boot_fit_noted = true
-
-
-## Sizes the window to its content once the containers have laid out (two
-## frames after start()), so a large screen shows no scrollbar. That runs after
-## RSMain's boot fit, so the fit is applied again: on a small display it shrinks
-## the window back to the usable area (scr scrolls the rest) and re-centres it.
-## If the user already moved the window, it is only resized (top-left kept,
-## pulled back up if the new height would go past the bottom of the screen).
-func _fit_height_to_content() -> void:
-	await get_tree().process_frame
-	await get_tree().process_frame
+## Sizes the window to its content (natural_height), so a large screen shows no
+## scrollbar, then RSUtl.fit_and_center_window_to_display shrinks it to the
+## usable area on a small display (scr scrolls the rest) and centres it.
+## RSMain.start_everything calls it after start() and BEFORE the window is first
+## shown, so the native window is created at this size (see _init). It works on
+## the hidden window: containers don't lay out hidden children, but minimum
+## sizes don't need a layout pass, except for the autowrapped labels, which are
+## given here the width they get once shown (the content width without a
+## scrollbar).
+func fit_to_content() -> void:
+	var pnl := scr_config.get_parent() as PanelContainer
+	var mrg := get_node(^"pnl_config/scr/mrg") as MarginContainer
+	var w: float = size.x
+	if pnl.has_theme_stylebox(&"panel"):
+		w -= pnl.get_theme_stylebox(&"panel").get_minimum_size().x
+	if scr_config.has_theme_stylebox(&"panel"):
+		w -= scr_config.get_theme_stylebox(&"panel").get_minimum_size().x
+	w -= mrg.get_theme_constant(&"margin_left") + mrg.get_theme_constant(&"margin_right")
+	for c: Node in (lb_twitch_login.get_parent() as Container).get_children():
+		var lb := c as Label
+		if lb != null and lb.visible and lb.autowrap_mode != TextServer.AUTOWRAP_OFF:
+			lb.size = Vector2(w, lb.size.y)
+			lb.update_minimum_size()
 	natural_height = maxi(content_height(), min_size.y)
-	if size.y == natural_height:
-		return
-	if not _boot_fit_noted or position == _boot_fit_position:
-		size.y = natural_height
-		RSUtl.fit_and_center_window_to_display(self)
-		return
-	_resize_in_place(natural_height)
-
-
-## Sets the height without moving the window, clamped to the usable screen area.
-func _resize_in_place(p_height: int) -> void:
-	size.y = p_height
-	var usable := DisplayServer.screen_get_usable_rect(current_screen)
-	if DisplayServer.get_name() == "Wayland":
-		# As in RSUtl.fit_and_center_window_to_display: current_screen is always 0
-		# on Wayland and layer-shell positions are output-relative, so clamp to
-		# the overlay output's full size with origin (0, 0).
-		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
-	if usable.size.x <= 0 or usable.size.y <= 0:
-		return  # headless / no screen info
-	var deco_h: int = get_size_with_decorations().y - size.y
-	size.y = mini(size.y, usable.size.y - deco_h)
-	var bottom: int = usable.position.y + usable.size.y
-	if position.y + size.y > bottom:
-		position.y = maxi(bottom - size.y, usable.position.y + deco_h)
+	size.y = natural_height
+	RSUtl.fit_and_center_window_to_display(self)
 
 
 func _thanks_caption(text: String) -> Label:
@@ -622,10 +519,7 @@ func _refresh_thanks_preview() -> void:
 # Built in code right below the thanks rows, with the same rules (see the
 # Viewer thanks region): one setting per row, short texts, each row's minimum
 # width well under ~400 px. Called from start() right after
-# _build_thanks_controls(), whose _fit_height_to_content() measures two frames
-# later, so these rows are part of the measured height.
-## Pre-layout estimate of the added height (two rows plus separations).
-const GOAL_BAR_EXTRA_H := 102
+# _build_thanks_controls(), before fit_to_content() measures the height.
 var ck_goal_bar: CheckButton
 var opt_goal_bar_position: OptionButton
 
@@ -659,7 +553,6 @@ func _build_goal_bar_controls() -> void:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
-	size.y += GOAL_BAR_EXTRA_H
 
 
 ## Off hides the bar at once; on shows the latest goal if it is still active.
@@ -683,9 +576,7 @@ func _on_opt_goal_bar_position_selected(index: int) -> void:
 
 #region Goal unlock (RSGoalUnlock)
 # Two toggles right below the goal bar rows, same rules as above. Called from
-# start() right after _build_goal_bar_controls(), before the measured fit runs.
-## Pre-layout estimate of the added height (two rows plus separations).
-const GOAL_UNLOCK_EXTRA_H := 80
+# start() right after _build_goal_bar_controls(), before fit_to_content().
 var ck_goal_unlock_effects: CheckButton
 var ck_goal_unlock_thanks: CheckButton
 
@@ -715,7 +606,6 @@ func _build_goal_unlock_controls() -> void:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
-	size.y += GOAL_UNLOCK_EXTRA_H
 
 
 ## Takes effect on the next unlock (a bundle already playing finishes).

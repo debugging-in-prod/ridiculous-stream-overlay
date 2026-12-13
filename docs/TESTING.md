@@ -658,18 +658,12 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   button shows a banner, and switching to `lower_right` moves the banner on
   screen to `region(lower_right)`. Layout: the config panel's minimum width is
   no wider than the window and its x is >= 0 (no left-clipped rows), and the
-  window's natural height (`natural_height`, measured after layout) is at
-  least `content_height()`. The scroll container scrolls horizontally on AUTO
+  window's natural height (`natural_height`, measured by `fit_to_content()`
+  before the window was first shown) is at least `content_height()` as laid
+  out now. The scroll container scrolls horizontally on AUTO
   (wider content from display or font scaling stays reachable), and the
   content's minimum width fits the scroll viewport width, so the normal size
   shows no horizontal scrollbar (and the horizontal scrollbar is not visible).
-- `config_late_fit`: the config window's late height fit
-  (`_fit_height_to_content`). After `note_boot_fit()` and a move, the window
-  keeps its top-left (pulled up only to stay on screen) and gets the content
-  height, capped to the usable screen; without a move it gets the content
-  height and is re-centred. Headless has no screen info, so the cap and
-  centring parts only run on a real display. Position, size and boot-fit state
-  are restored.
 - `goal_bar_frames` (group goal bar, `RSGoalBar`; the bar is off for every
   check above): no goal frame before it, so the bar was never built. Live
   `goal` frames: active 250/1000 shows the title, `250 / 1000` and ratio 0.25;
@@ -736,9 +730,8 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   are under 400 px wide, and the content fits the scroll width.
 
 The config window has two more rows since the goal bar, and two more since the
-goal unlock toggles, so the measured heights printed by `thanks_settings` and
-`config_late_fit` are larger than before; their checks and line formats are
-unchanged.
+goal unlock toggles, so the measured heights printed by `thanks_settings` are
+larger than before; its checks and line format are unchanged.
 
 ### Startup rule and warning band
 
@@ -747,28 +740,48 @@ overlay, because they need it still not started (startup rule, see the
 STARTUP RULE notes in `RSMain.gd`). They end with the overlay started. The
 checks before them (`config_window`, `settings_*`) also run before Start, so
 the event consumers are not bound there yet.
+- `config_shown_once` (runs first, right after `boot`): regression check for
+  the see-through strip under the config window's title bar on Wayland. From
+  launch on (the smoke scene connects `win_config.size_changed` before
+  `RS.start_everything()` resumes) the config window never changed size while
+  it was shown. The size is recorded when the window is shown
+  (`visibility_changed`) and a later `size_changed` fails the check only if
+  it reports a different size: showing a window emits one `size_changed` with
+  an unchanged size (Godot's `Viewport::_set_size` fires when the viewport
+  gets allocated), which is not a resize. The window is created hidden (`RSWinConfig._init`), sized to its
+  content by `fit_to_content()`, then shown once. It is visible and its height
+  is `natural_height` (capped to the usable screen when there is one). On
+  4dc6453 (before the fix) it fails: the shown window grew by the per-row
+  estimates in `start()` and was resized again by the late height fit.
+  Headless the window is embedded, so this proves the scripts don't resize it
+  on screen; what a compositor draws next to a native title bar needs a look
+  on Wayland.
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
   the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render
   puts it at y -1, a rounding quirk of the fractional label height that main
   has too), so nothing reserves an empty band under the title bar. The window
-  height after the late fit also matches the visible content: `natural_height`
+  height set before it was shown also matches the visible content as laid out
+  now: `natural_height`
   equals `content_height()` (skipped only while the vertical scrollbar shows,
   when rows may re-wrap) and `size.y` equals it capped to the usable screen
   (all +-2 px), so no empty strip sits at the top or bottom of the window. The
   warning case (shown, first row) is `ui_warning` in the `upgrade_corrupt` /
   `upgrade_wrong_type` steps.
-- `config_top_edge`: the config panel's and its scroll container's effective
-  "panel" styles draw nothing at or above their top edge (no top border, top
-  expand margin or top corner radius, `RSWinConfig.flat_top_edge`), and the
-  panel starts at y 0 and spans the window. The detail prints the main theme's
-  own `PanelContainer` / `ScrollContainer` "panel" top edge (binary
-  `ui/ridiculous_stream_main.theme`), which is what drew the band.
+- `config_top_edge`: the band under the config window's title bar is drawn
+  as at 44d70fa. The config panel and its scroll container have no
+  "panel" style override, so they draw the main theme's own `PanelContainer` /
+  `ScrollContainer` "panel" styles (binary `ui/ridiculous_stream_main.theme`,
+  top border and rounded top corners included, as before PR #51). The panel
+  starts at y 0 and spans the window, the scroll container sits at the panel
+  style's top margin and the margin container keeps its 16 px top margin. The
+  detail prints the theme's top edges. Headless (embedded window) it can't see
+  what the compositor shows next to a native title bar; that needs
+  `tests/config_capture` on a real display and a look on Wayland/Windows.
 - `config_opaque`: the config window is opaque (`transparent`,
   `transparent_bg` and `FLAG_TRANSPARENT` off) while the root stays
-  transparent, and `pnl_config` plus the opaque panel-coloured `bg` ColorRect
-  behind it (`RSWinConfig.bg_config`) have full-rect anchors, zero offsets and
-  the window's (= viewport's) size.
+  transparent, and `pnl_config` has full-rect anchors, zero offsets and the
+  window's (= viewport's) size.
 - `main_window_hold_policy`: `RSMain.main_window_hold_for()` gives the right
   hold for every platform (Windows/X11/macOS minimized, Wayland layer shell
   no input, stock Wayland, headless and an embedded config none), and this run
@@ -808,9 +821,10 @@ label was child 0 of the VBox). Its top-row and height parts pass on 4441eec
 too, because hidden children take no space.
 
 All 77 checks are expected to pass (77 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 77 features OK`). That is the 69 from before plus
-`config_warning_band`, `config_top_edge`, `config_opaque`,
-`main_window_hold_policy` and the four `startup_*` checks.
+summary reads `SMOKE summary: 77 features OK`). That is the 69 from before,
+less `config_late_fit` (removed with the late height fit), plus
+`config_shown_once`, `config_warning_band`, `config_top_edge`,
+`config_opaque`, `main_window_hold_policy` and the four `startup_*` checks.
 
 ### Config window capture on a real display
 
@@ -824,7 +838,8 @@ and the minimum alpha of the top 16 rows Godot rendered. The image is the
 config window's own viewport, so a strip the compositor shows outside it
 (ROADMAP.md, band under the title bar) is not in it.
 It saves the config window's image to the `--capture=<path>` user argument and
-ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise). Wrapper (X11
+ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise, also when the
+minimum alpha of those top rows is below 1). Wrapper (X11
 driver by default, throwaway data dir, relay env vars unset):
 
 ```sh

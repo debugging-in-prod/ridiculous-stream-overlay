@@ -4,7 +4,8 @@
 # throwaway user data dir), waits for the config window, prints the main window
 # state, the config window's position, size and whether it is native, saves an
 # image of the config window to the --capture=<path> user argument, prints
-# CAPTURE_OK and quits (CAPTURE_FAIL and exit 1 otherwise). Use the wrapper:
+# CAPTURE_OK and quits (CAPTURE_FAIL and exit 1 otherwise, also when the top
+# rows of the image are not fully opaque). Use the wrapper:
 #   xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config.png
 extends Node
 
@@ -47,9 +48,8 @@ func _ready() -> void:
 		print("CAPTURE theme %s.panel {%s}" % [type, Smoke.describe_top_edge(sb)])
 	var pnl := wc.get_node(^"pnl_config") as Control
 	print("CAPTURE config panel {%s}" % Smoke.describe_top_edge(pnl.get_theme_stylebox(&"panel")))
-	print("CAPTURE config opacity transparent=%s transparent_bg=%s FLAG_TRANSPARENT=%s root.transparent_bg=%s bg=%s" % [
-		wc.transparent, wc.transparent_bg, wc.get_flag(Window.FLAG_TRANSPARENT), root.transparent_bg,
-		wc.bg_config.color.to_html() if wc.bg_config != null else "none"])
+	print("CAPTURE config opacity transparent=%s transparent_bg=%s FLAG_TRANSPARENT=%s root.transparent_bg=%s natural_height=%d" % [
+		wc.transparent, wc.transparent_bg, wc.get_flag(Window.FLAG_TRANSPARENT), root.transparent_bg, wc.natural_height])
 	print("CAPTURE config cover window=%s viewport=%s pnl=%s+%s anchors=%s offsets=%s" % [
 		wc.size, wc.get_visible_rect().size, pnl.position, pnl.size,
 		[pnl.anchor_left, pnl.anchor_top, pnl.anchor_right, pnl.anchor_bottom],
@@ -73,6 +73,11 @@ func _ready() -> void:
 		_fail("could not save %s (error %d)" % [path, err])
 		return
 	print("CAPTURE saved %s (%dx%d)" % [path, img.get_width(), img.get_height()])
+	# The window is opaque: any top-row pixel below full alpha would show the
+	# desktop through the band under the title bar.
+	if min_alpha < 1.0:
+		_fail("config window top %d rows are not opaque (min_alpha=%.3f)" % [rows, min_alpha])
+		return
 	print("CAPTURE_OK")
 	get_tree().quit(0)
 

@@ -44,19 +44,20 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   it stays mapped but draws nothing and takes no input. Unmapping it there
   needs an engine change (not done). Not yet checked by eye on Wayland or
   Windows.
-  Band under the config window's title bar: the config panel now uses a copy
-  of the binary main theme's "panel" style with a flat top edge. The smoke
-  check `config_top_edge` prints the theme's original top edge; not yet
-  confirmed by eye. Kevin's crop (Wayland, libdecor title bar) then showed a
-  fully transparent ~12-14 px strip there (wallpaper through), not the
-  border. The config window was already opaque by default (nothing sets
-  `transparent`/`transparent_bg` on it) and its viewport clears to the opaque
-  default clear colour, so an uncovered pixel inside Godot's viewport would be
-  grey, not see-through: the strip is most likely outside what Godot draws
-  (an EGL buffer row the GLES3 blit doesn't reach, or a gap left by libdecor's
-  title bar subsurface). `fix/config-window-opaque` makes the window opaque
-  explicitly and puts a panel-coloured ColorRect behind the panel; if the
-  strip persists on Wayland it needs an engine/libdecor look, not app code.
+  Band under the config window's title bar: Kevin's crop (Wayland) showed a
+  fully see-through ~12-14 px strip between the title bar and the panel, not
+  there at 44d70fa (last known good). It was already there before PR #51
+  (flat-top panel style) and PR #52 (opaque flags, panel-coloured backing)
+  did not remove it, so it is outside the pixels Godot draws. Cause (most
+  likely; inferred, not confirmed on Wayland): since e4add4d / bf412cc the
+  config window was resized by script while already shown (per-row `size.y`
+  estimates in `start()`, then the late height fit two frames later); at
+  44d70fa the shown window was never resized. `fix/config-strip-regression`
+  creates the config window hidden, sizes it to its content
+  (`RSWinConfig.fit_to_content`) and shows it once at that size; it also drops
+  #51's flat-top override and #52's backing, so the band draws as at 44d70fa.
+  Smoke checks `config_shown_once` (never resized while shown) and
+  `config_top_edge`. Not yet confirmed by eye on Wayland or Windows.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel

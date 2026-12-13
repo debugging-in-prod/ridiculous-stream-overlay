@@ -87,7 +87,35 @@ func _ready() -> void:
 		_finish()
 		return
 	_report("isolation", true, OS.get_user_data_dir())
+	# Before RS.start_everything() resumes: records every size change of the
+	# config window while it is shown, from launch on (config_shown_once).
+	RS.win_config.size_changed.connect(_on_config_size_changed)
+	RS.win_config.visibility_changed.connect(_on_config_visibility_changed)
 	_run.call_deferred()
+
+
+## Config window sizes reached while it was shown (config_shown_once).
+var _config_resized_shown: PackedStringArray = []
+## Size the config window was shown at (x < 0 while hidden or not yet shown).
+var _config_shown_size := Vector2i(-1, -1)
+
+
+## Showing a window emits size_changed with an unchanged size: Window.set_visible
+## updates the window size and Viewport._set_size emits on the viewport becoming
+## allocated, before visibility_changed. So the size is recorded when the window
+## is shown and only a later size_changed with a different size counts as a resize.
+func _on_config_visibility_changed() -> void:
+	var wc: RSWinConfig = RS.win_config
+	_config_shown_size = wc.size if wc.visible else Vector2i(-1, -1)
+
+
+func _on_config_size_changed() -> void:
+	var wc: RSWinConfig = RS.win_config
+	if not wc.visible or _config_shown_size.x < 0:
+		return
+	if wc.size != _config_shown_size:
+		_config_resized_shown.append("%s -> %s" % [_config_shown_size, wc.size])
+		_config_shown_size = wc.size
 
 
 # ============================== harness =======================================
@@ -261,6 +289,7 @@ func _run() -> void:
 	RS.settings.goal_unlock_effects_enabled = false
 	RS.settings.goal_unlock_thanks_enabled = false
 
+	_test_config_shown_once()
 	await _test_config_window()
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
@@ -342,7 +371,6 @@ func _run() -> void:
 	await _test_thanks_queue()
 	await _test_thanks_paid_hooks()
 	await _test_thanks_settings()
-	await _test_config_late_fit()
 
 	# --- group goal bar (RSGoalBar, relay kinds "goal" / "goal_unlocked"); after
 	# everything else, so its frames and bar can't touch the checks above ---
@@ -556,10 +584,11 @@ func _test_settings_obs_port_invalid() -> void:
 ## the content container, so it can't take layout space; "Twitch chat:" is the
 ## first visible row, at the top of the container (|y| <= 2 px: a real 4.6.1
 ## desktop render puts it at y -1, a pre-existing rounding quirk of the
-## fractional label height, same on main). The window height after the late
-## fit (_fit_height_to_content) matches the visible content: natural_height is
-## content_height() and size.y is that, capped to the usable screen when there
-## is one (all +-2 px), so no empty strip is left at the top or bottom.
+## fractional label height, same on main). The window height set before it was
+## shown (fit_to_content, measured on the hidden window) matches the content as
+## laid out now: natural_height is content_height() and size.y is that, capped
+## to the usable screen when there is one (all +-2 px), so no empty strip is
+## left at the top or bottom.
 ## The warning case (visible, in the container, first row) is checked by
 ## upgrade_corrupt / upgrade_wrong_type (ui_warning in tests/upgrade_check.gd).
 func _test_config_warning_band() -> void:
@@ -579,8 +608,8 @@ func _test_config_warning_band() -> void:
 	var login_first: bool = first_visible == wc.lb_twitch_login
 	var login_y: float = wc.lb_twitch_login.position.y
 	var login_top: bool = absf(login_y) <= 2.0
-	# Window height vs visible content (late fit ran long ago: boot + the
-	# settings checks above take several seconds).
+	# Window height (set before the window was shown) vs the visible content,
+	# laid out by now (await above).
 	var content_h: int = maxi(wc.content_height(), wc.min_size.y)
 	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
 	if DisplayServer.get_name() == "Wayland":
@@ -601,55 +630,91 @@ func _test_config_warning_band() -> void:
 		login_y, fit_ok, wc.size.y, expect_h, natural, content_h, vbar_visible])
 
 
-## The band under the config window's title bar: nothing is drawn at or above
-## the top edge of the config panel and its scroll container (their effective
-## "panel" styles have no top border, top expand margin or top corner radius),
-## and both start at y 0 and span the window. The detail also prints the main
-## theme's own PanelContainer / ScrollContainer "panel" top edges (the binary
-## ui/ridiculous_stream_main.theme), i.e. what drew the band before the fix.
+## The band under the config window's title bar, drawn as at 44d70fa: the
+## config panel and its scroll container have no "panel" style override, so they
+## draw the main theme's own styles (ui/ridiculous_stream_main.theme, top border
+## and rounded top corners included; PR #51's flat-top copies are gone);
+## pnl_config starts at y 0 and spans the window; scr sits right under the
+## panel style's top margin and the margin container keeps its 16 px top margin,
+## so the first row is where it was. Headless (embedded window) this can't show
+## what the compositor draws next to a native title bar: that needs
+## tests/config_capture on a real display and a look on Wayland/Windows.
 func _test_config_top_edge() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
 	var pnl := wc.get_node(^"pnl_config") as Control
 	var scr: ScrollContainer = wc.scr_config
-	var flat := func(sb: StyleBox) -> bool: return RSWinConfig.flat_top_edge(sb) == sb
-	var styles_flat: bool = flat.call(pnl.get_theme_stylebox(&"panel")) and flat.call(scr.get_theme_stylebox(&"panel"))
-	var at_top: bool = absf(pnl.position.y) <= 0.5 and absf(pnl.size.x - wc.size.x) <= 1.0 \
-		and absf(pnl.size.y - wc.size.y) <= 1.0
+	var mrg := wc.get_node(^"pnl_config/scr/mrg") as MarginContainer
+	var no_override: bool = not pnl.has_theme_stylebox_override(&"panel") \
+		and not scr.has_theme_stylebox_override(&"panel")
 	var theme: Theme = RS.theme
 	var theme_pnl: StyleBox = theme.get_stylebox(&"panel", &"PanelContainer") \
 		if theme != null and theme.has_stylebox(&"panel", &"PanelContainer") else null
 	var theme_scr: StyleBox = theme.get_stylebox(&"panel", &"ScrollContainer") \
 		if theme != null and theme.has_stylebox(&"panel", &"ScrollContainer") else null
-	_report("config_top_edge", styles_flat and at_top,
-		"effective_styles_flat=%s panel_at_top_full_size=%s(pnl %s/%s win %s) theme_PanelContainer.panel={%s} theme_ScrollContainer.panel={%s}" % [
-		styles_flat, at_top, pnl.position, pnl.size, wc.size, describe_top_edge(theme_pnl), describe_top_edge(theme_scr)])
+	var pnl_style: StyleBox = pnl.get_theme_stylebox(&"panel")
+	var scr_style: StyleBox = scr.get_theme_stylebox(&"panel")
+	var theme_styles: bool = (theme_pnl == null or pnl_style == theme_pnl) \
+		and (theme_scr == null or scr_style == theme_scr)
+	var at_top: bool = absf(pnl.position.y) <= 0.5 and absf(pnl.size.x - wc.size.x) <= 1.0 \
+		and absf(pnl.size.y - wc.size.y) <= 1.0
+	var pnl_top: float = pnl_style.get_margin(SIDE_TOP) if pnl_style != null else 0.0
+	var scr_ok: bool = absf(scr.position.y - pnl_top) <= 0.5
+	var mrg_ok: bool = mrg.get_theme_constant(&"margin_top") == 16
+	_report("config_top_edge", no_override and theme_styles and at_top and scr_ok and mrg_ok,
+		"no_override=%s theme_styles=%s panel_at_top_full_size=%s(pnl %s/%s win %s) scr_y=%.1f(expect %.1f) mrg_top=%d theme_PanelContainer.panel={%s} theme_ScrollContainer.panel={%s}" % [
+		no_override, theme_styles, at_top, pnl.position, pnl.size, wc.size, scr.position.y, pnl_top,
+		mrg.get_theme_constant(&"margin_top"), describe_top_edge(theme_pnl), describe_top_edge(theme_scr)])
 
 
 ## The config window is opaque (transparent and transparent_bg off, while the
-## root stays transparent) and pnl_config plus the opaque panel-coloured bg
-## behind it cover the whole client rect: full-rect anchors, zero offsets, size
-## == window size == viewport visible size.
+## root stays transparent) and pnl_config covers the whole client rect:
+## full-rect anchors, zero offsets, size == window size == viewport visible size.
 func _test_config_opaque() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
 	var opaque: bool = not wc.transparent and not wc.transparent_bg and not wc.get_flag(Window.FLAG_TRANSPARENT)
 	var root_transparent: bool = get_tree().root.transparent_bg
-	var bg: ColorRect = wc.bg_config
 	var pnl := wc.get_node(^"pnl_config") as Control
-	var bg_ok: bool = bg != null and bg.get_parent() == wc and bg.get_index() < pnl.get_index() \
-		and is_equal_approx(bg.color.a, 1.0) and bg.color.is_equal_approx(wc.panel_color())
 	var client := Vector2(wc.get_visible_rect().size)
-	var cover := func(c: Control) -> bool:
-		return c != null and c.anchor_left == 0.0 and c.anchor_top == 0.0 and c.anchor_right == 1.0 and c.anchor_bottom == 1.0 \
-			and c.offset_left == 0.0 and c.offset_top == 0.0 and c.offset_right == 0.0 and c.offset_bottom == 0.0 \
-			and c.position.is_zero_approx() and c.size.distance_to(Vector2(wc.size)) <= 1.0 and c.size.distance_to(client) <= 1.0
-	var covered: bool = cover.call(pnl) and cover.call(bg)
-	_report("config_opaque", opaque and root_transparent and bg_ok and covered,
-		"opaque=%s(transparent %s transparent_bg %s) root_transparent_bg=%s bg=%s(color %s) covered=%s(pnl %s+%s offsets %s bg %s win %s client %s)" % [
-		opaque, wc.transparent, wc.transparent_bg, root_transparent, bg_ok, bg.color.to_html() if bg != null else "none",
-		covered, pnl.position, pnl.size, [pnl.offset_left, pnl.offset_top, pnl.offset_right, pnl.offset_bottom],
-		bg.size if bg != null else Vector2.ZERO, wc.size, client])
+	var covered: bool = pnl.anchor_left == 0.0 and pnl.anchor_top == 0.0 and pnl.anchor_right == 1.0 and pnl.anchor_bottom == 1.0 \
+		and pnl.offset_left == 0.0 and pnl.offset_top == 0.0 and pnl.offset_right == 0.0 and pnl.offset_bottom == 0.0 \
+		and pnl.position.is_zero_approx() and pnl.size.distance_to(Vector2(wc.size)) <= 1.0 and pnl.size.distance_to(client) <= 1.0
+	_report("config_opaque", opaque and root_transparent and covered,
+		"opaque=%s(transparent %s transparent_bg %s) root_transparent_bg=%s covered=%s(pnl %s+%s offsets %s win %s client %s)" % [
+		opaque, wc.transparent, wc.transparent_bg, root_transparent,
+		covered, pnl.position, pnl.size, [pnl.offset_left, pnl.offset_top, pnl.offset_right, pnl.offset_bottom], wc.size, client])
+
+
+## Regression check for the see-through strip under the config window's title
+## bar (Wayland): from launch until now the config window was never resized
+## while shown. It is created hidden (RSWinConfig._init), sized to its content
+## by fit_to_content() and only then shown, so the native window is created at
+## its final size, as at 44d70fa (where the shown window kept the size it was
+## mapped with). The per-row size.y estimates and the late height fit resized
+## the shown window, and the strip appeared. Also: it is shown now, at
+## natural_height (capped to the usable screen when there is one). Headless the
+## window is embedded, so this proves the scripts never resize it on screen at
+## launch; it can't show what a compositor draws next to a native title bar.
+func _test_config_shown_once() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	if wc.size_changed.is_connected(_on_config_size_changed):
+		wc.size_changed.disconnect(_on_config_size_changed)
+	if wc.visibility_changed.is_connected(_on_config_visibility_changed):
+		wc.visibility_changed.disconnect(_on_config_visibility_changed)
+	var never_resized: bool = _config_resized_shown.is_empty()
+	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
+	if DisplayServer.get_name() == "Wayland":
+		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
+	var has_screen: bool = usable.size.x > 0 and usable.size.y > 0
+	var deco_h: int = wc.get_size_with_decorations().y - wc.size.y
+	var natural: int = wc.natural_height
+	var expect_h: int = maxi(mini(natural, usable.size.y - deco_h), wc.min_size.y) if has_screen else natural
+	var size_ok: bool = natural >= wc.min_size.y and wc.size.y == expect_h
+	_report("config_shown_once", never_resized and wc.visible and size_ok,
+		"resized_while_shown=%s visible=%s size=%s natural=%d expect_h=%d" % [
+		_config_resized_shown, wc.visible, wc.size, natural, expect_h])
 
 
 ## The parts of a style that draw at or above its top edge, for the logs (also
@@ -3165,75 +3230,6 @@ func _test_thanks_settings() -> void:
 	_report("thanks_settings", idle_before and controls and toggle_ok and dur_ok and bits_ok and pos_ok and moved \
 		and preview_ok and width_ok and height_ok and in_smoke_dir and idle_after,
 		"controls=%s %s settings_in_smoke_dir=%s idle=%s" % [controls, " ".join(marks), in_smoke_dir, idle_after])
-
-
-## The config window's late height fit (_fit_height_to_content, two frames after
-## start): a window the user moved since the boot fit keeps its top-left
-## (pulled up only if it would pass the bottom of the screen) and gets the
-## content height, capped to the usable screen; an unmoved window gets the
-## content height and is re-centred by RSUtl when screen info exists. Headless
-## has no screen info, so the cap/centre parts only run on a real display.
-## Position, size and the boot-fit state are restored afterwards.
-func _test_config_late_fit() -> void:
-	_begin()
-	var wc: RSWinConfig = RS.win_config
-	var saved_pos: Vector2i = wc.position
-	var saved_size: Vector2i = wc.size
-	var saved_noted: bool = wc._boot_fit_noted
-	var saved_boot_pos: Vector2i = wc._boot_fit_position
-	var saved_natural: int = wc.natural_height
-	var content_h: int = maxi(wc.content_height(), wc.min_size.y)
-	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
-	if DisplayServer.get_name() == "Wayland":
-		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
-	var has_screen: bool = usable.size.x > 0 and usable.size.y > 0
-	var deco_h: int = wc.get_size_with_decorations().y - wc.size.y
-	var cap: int = usable.size.y - deco_h if has_screen else content_h
-	var expect_h: int = maxi(mini(content_h, cap), wc.min_size.y)
-	var bottom: int = usable.position.y + usable.size.y
-
-	# Moved: boot fit noted, then the window is dragged; the late fit resizes in place.
-	wc.note_boot_fit()
-	var moved_to: Vector2i = wc.position + Vector2i(37, 23)
-	if has_screen:
-		moved_to = usable.position + Vector2i(37, deco_h + 23)
-	if moved_to == wc._boot_fit_position:
-		moved_to.x += 1
-	wc.position = moved_to
-	wc.size.y = content_h + 50
-	await wc._fit_height_to_content()
-	var m_pos: Vector2i = wc.position
-	var m_h: int = wc.size.y
-	var x_kept: bool = m_pos.x == moved_to.x
-	# y stays unless the window had to be pulled up to stay on screen.
-	var y_ok: bool = m_pos.y == moved_to.y or (has_screen and m_pos.y < moved_to.y and m_pos.y + m_h <= bottom)
-	var on_screen: bool = not has_screen or m_pos.y + m_h <= bottom
-	var moved_ok: bool = x_kept and y_ok and m_h == expect_h and wc.natural_height == content_h and on_screen
-
-	# Not moved: boot fit noted at the current position; the late fit re-fits.
-	wc.size.y = content_h + 50
-	wc.note_boot_fit()
-	await wc._fit_height_to_content()
-	var n_pos: Vector2i = wc.position
-	var n_h: int = wc.size.y
-	var centred := true
-	if has_screen:
-		var deco := wc.get_size_with_decorations()
-		var expect_pos: Vector2i = usable.position + (usable.size - deco) / 2
-		centred = n_pos == expect_pos
-	var unmoved_ok: bool = n_h == expect_h and centred
-
-	# Restore.
-	wc.size = saved_size
-	wc.position = saved_pos
-	wc._boot_fit_noted = saved_noted
-	wc._boot_fit_position = saved_boot_pos
-	wc.natural_height = saved_natural
-	var restored: bool = wc.position == saved_pos and wc.size == saved_size
-	_report("config_late_fit", moved_ok and unmoved_ok and restored,
-		"moved(to %s -> pos %s h %d expect %d x_kept=%s y_ok=%s on_screen=%s)=%s unmoved(pos %s h %d centred=%s)=%s content_h=%d usable=%s deco_h=%d restored=%s" % [
-		moved_to, m_pos, m_h, expect_h, x_kept, y_ok, on_screen, moved_ok, n_pos, n_h, centred, unmoved_ok,
-		content_h, usable, deco_h, restored])
 
 
 # ============================ group goal bar ==================================
