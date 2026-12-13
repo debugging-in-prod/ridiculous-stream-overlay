@@ -457,8 +457,8 @@ func _config_rects(wc: RSWinConfig) -> Dictionary:
 ## "" when `during` is `before` with the note's line (`step` px, may be
 ## fractional) inserted at `note_top`: the window exactly `grow` px taller (the
 ## window's actual height change, within 1px of `step`), the note's ancestors
-## between `step` and `grow` px taller (within 1px: the ones that fill the
-## window take the whole-pixel grow), all with the same position and width;
+## `grow` px taller within 1px (the VBox adds whole pixels; the ones that fill
+## the window take exactly the grow), all with the same position and width;
 ## every Control that started above the note unchanged, every Control at or
 ## below it moved down by `step` (within 1px). Otherwise the first difference.
 func _note_shift_problem(wc: RSWinConfig, before: Dictionary, during: Dictionary, note_top: float, step: float, grow: int) -> String:
@@ -480,10 +480,10 @@ func _note_shift_problem(wc: RSWinConfig, before: Dictionary, during: Dictionary
 			want = Rect2(b.position, b.size + Vector2(0, grow))
 			fine = d.position.is_equal_approx(want.position) and d.size.is_equal_approx(want.size)
 		elif ancestors.has(k):
-			want = Rect2(b.position, b.size + Vector2(0, step))
+			want = Rect2(b.position, b.size + Vector2(0, grow))
 			var dh: float = d.size.y - b.size.y
 			fine = d.position.is_equal_approx(b.position) and is_equal_approx(d.size.x, b.size.x) \
-				and dh >= step - 1.0 and dh <= float(grow) + 1.0
+				and absf(dh - float(grow)) <= 1.0
 		elif b.position.y >= note_top - 0.5:
 			want = Rect2(b.position + Vector2(0, step), b.size)
 			fine = absf(d.position.y - want.position.y) <= 1.0 and is_equal_approx(d.position.x, b.position.x) \
@@ -493,6 +493,45 @@ func _note_shift_problem(wc: RSWinConfig, before: Dictionary, during: Dictionary
 		if not fine:
 			return "%s %s -> %s (expected %s)" % [k, b, d, want]
 	return ""
+
+
+## The reasons the window's grow for a just-shown Twitch note is wrong, one
+## named entry per failed sub-check (empty when it is right). `size0` /
+## `content0` / `n0` are the window size, content_height() and
+## twitch_note_resizes count before the note showed; `step` is the note's line
+## (label height + separation, may be fractional). The VBox lays out whole
+## pixels, so the window's actual change is checked against `step` within 1px,
+## and the note's top against the button's bottom + separation within 1px: a
+## Control given a whole-pixel slot smaller than its fractional minimum height
+## keeps the minimum, so the button (and the note) can overhang their slot by
+## under 1px (23.75 px label in a 23 px slot, button bottom 86.75, note at 94).
+func _note_grow_problems(wc: RSWinConfig, size0: Vector2i, content0: int, n0: int, step: float, sep: float) -> PackedStringArray:
+	var why: PackedStringArray = []
+	var note: Label = wc.lb_twitch_note
+	var grow: int = wc.size.y - size0.y
+	if note.size.y <= 0.0:
+		why.append("note height %.2f <= 0" % note.size.y)
+	if grow <= 0:
+		why.append("window did not grow (%d)" % grow)
+	elif absf(float(grow) - step) > 1.0:
+		why.append("grow %d not within 1px of line %.2f" % [grow, step])
+	var btn_bottom: float = wc.btn_connect_twitch.global_position.y + wc.btn_connect_twitch.size.y
+	var note_y: float = note.global_position.y
+	if absf(note_y - (btn_bottom + sep)) > 1.0:
+		why.append("note top %.2f not within 1px of button bottom %.2f + sep %.0f" % [note_y, btn_bottom, sep])
+	if wc.size.x != size0.x:
+		why.append("width changed %d -> %d" % [size0.x, wc.size.x])
+	if wc.twitch_note_grow != grow:
+		why.append("stored grow %d != actual %d" % [wc.twitch_note_grow, grow])
+	if wc.twitch_note_resizes.size() != n0 + 1:
+		why.append("note resizes +%d, want +1" % (wc.twitch_note_resizes.size() - n0))
+	elif not _last_note_resize_is(wc, size0, wc.size):
+		why.append("last recorded resize %s, want [%s, %s]" % [wc.twitch_note_resizes.back(), size0, wc.size])
+	if wc.content_height() > content0 + grow + 1:
+		why.append("content %d > before %d + grow %d + 1" % [wc.content_height(), content0, grow])
+	if content0 <= size0.y and wc.content_height_f() > float(wc.size.y) + 1.0:
+		why.append("content %.2f clipped by > 1px in window %d" % [wc.content_height_f(), wc.size.y])
+	return why
 
 
 ## True when the last resize the Twitch note recorded went from `from` to `to`
@@ -532,7 +571,8 @@ func _rects_problem(before: Dictionary, now: Dictionary) -> String:
 ##   (tween gone, window back to its height while hidden).
 ## - Layout, for the success and the error note: no note, no blank line (no
 ##   spacer node). Shown, the note sits right under the button (one VBox
-##   separation below it) and the window grows by its line (note height +
+##   separation below its bottom, within 1px: the button keeps its fractional
+##   minimum height in a whole-pixel slot) and the window grows by its line (note height +
 ##   separation, within 1px: the VBox lays out whole pixels, so a 23.75 px label
 ##   moves the rows below by 31, not 31.75) in one resize (twitch_note_resizes;
 ##   twitch_note_grow is the window's actual height change, read back), with the
@@ -611,18 +651,14 @@ func _test_config_twitch_note() -> void:
 	var note_h: float = note.size.y
 	var during := _config_rects(wc)
 	var btn_bottom: float = wc.btn_connect_twitch.global_position.y + wc.btn_connect_twitch.size.y
-	var ok_grow: bool = note_h > 0.0 and grow > 0 and absf(float(grow) - step) <= 1.0 \
-		and is_equal_approx(note.global_position.y, btn_bottom + sep) \
-		and wc.size.x == size0.x and wc.twitch_note_grow == grow \
-		and _last_note_resize_is(wc, size0, wc.size) \
-		and wc.content_height() <= content0 + grow + 1 \
-		and (content0 > size0.y or wc.content_height_f() <= float(wc.size.y) + 1.0) \
-		and wc.twitch_note_resizes.size() == n0 + 1
+	var grow_why := _note_grow_problems(wc, size0, content0, n0, step, sep)
 	var shift := _note_shift_problem(wc, before, during, note.global_position.y, step, grow)
-	if not ok_grow or not shift.is_empty():
-		ok_grow = false
-		bad.append("success grow: size %s -> %s step=%.2f grow=%d (stored %d) content %.2f resizes +%d note_y=%.0f btn_bottom=%.0f %s" % [
-			size0, wc.size, step, grow, wc.twitch_note_grow, wc.content_height_f(), wc.twitch_note_resizes.size() - n0, note.global_position.y, btn_bottom, shift])
+	if not shift.is_empty():
+		grow_why.append("shift: " + shift)
+	var ok_grow: bool = grow_why.is_empty()
+	if not ok_grow:
+		bad.append("success grow: size %s -> %s step=%.2f grow=%d (stored %d) content %.2f resizes +%d note_y=%.2f btn_bottom=%.2f; failed: %s" % [
+			size0, wc.size, step, grow, wc.twitch_note_grow, wc.content_height_f(), wc.twitch_note_resizes.size() - n0, note.global_position.y, btn_bottom, "; ".join(grow_why)])
 	# Fade, driven by stepping the tween: half way into the fade the note is
 	# still in the layout and the window still grown; at the end the note is out
 	# of the layout and the window back to its height, in one more resize.
@@ -669,13 +705,14 @@ func _test_config_twitch_note() -> void:
 	var err_text: String = note.text
 	var err_grow_px: int = wc.size.y - size_e.y
 	var err_shift := _note_shift_problem(wc, before_err, _config_rects(wc), note.global_position.y, err_step, err_grow_px)
-	var err_grow: bool = is_equal_approx(err_step, step) and err_grow_px > 0 and absf(float(err_grow_px) - err_step) <= 1.0 \
-		and wc.twitch_note_grow == err_grow_px and wc.size.x == size_e.x \
-		and _last_note_resize_is(wc, size_e, wc.size) \
-		and (content_e > size_e.y or wc.content_height_f() <= float(wc.size.y) + 1.0) \
-		and wc.twitch_note_resizes.size() == ne + 1 and err_shift.is_empty()
+	var err_why := _note_grow_problems(wc, size_e, content_e, ne, err_step, sep)
+	if not is_equal_approx(err_step, step):
+		err_why.append("error line %.2f != success line %.2f" % [err_step, step])
+	if not err_shift.is_empty():
+		err_why.append("shift: " + err_shift)
+	var err_grow: bool = err_why.is_empty()
 	if not err_grow:
-		bad.append("error grow: size %s -> %s step=%.2f grow=%d (stored %d) resizes +%d %s" % [size_e, wc.size, err_step, err_grow_px, wc.twitch_note_grow, wc.twitch_note_resizes.size() - ne, err_shift])
+		bad.append("error grow: size %s -> %s step=%.2f grow=%d (stored %d) resizes +%d; failed: %s" % [size_e, wc.size, err_step, err_grow_px, wc.twitch_note_grow, wc.twitch_note_resizes.size() - ne, "; ".join(err_why)])
 	# Half way into the fade: same grown size, no resize; then out and back.
 	var err_grown: Vector2i = wc.size
 	var err_mid_ok := false
