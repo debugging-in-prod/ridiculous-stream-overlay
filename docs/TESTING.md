@@ -778,14 +778,21 @@ the event consumers are not bound there yet.
   (`sp_twitch_note` is gone): with no note, the note label is hidden, a direct
   VBox child right under the button, so it takes no space (no blank line). For
   the success and the error note: shown, it sits one VBox separation (8 px)
-  below the button and the window grows by exactly its line (note height +
-  separation; `twitch_note_grow`, `content_height()` up by the same) in one
-  recorded resize (`twitch_note_resizes`), width unchanged. Every Control that
-  started above the note keeps its rect, every one at or below it moves down
-  by exactly that line, and the panel / scroll / margin / VBox containers get
-  that much taller. Half way into the fade the window and every rect are
-  unchanged; at the end the window is back at its height in one more resize
-  and every rect is back. A note replacing one that is showing (success, then
+  below the button and the window grows by its line (note height +
+  separation) within 1 px, in one recorded resize (`twitch_note_resizes`),
+  width unchanged; `twitch_note_grow` is the window's actual height change
+  (read back after the size set) and the content is clipped by at most 1 px.
+  The 1 px tolerance is Godot's: `BoxContainer` sums and lays out its
+  children's minimum sizes as whole pixels (4.6 `box_container.cpp`,
+  `get_minimum_size` / `_resort`), so a 23.75 px note moves the rows below it
+  by 23 + 8 = 31 px, and the window grows by that 31 (on 4.6.1 headless:
+  830 -> 861). Every Control that started above the note keeps its rect,
+  every one at or below it moves down by the line (within 1 px), and the
+  panel / scroll / margin / VBox containers get that much taller. Half way
+  into the fade the window and every rect are unchanged, for both notes; at
+  the end the window is back at exactly its original height in one more
+  resize (the shrink gives back the recorded actual change) and every rect is
+  back. A note replacing one that is showing (success, then
   a failed attempt) resizes nothing. The note ignores the mouse. Hiding the
   window drops a showing note (tween killed) and gives its line back while
   hidden, no note shows while it is hidden, and showing it again keeps its
@@ -871,8 +878,8 @@ less `config_late_fit` (removed with the late height fit), plus
 The config window lost the Twitch status label and the relay status label
 (one to two lines each) and has no spacer under the Twitch button, so its
 natural height, and the heights `thanks_settings` prints, are smaller than
-before. It is taller by one note line (note height + 8 px separation) only
-while the connect note shows.
+before. It is taller by one note line (note height + 8 px separation, in
+the VBox's whole pixels) only while the connect note shows.
 
 ### Config window capture on a real display
 
@@ -914,13 +921,29 @@ at full alpha), `error` (stubbed failure: the "Connect failed: ..." note) or
 layout before the capture). It prints a `CAPTURE state=... grew_by=...
 note_resizes=...` line and fails if the button or note is not as expected or
 the height is wrong: `fresh` / `saved` keep the height, `connected` / `error`
-grow by exactly the note's line in one note resize, `faded` is back at the
-original height after exactly one grow and one shrink.
+grow by the note's line within 1 px in one note resize (and
+`twitch_note_grow` equals that actual change), `faded` is back at exactly the
+original height after one grow and one shrink.
 
 ```sh
 for s in fresh saved connected error faded; do
   xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config-$s.png $s
 done
+```
+
+To capture the real window with its compositor frame (title bar, decorations,
+anything outside Godot's viewport), set `CAPTURE_HOLD` to a number of seconds
+(default 0, which keeps the CI behaviour). Once the state is reached and drawn
+the run prints `CAPTURE_READY state=<state|none> height=<h>` (flushed; on a
+release build also on stderr) and keeps the window unchanged for that long (the
+note's tween stays paused in `connected` / `error`; the run fails if the window
+changes size or hides during the hold). Take the screenshot with the
+compositor's own tool after that line (e.g. `grim` on Wayland, `import` on
+X11); the run then saves the viewport PNG, checks the alpha as above and
+prints `CAPTURE_OK`. The hold is added to `CAPTURE_TIMEOUT`.
+
+```sh
+CAPTURE_DRIVER=wayland CAPTURE_HOLD=6 bash tests/run_capture.sh <godot> /tmp/config-connected.png connected
 ```
 
 Under a bare Xvfb there is no window manager, so a minimize request changes
