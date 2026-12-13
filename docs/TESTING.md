@@ -8,7 +8,7 @@ There are four automated headless tests and one manual checklist:
 | `tests/laser_stress.tscn` | Regression test for the beans + laser physics hang (issue #9 / PR #10) | `STRESS_OK` | ~30 s |
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
 | `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
-| `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (e.g. Xvfb with X11). See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
+| `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (e.g. Xvfb with X11), optionally in a Twitch state (`fresh`, `saved`, `connected`, `error`). See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
 All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
@@ -756,6 +756,29 @@ the event consumers are not bound there yet.
   Headless the window is embedded, so this proves the scripts don't resize it
   on screen; what a compositor draws next to a native title bar needs a look
   on Wayland.
+- `config_twitch_note` (runs right after `config_window`, before Start): the
+  Twitch button and its connect note, with no network (RSTwitcher test seams
+  `authorize_hook` / `saved_sign_in_hook`; no `auth.conf` is read or written).
+  The button reads "Connect with Twitcher" with no saved sign-in and
+  "Reconnect with Twitcher" with a saved one at launch (`refresh_twitch_button`,
+  as `start()` runs it) and after a stubbed successful sign-in.
+  `RSTwitcher.cache_has_sign_in` finds a fake section in a fake cache file in
+  the throwaway dir (and not a missing section or file). A stubbed success
+  shows the note "Connected!" (green), a stubbed failure "Connect failed:
+  <reason>" (red); right after, the note is at full alpha. Stepping its tween
+  (`TWITCH_NOTE_HOLD_S` + half of `TWITCH_NOTE_FADE_S`) leaves it partly
+  faded, then alpha 0 and hidden. Showing it changes neither the window size,
+  the VBox / margin container minimum size, `content_height()` nor the rect of
+  any other Control under the panel. The note and its static spacer
+  (`sp_twitch_note`, right under the button) ignore the mouse and the note's
+  parent is the spacer, not a container. Hiding the window drops a showing
+  note (tween gone), no note shows while it is hidden, and showing it again
+  keeps its size. The old status labels are gone: no `lb_twitch_status` /
+  `lb_relay_status` node or property, and no Label or Button shows "Not
+  connected.", "Signed in. Chat and events connect when the overlay starts.",
+  "Connects when the overlay starts.", "Connected." or "Connecting...".
+  `config_window` now reads the relay status from the device token field's
+  tooltip and expects the button text "Connect with Twitcher".
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
   the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render
@@ -820,11 +843,17 @@ the event consumers are not bound there yet.
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec
 too, because hidden children take no space.
 
-All 77 checks are expected to pass (77 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 77 features OK`). That is the 69 from before,
+All 78 checks are expected to pass (78 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 78 features OK`). That is the 69 from before,
 less `config_late_fit` (removed with the late height fit), plus
 `config_shown_once`, `config_warning_band`, `config_top_edge`,
-`config_opaque`, `main_window_hold_policy` and the four `startup_*` checks.
+`config_opaque`, `main_window_hold_policy`, the four `startup_*` checks and
+`config_twitch_note`.
+
+The config window lost the Twitch status label and the relay status label
+(one to two lines each) and gained a static spacer under the Twitch button
+(one note line less the 8 px VBox separation), so its natural height, and the
+heights `thanks_settings` prints, are smaller than before.
 
 ### Config window capture on a real display
 
@@ -844,6 +873,22 @@ driver by default, throwaway data dir, relay env vars unset):
 
 ```sh
 xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config.png
+```
+
+An optional third argument (or `CAPTURE_STATE`) renders the top of the config
+window in one Twitch state, for screenshots, through the same RSTwitcher test
+seams as `config_twitch_note` (no network, no `auth.conf` read or written):
+`fresh` (no saved sign-in, "Connect with Twitcher"), `saved` (a saved sign-in
+at launch, "Reconnect with Twitcher"), `connected` (stubbed success:
+"Reconnect with Twitcher" and the "Connected!" note, its fade paused so the
+capture shows it at full alpha) or `error` (stubbed failure: the "Connect
+failed: ..." note). It prints a `CAPTURE state=...` line and fails if the
+button or note is not as expected or the window changed size.
+
+```sh
+for s in fresh saved connected error; do
+  xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config-$s.png $s
+done
 ```
 
 Under a bare Xvfb there is no window manager, so a minimize request changes
