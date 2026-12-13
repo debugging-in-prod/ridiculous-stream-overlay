@@ -31,6 +31,21 @@ var scr_config: ScrollContainer
 ## in _fit_height_to_content() only re-centres while the window is still there.
 var _boot_fit_position: Vector2i
 var _boot_fit_noted: bool = false
+## Built in code: a full-rect ColorRect in the panel colour behind pnl_config, so
+## any client pixel the panel leaves uncovered is the panel colour.
+var bg_config: ColorRect
+## Panel colour of ui/ridiculous_stream_main.theme, used for bg_config when the
+## panel style is not a StyleBoxFlat.
+const PANEL_COLOR_FALLBACK := Color("#4a4871")
+
+
+func _init() -> void:
+	# The config window is an ordinary opaque window, whatever the overlay does:
+	# project.godot allows per-pixel transparency and the root is transparent, so
+	# say it explicitly. Set here, before the native window is created when this
+	# visible Window enters the tree, so it is never mapped transparent.
+	transparent = false
+	transparent_bg = false
 
 
 func _ready() -> void:
@@ -38,6 +53,42 @@ func _ready() -> void:
 	# before the overlay is started, back to the overlay without saving after.
 	_wrap_in_scroll()
 	_flatten_top_edges()
+	_cover_client_area()
+
+
+## The band under the title bar: keep the window opaque and the panel (with an
+## opaque background in its own colour behind it) on the whole client rect, also
+## after every resize. Only touches the transparent flag if something turned it
+## on: changing it on a shown native window re-creates platform state.
+func _cover_client_area() -> void:
+	if transparent:
+		transparent = false
+	transparent_bg = false
+	var pnl := get_node(^"pnl_config") as Control
+	bg_config = ColorRect.new()
+	bg_config.name = &"bg"
+	bg_config.color = panel_color()
+	bg_config.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bg_config)
+	move_child(bg_config, pnl.get_index())
+	_fit_to_client_rect()
+	size_changed.connect(_fit_to_client_rect)
+
+
+func _fit_to_client_rect() -> void:
+	for ctrl: Control in [bg_config, get_node(^"pnl_config") as Control]:
+		ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## Opaque fill colour of the config panel's style (PANEL_COLOR_FALLBACK when it
+## has none).
+func panel_color() -> Color:
+	var style: StyleBox = (get_node(^"pnl_config") as Control).get_theme_stylebox(&"panel")
+	if style is StyleBoxFlat and (style as StyleBoxFlat).draw_center:
+		var c: Color = (style as StyleBoxFlat).bg_color
+		c.a = 1.0
+		return c
+	return PANEL_COLOR_FALLBACK
 
 
 ## The band under the title bar: pnl_config and scr have no style of their own,

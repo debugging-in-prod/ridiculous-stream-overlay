@@ -45,12 +45,29 @@ func _ready() -> void:
 	for type: StringName in [&"PanelContainer", &"ScrollContainer"]:
 		var sb: StyleBox = theme.get_stylebox(&"panel", type) if theme != null and theme.has_stylebox(&"panel", type) else null
 		print("CAPTURE theme %s.panel {%s}" % [type, Smoke.describe_top_edge(sb)])
-	print("CAPTURE config panel {%s}" % Smoke.describe_top_edge((wc.get_node(^"pnl_config") as Control).get_theme_stylebox(&"panel")))
+	var pnl := wc.get_node(^"pnl_config") as Control
+	print("CAPTURE config panel {%s}" % Smoke.describe_top_edge(pnl.get_theme_stylebox(&"panel")))
+	print("CAPTURE config opacity transparent=%s transparent_bg=%s FLAG_TRANSPARENT=%s root.transparent_bg=%s bg=%s" % [
+		wc.transparent, wc.transparent_bg, wc.get_flag(Window.FLAG_TRANSPARENT), root.transparent_bg,
+		wc.bg_config.color.to_html() if wc.bg_config != null else "none"])
+	print("CAPTURE config cover window=%s viewport=%s pnl=%s+%s anchors=%s offsets=%s" % [
+		wc.size, wc.get_visible_rect().size, pnl.position, pnl.size,
+		[pnl.anchor_left, pnl.anchor_top, pnl.anchor_right, pnl.anchor_bottom],
+		[pnl.offset_left, pnl.offset_top, pnl.offset_right, pnl.offset_bottom]])
 
 	var img: Image = wc.get_texture().get_image()
 	if img == null or img.is_empty():
 		_fail("the config window's viewport gave no image")
 		return
+	# The viewport's own top rows (what Godot renders; a strip the compositor
+	# shows outside this image, e.g. between libdecor's title bar and the
+	# surface, can't be seen here).
+	var rows: int = mini(16, img.get_height())
+	var min_alpha := 1.0
+	for y in rows:
+		for x in img.get_width():
+			min_alpha = minf(min_alpha, img.get_pixel(x, y).a)
+	print("CAPTURE config top %d rows: min_alpha=%.3f first_pixel=%s" % [rows, min_alpha, img.get_pixel(img.get_width() / 2, 0).to_html()])
 	var err := img.save_png(path)
 	if err != OK:
 		_fail("could not save %s (error %d)" % [path, err])

@@ -764,6 +764,11 @@ the event consumers are not bound there yet.
   panel starts at y 0 and spans the window. The detail prints the main theme's
   own `PanelContainer` / `ScrollContainer` "panel" top edge (binary
   `ui/ridiculous_stream_main.theme`), which is what drew the band.
+- `config_opaque`: the config window is opaque (`transparent`,
+  `transparent_bg` and `FLAG_TRANSPARENT` off) while the root stays
+  transparent, and `pnl_config` plus the opaque panel-coloured `bg` ColorRect
+  behind it (`RSWinConfig.bg_config`) have full-rect anchors, zero offsets and
+  the window's (= viewport's) size.
 - `main_window_hold_policy`: `RSMain.main_window_hold_for()` gives the right
   hold for every platform (Windows/X11/macOS minimized, Wayland layer shell
   no input, stock Wayland, headless and an embedded config none), and this run
@@ -802,10 +807,10 @@ the event consumers are not bound there yet.
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec
 too, because hidden children take no space.
 
-All 76 checks are expected to pass (76 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 76 features OK`). That is the 69 from before plus
-`config_warning_band`, `config_top_edge`, `main_window_hold_policy` and the
-four `startup_*` checks.
+All 77 checks are expected to pass (77 `SMOKE` lines including `isolation`; the
+summary reads `SMOKE summary: 77 features OK`). That is the 69 from before plus
+`config_warning_band`, `config_top_edge`, `config_opaque`,
+`main_window_hold_policy` and the four `startup_*` checks.
 
 ### Config window capture on a real display
 
@@ -813,7 +818,11 @@ four `startup_*` checks.
 the smoke test, but on a real display driver (not `--headless`), so the config
 window is a native window and the main window hold really runs. It prints
 `CAPTURE` lines: the main window's hold, mode and size, the config window's
-position, size and whether it is native, and the theme's "panel" top edges.
+position, size and whether it is native, the theme's "panel" top edges, the
+config window's opacity flags, its panel rect vs the window and viewport size,
+and the minimum alpha of the top 16 rows Godot rendered. The image is the
+config window's own viewport, so a strip the compositor shows outside it
+(ROADMAP.md, band under the title bar) is not in it.
 It saves the config window's image to the `--capture=<path>` user argument and
 ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise). Wrapper (X11
 driver by default, throwaway data dir, relay env vars unset):
