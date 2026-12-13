@@ -335,7 +335,10 @@ func _stop_twitch_note_tween() -> void:
 ## The space it takes is measured with content_height(), the measure
 ## fit_to_content() sizes the window with: a container's minimum size is
 ## invalidated synchronously when a child is shown or hidden, so no layout pass
-## is needed. The window keeps its width and position and grows downward.
+## is needed. The line can be fractional (the label's font height); the window
+## grows by it rounded up (twitch_note_grow_px) and shrinks by the same stored
+## twitch_note_grow, so it comes back to exactly its old height. The window
+## keeps its width and position and grows downward.
 ## This is the one sanctioned resize of the config window after it was first
 ## shown (see _init): a single size set per transition, never during the fade.
 ## Hiding the window runs the shrink while it is hidden (its native window is
@@ -344,9 +347,9 @@ func _set_twitch_note_in_layout(in_layout: bool) -> void:
 	if lb_twitch_note.visible == in_layout:
 		return
 	if in_layout:
-		var before_h: int = content_height()
+		var before_h: float = content_height_f()
 		lb_twitch_note.show()
-		twitch_note_grow = _twitch_note_grow_room(content_height() - before_h)
+		twitch_note_grow = _twitch_note_grow_room(twitch_note_grow_px(content_height_f() - before_h))
 		if twitch_note_grow > 0:
 			_resize_for_twitch_note(size.y + twitch_note_grow)
 	else:
@@ -642,6 +645,12 @@ func _build_thanks_controls() -> void:
 ## Autowrapped labels report their real height only at their final width (after
 ## a layout pass, or after fit_to_content() gave them that width).
 func content_height() -> int:
+	return ceili(content_height_f())
+
+
+## content_height() before rounding up to whole pixels (minimum sizes can be
+## fractional, e.g. a label's font line height).
+func content_height_f() -> float:
 	var pnl := scr_config.get_parent() as PanelContainer
 	var mrg := get_node(^"pnl_config/scr/mrg") as Control
 	var h: float = mrg.get_combined_minimum_size().y
@@ -649,7 +658,14 @@ func content_height() -> int:
 		h += pnl.get_theme_stylebox(&"panel").get_minimum_size().y
 	if scr_config.has_theme_stylebox(&"panel"):
 		h += scr_config.get_theme_stylebox(&"panel").get_minimum_size().y
-	return ceili(h)
+	return h
+
+
+## Whole pixels the window grows by for a layout step of `step` px: rounded up,
+## so no sub-pixel part of the content is clipped (a hair of float noise above a
+## whole number does not add a pixel). The shrink gives back the same amount.
+static func twitch_note_grow_px(step: float) -> int:
+	return ceili(step - 0.01)
 
 
 ## Minimum width of the scrolled content (the margin container).

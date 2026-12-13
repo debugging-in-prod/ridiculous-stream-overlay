@@ -454,12 +454,14 @@ func _config_rects(wc: RSWinConfig) -> Dictionary:
 	return out
 
 
-## "" when `during` is `before` with the note's line (`step` px) inserted at
-## `note_top`: the window and the note's ancestors `step` px taller (same
-## position and width), every Control that started above the note unchanged,
-## every Control at or below it moved down by exactly `step`. Otherwise the
-## first difference.
-func _note_shift_problem(wc: RSWinConfig, before: Dictionary, during: Dictionary, note_top: float, step: float) -> String:
+## "" when `during` is `before` with the note's line (`step` px, may be
+## fractional) inserted at `note_top`: the window exactly `grow` px taller (the
+## whole-pixel grow, RSWinConfig.twitch_note_grow_px), the note's ancestors
+## between `step` and `grow` px taller (within 1px: the ones that fill the
+## window take the whole-pixel grow), all with the same position and width;
+## every Control that started above the note unchanged, every Control at or
+## below it moved down by `step` (within 1px). Otherwise the first difference.
+func _note_shift_problem(wc: RSWinConfig, before: Dictionary, during: Dictionary, note_top: float, step: float, grow: int) -> String:
 	if before.size() != during.size():
 		return "control count %d -> %d" % [before.size(), during.size()]
 	var ancestors := {"window": true}
@@ -473,11 +475,22 @@ func _note_shift_problem(wc: RSWinConfig, before: Dictionary, during: Dictionary
 		var b: Rect2 = before[k]
 		var d: Rect2 = during[k]
 		var want: Rect2 = b
-		if ancestors.has(k):
+		var fine := true
+		if k == "window":
+			want = Rect2(b.position, b.size + Vector2(0, grow))
+			fine = d.position.is_equal_approx(want.position) and d.size.is_equal_approx(want.size)
+		elif ancestors.has(k):
 			want = Rect2(b.position, b.size + Vector2(0, step))
+			var dh: float = d.size.y - b.size.y
+			fine = d.position.is_equal_approx(b.position) and is_equal_approx(d.size.x, b.size.x) \
+				and dh >= step - 1.0 and dh <= float(grow) + 1.0
 		elif b.position.y >= note_top - 0.5:
 			want = Rect2(b.position + Vector2(0, step), b.size)
-		if not d.position.is_equal_approx(want.position) or not d.size.is_equal_approx(want.size):
+			fine = absf(d.position.y - want.position.y) <= 1.0 and is_equal_approx(d.position.x, b.position.x) \
+				and d.size.is_equal_approx(b.size)
+		else:
+			fine = d.position.is_equal_approx(b.position) and d.size.is_equal_approx(b.size)
+		if not fine:
 			return "%s %s -> %s (expected %s)" % [k, b, d, want]
 	return ""
 
@@ -510,9 +523,10 @@ func _rects_problem(before: Dictionary, now: Dictionary) -> String:
 ##   (tween gone, window back to its height while hidden).
 ## - Layout, for the success and the error note: no note, no blank line (no
 ##   spacer node). Shown, the note sits right under the button (one VBox
-##   separation below it) and the window grows by exactly its line (note height
-##   + separation) in one resize (twitch_note_resizes); Controls above it keep
-##   their rects, Controls below move down by exactly that line. The window
+##   separation below it) and the window grows by its line (note height +
+##   separation, rounded up to whole pixels: RSWinConfig.twitch_note_grow_px) in
+##   one resize (twitch_note_resizes); Controls above it keep their rects,
+##   Controls below move down by that line (within 1px). The window
 ##   stays that size during the fade and shrinks back to the original height in
 ##   one resize once the note is out of the layout; every rect is back.
 ## - A note replacing one that is showing (success, then a failed attempt)
@@ -575,20 +589,25 @@ func _test_config_twitch_note() -> void:
 		and not tw.started and not tw.is_connected_to_twitch
 	if not ok_shown:
 		bad.append("success note '%s' vis=%s a=%.2f button '%s'" % [note.text, note.visible, note.modulate.a, wc.btn_connect_twitch.text])
-	# The note's line: its laid-out height plus the VBox separation it adds.
+	# The note's line: its laid-out height plus the VBox separation it adds. It
+	# can be fractional (font line height); the window is whole pixels and grows
+	# by the line rounded up (RSWinConfig.twitch_note_grow_px), so nothing of the
+	# content is clipped, and shrinks back by the same amount.
 	var step: float = note.size.y + sep
-	var step_i: int = roundi(step)
+	var step_i: int = RSWinConfig.twitch_note_grow_px(step)
 	var note_h: float = note.size.y
 	var during := _config_rects(wc)
 	var btn_bottom: float = wc.btn_connect_twitch.global_position.y + wc.btn_connect_twitch.size.y
-	var ok_grow: bool = note_h > 0.0 and is_equal_approx(step, float(step_i)) \
+	var ok_grow: bool = note_h > 0.0 and step_i >= step - 0.01 and step_i < step + 1.0 \
 		and is_equal_approx(note.global_position.y, btn_bottom + sep) \
 		and wc.size == Vector2i(size0.x, size0.y + step_i) and wc.twitch_note_grow == step_i \
-		and wc.content_height() == content0 + step_i and wc.twitch_note_resizes.size() == n0 + 1
-	var shift := _note_shift_problem(wc, before, during, note.global_position.y, step)
+		and wc.content_height() <= content0 + step_i \
+		and (content0 > size0.y or wc.content_height() <= wc.size.y) \
+		and wc.twitch_note_resizes.size() == n0 + 1
+	var shift := _note_shift_problem(wc, before, during, note.global_position.y, step, step_i)
 	if not ok_grow or not shift.is_empty():
 		ok_grow = false
-		bad.append("success grow: size %s -> %s step=%.0f grow=%d resizes +%d note_y=%.0f btn_bottom=%.0f %s" % [
+		bad.append("success grow: size %s -> %s step=%.2f grow=%d resizes +%d note_y=%.0f btn_bottom=%.0f %s" % [
 			size0, wc.size, step, wc.twitch_note_grow, wc.twitch_note_resizes.size() - n0, note.global_position.y, btn_bottom, shift])
 	# Fade, driven by stepping the tween: half way into the fade the note is
 	# still in the layout and the window still grown; at the end the note is out
@@ -632,12 +651,12 @@ func _test_config_twitch_note() -> void:
 		bad.append("error note '%s' vis=%s button '%s'" % [note.text, note.visible, wc.btn_connect_twitch.text])
 	var err_step: float = note.size.y + sep
 	var err_text: String = note.text
-	var err_shift := _note_shift_problem(wc, before_err, _config_rects(wc), note.global_position.y, err_step)
-	var err_grow: bool = is_equal_approx(err_step, step) and is_equal_approx(err_step, float(step_i)) \
+	var err_shift := _note_shift_problem(wc, before_err, _config_rects(wc), note.global_position.y, err_step, step_i)
+	var err_grow: bool = is_equal_approx(err_step, step) and wc.twitch_note_grow == step_i \
 		and wc.size == Vector2i(size_e.x, size_e.y + step_i) \
 		and wc.twitch_note_resizes.size() == ne + 1 and err_shift.is_empty()
 	if not err_grow:
-		bad.append("error grow: size %s -> %s step=%.0f resizes +%d %s" % [size_e, wc.size, err_step, wc.twitch_note_resizes.size() - ne, err_shift])
+		bad.append("error grow: size %s -> %s step=%.2f resizes +%d %s" % [size_e, wc.size, err_step, wc.twitch_note_resizes.size() - ne, err_shift])
 	if wc.twitch_note_tween != null and wc.twitch_note_tween.is_valid():
 		wc.twitch_note_tween.custom_step(RSWinConfig.TWITCH_NOTE_HOLD_S + RSWinConfig.TWITCH_NOTE_FADE_S + 0.1)
 	await _physics_frames(2)
@@ -711,7 +730,7 @@ func _test_config_twitch_note() -> void:
 		and wc.size == size0 and wc.twitch_note_grow == 0
 	var ok: bool = bad.is_empty() and fresh_ok and cache_ok and saved_ok and no_spacer and ok_shown and ok_grow \
 		and faded_ok and err_shown and err_grow and err_faded and swap_ok and hide_ok and gone and restored
-	_report("config_twitch_note", ok, "fresh=%s cache=%s saved_at_launch=%s no_spacer=%s success_note=%s grow=%s(height %d -> %d, note_h=%.0f + sep %.0f = %.0f, %d rects) faded+shrunk=%s error_note=%s('%s') error_grow+shrink=%s/%s swap_no_resize=%s hidden_window=%s old_labels_gone=%s restored=%s note_resizes=%d%s" % [
+	_report("config_twitch_note", ok, "fresh=%s cache=%s saved_at_launch=%s no_spacer=%s success_note=%s grow=%s(height %d -> %d, note_h=%.2f + sep %.0f = %.2f, %d rects) faded+shrunk=%s error_note=%s('%s') error_grow+shrink=%s/%s swap_no_resize=%s hidden_window=%s old_labels_gone=%s restored=%s note_resizes=%d%s" % [
 		fresh_ok, cache_ok, saved_ok, no_spacer, ok_shown, ok_grow, size0.y, size0.y + step_i, note_h, sep, step, before.size(),
 		faded_ok, err_shown, err_text, err_grow, err_faded, swap_ok, hide_ok, gone, restored, wc.twitch_note_resizes.size(),
 		"" if bad.is_empty() else " | " + "; ".join(bad)])
