@@ -42,7 +42,9 @@ func _init() -> void:
 	# window while it is on screen at launch: a script resize of the shown native
 	# window left a see-through strip between the title bar and the panel on
 	# Wayland (regression from the late height fit, absent at 44d70fa, where the
-	# window kept the size it was mapped with).
+	# window kept the size it was mapped with). The one exception is the Twitch
+	# connect note: one grow when it shows, one shrink once it has faded
+	# (_set_twitch_note_in_layout, recorded in twitch_note_resizes).
 	visible = false
 
 
@@ -54,7 +56,8 @@ func _ready() -> void:
 	# 44d70fa: don't override them.
 	_wrap_in_scroll()
 	# Closing or hiding the window (X, Save & Start, Save & Return) drops the
-	# Twitch connect note and its fade.
+	# Twitch connect note and its fade and gives its line back (on the hidden
+	# window).
 	visibility_changed.connect(_on_visibility_changed_note)
 
 
@@ -126,12 +129,15 @@ func _on_btn_primary_pressed() -> void:
 ## reconnects a running relay), closes this window and enters overlay mode. The
 ## first time, that starts the overlay (RSMain._activate_overlay).
 func save_and_start() -> void:
-	clear_twitch_note()
 	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
 		apply_device_token()
 	else:
 		RS.save_settings()
+	# Hiding the window drops the Twitch note (_on_visibility_changed_note) while
+	# it is hidden, so the window gives the note's line back off screen, not as a
+	# resize right before it disappears. The call after is a no-op safety net.
 	RS.enter_overlay_mode()
+	clear_twitch_note()
 
 
 ## X while the overlay is running: what was not saved is dropped. The device
@@ -156,7 +162,7 @@ const TWITCH_RECONNECT_TEXT := "Reconnect with Twitcher"
 const TWITCH_NOTE_OK_TEXT := "Connected!"
 const TWITCH_NOTE_ERROR_PREFIX := "Connect failed: "
 ## The note stays fully visible this long, then fades out over TWITCH_NOTE_FADE_S
-## and is hidden (show_twitch_note).
+## in place, and only then leaves the layout (show_twitch_note).
 const TWITCH_NOTE_HOLD_S := 3.0
 const TWITCH_NOTE_FADE_S := 0.6
 ## The theme has no success/error colours; a readable green and red on the dark
@@ -164,20 +170,25 @@ const TWITCH_NOTE_FADE_S := 0.6
 const TWITCH_NOTE_OK_COLOR := Color(0.45, 0.88, 0.5)
 const TWITCH_NOTE_ERROR_COLOR := Color(1.0, 0.47, 0.42)
 
-## Static spacer right under btn_connect_twitch, built in code
-## (_build_twitch_note), always in the VBox with a fixed minimum height: the
-## VBox's 8 px separation is too small for a line of text, so this reserves the
-## rest of one note line. It never changes size, so showing or hiding the note
-## changes no layout and can't resize the window.
-var sp_twitch_note: Control
-## The connect note ("Connected!" / "Connect failed: ..."). A child of the
-## spacer (a plain Control, not a container), so it takes no layout space and
-## no container lays it out: anchored to the spacer's rect, extended up over
-## the VBox separation above it. Ignores the mouse. Hidden (alpha 0) except for
-## TWITCH_NOTE_HOLD_S + TWITCH_NOTE_FADE_S after a connect attempt.
+## The connect note ("Connected!" / "Connect failed: ..."), built in code
+## (_build_twitch_note) and placed in the VBox right under btn_connect_twitch.
+## Hidden, and so out of the layout (no blank line), except while a note shows:
+## then it takes its line in the layout and the window grows by exactly the
+## space it takes (its height plus one VBox separation,
+## _set_twitch_note_in_layout). One line: a long reason is cut with an
+## ellipsis, so its height never depends on the text. Ignores the mouse.
 var lb_twitch_note: Label
-## The note's hold + fade (null when no note is showing).
+## The note's hold + fade (null when no note is fading).
 var twitch_note_tween: Tween
+## Pixels the window grew by for the note, given back when it leaves the layout
+## (0 while no note is in the layout, or when there was no room to grow, see
+## _twitch_note_grow_room).
+var twitch_note_grow: int = 0
+## Every resize the note made, in order, as [from: Vector2i, to: Vector2i]. These
+## are the only sanctioned resizes of the shown config window (one grow when the
+## note enters the layout, one shrink when it leaves); the smoke check
+## config_shown_once fails on any other.
+var twitch_note_resizes: Array = []
 var _twitch_connecting := false
 
 
@@ -186,7 +197,9 @@ func _on_btn_connect_twitch_pressed() -> void:
 		return
 	_twitch_connecting = true
 	btn_connect_twitch.disabled = true
-	clear_twitch_note()
+	# A note already showing keeps its line (blank) until the result replaces it:
+	# no shrink and grow again in between.
+	_blank_twitch_note()
 	var ok: bool = false
 	if RS.overlay_active:
 		# connect_to_twitch() applies the chat identity, runs the OAuth setup, and
@@ -245,18 +258,12 @@ func _build_twitch_note() -> void:
 	if lb_twitch_note != null:
 		return
 	var vb := btn_connect_twitch.get_parent() as Container
-	var sep: int = vb.get_theme_constant(&"separation")
-	sp_twitch_note = Control.new()
-	sp_twitch_note.name = &"sp_twitch_note"
-	sp_twitch_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(sp_twitch_note)
-	vb.move_child(sp_twitch_note, btn_connect_twitch.get_index() + 1)
-
 	lb_twitch_note = Label.new()
 	lb_twitch_note.name = &"lb_twitch_note"
 	lb_twitch_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# One line, never wider than the spacer: clip_text keeps the label's minimum
-	# width at 0, so a long reason is cut with an ellipsis instead of growing it.
+	# One line, never wider than the VBox: clip_text keeps the label's minimum
+	# width at 0, so a long reason is cut with an ellipsis instead of widening the
+	# content, and its height stays one line whatever the text.
 	lb_twitch_note.autowrap_mode = TextServer.AUTOWRAP_OFF
 	lb_twitch_note.clip_text = true
 	lb_twitch_note.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -264,50 +271,126 @@ func _build_twitch_note() -> void:
 	lb_twitch_note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	lb_twitch_note.visible = false
 	lb_twitch_note.modulate.a = 0.0
-	sp_twitch_note.add_child(lb_twitch_note)
-	var line_h: int = ceili(lb_twitch_note.get_theme_font(&"font").get_height(lb_twitch_note.get_theme_font_size(&"font_size")))
-	# The note spans the separation above the spacer plus the spacer: one line.
-	sp_twitch_note.custom_minimum_size = Vector2(0, maxi(line_h - sep, 0))
-	lb_twitch_note.set_anchors_preset(Control.PRESET_FULL_RECT)
-	lb_twitch_note.offset_left = 0
-	lb_twitch_note.offset_right = 0
-	lb_twitch_note.offset_top = -sep
-	lb_twitch_note.offset_bottom = 0
+	vb.add_child(lb_twitch_note)
+	vb.move_child(lb_twitch_note, btn_connect_twitch.get_index() + 1)
 
 
 ## Shows `text` under the Twitch button (green when `ok`, red otherwise) for
-## TWITCH_NOTE_HOLD_S, then fades it out over TWITCH_NOTE_FADE_S and hides it.
-## Not shown while this window is hidden. Changes no layout (see sp_twitch_note).
+## TWITCH_NOTE_HOLD_S, then fades it out over TWITCH_NOTE_FADE_S while it keeps
+## its line, then takes it out of the layout. Not shown while this window is
+## hidden. The window grows once when the note enters the layout and shrinks
+## once when it leaves (_set_twitch_note_in_layout); a note replacing one that
+## is still showing (success, then an error) keeps the line and resizes nothing.
 func show_twitch_note(text: String, ok: bool) -> void:
-	clear_twitch_note()
-	if lb_twitch_note == null or not visible:
+	_stop_twitch_note_tween()
+	if lb_twitch_note == null:
+		return
+	if not visible:
+		clear_twitch_note()
 		return
 	lb_twitch_note.text = text
 	lb_twitch_note.add_theme_color_override(&"font_color", TWITCH_NOTE_OK_COLOR if ok else TWITCH_NOTE_ERROR_COLOR)
 	lb_twitch_note.modulate.a = 1.0
-	lb_twitch_note.show()
+	_set_twitch_note_in_layout(true)
 	twitch_note_tween = lb_twitch_note.create_tween()
 	twitch_note_tween.tween_interval(TWITCH_NOTE_HOLD_S)
 	twitch_note_tween.tween_property(lb_twitch_note, ^"modulate:a", 0.0, TWITCH_NOTE_FADE_S)
 	twitch_note_tween.tween_callback(_on_twitch_note_faded)
 
 
-## End of the fade: hidden, and the (finishing) tween is let go, not killed
-## from inside its own callback.
+## End of the fade: only now does the note leave the layout (one shrink). The
+## finishing tween is let go, not killed from inside its own callback.
 func _on_twitch_note_faded() -> void:
 	twitch_note_tween = null
-	lb_twitch_note.hide()
 	lb_twitch_note.modulate.a = 0.0
+	_set_twitch_note_in_layout(false)
 
 
-## Hides the note at once and stops its fade.
+## Drops the note at once (out of the layout, the window back to its height)
+## and stops its fade. Hiding the window does this while it is hidden.
 func clear_twitch_note() -> void:
+	_stop_twitch_note_tween()
+	if lb_twitch_note != null:
+		lb_twitch_note.modulate.a = 0.0
+		_set_twitch_note_in_layout(false)
+
+
+## Stops the fade and makes the note invisible but keeps its line, so the next
+## show_twitch_note reuses it without a resize.
+func _blank_twitch_note() -> void:
+	_stop_twitch_note_tween()
+	if lb_twitch_note != null:
+		lb_twitch_note.modulate.a = 0.0
+
+
+func _stop_twitch_note_tween() -> void:
 	if twitch_note_tween != null and twitch_note_tween.is_valid():
 		twitch_note_tween.kill()
 	twitch_note_tween = null
-	if lb_twitch_note != null:
+
+
+## Puts the note in or out of the layout and resizes the window for it in the
+## same call, so no frame is drawn with the note laid out in the old size (a
+## scrollbar for a frame) or with a blank line left over.
+## The space it takes is measured with content_height(), the measure
+## fit_to_content() sizes the window with: a container's minimum size is
+## invalidated synchronously when a child is shown or hidden, so no layout pass
+## is needed. The window keeps its width and position and grows downward.
+## This is the one sanctioned resize of the config window after it was first
+## shown (see _init): a single size set per transition, never during the fade.
+## Hiding the window runs the shrink while it is hidden (its native window is
+## gone then), so it reopens at its normal height.
+func _set_twitch_note_in_layout(in_layout: bool) -> void:
+	if lb_twitch_note.visible == in_layout:
+		return
+	if in_layout:
+		var before_h: int = content_height()
+		lb_twitch_note.show()
+		twitch_note_grow = _twitch_note_grow_room(content_height() - before_h)
+		if twitch_note_grow > 0:
+			_resize_for_twitch_note(size.y + twitch_note_grow)
+	else:
 		lb_twitch_note.hide()
-		lb_twitch_note.modulate.a = 0.0
+		if twitch_note_grow > 0:
+			_resize_for_twitch_note(size.y - twitch_note_grow)
+		twitch_note_grow = 0
+
+
+## How much of `step` (the note's line) the window grows by: all of it, unless
+## the window is maximized or fullscreen (not resized; the scroll container takes
+## the line) or growing downward would pass the bottom of the usable screen area
+## (then only what fits; the content scrolls).
+func _twitch_note_grow_room(step: int) -> int:
+	if step <= 0 or mode != Window.MODE_WINDOWED:
+		return 0
+	var max_h: int = _twitch_note_max_height()
+	if max_h <= 0:
+		return step
+	return clampi(max_h - size.y, 0, step)
+
+
+## Tallest the window may get without passing the bottom of the usable screen
+## area (0: no screen information, e.g. headless). Wayland gives no window
+## position, so the cap there is the output height, as in
+## RSUtl.fit_and_center_window_to_display.
+func _twitch_note_max_height() -> int:
+	var deco_h: int = get_size_with_decorations().y - size.y
+	if DisplayServer.get_name() == "Wayland":
+		var screen_h: int = DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()).y
+		return screen_h - deco_h if screen_h > 0 else 0
+	var usable := DisplayServer.screen_get_usable_rect(current_screen)
+	if usable.size.y <= 0:
+		return 0
+	return usable.end.y - get_position_with_decorations().y - deco_h
+
+
+## One size set (height only), recorded in twitch_note_resizes.
+func _resize_for_twitch_note(height: int) -> void:
+	var from: Vector2i = size
+	if height == from.y:
+		return
+	size = Vector2i(from.x, height)
+	twitch_note_resizes.append([from, size])
 
 
 func _on_visibility_changed_note() -> void:
