@@ -90,17 +90,32 @@ func _ready() -> void:
 	# Before RS.start_everything() resumes: records every size change of the
 	# config window while it is shown, from launch on (config_shown_once).
 	RS.win_config.size_changed.connect(_on_config_size_changed)
+	RS.win_config.visibility_changed.connect(_on_config_visibility_changed)
 	_run.call_deferred()
 
 
 ## Config window sizes reached while it was shown (config_shown_once).
 var _config_resized_shown: PackedStringArray = []
+## Size the config window was shown at (x < 0 while hidden or not yet shown).
+var _config_shown_size := Vector2i(-1, -1)
+
+
+## Showing a window emits size_changed with an unchanged size: Window.set_visible
+## updates the window size and Viewport._set_size emits on the viewport becoming
+## allocated, before visibility_changed. So the size is recorded when the window
+## is shown and only a later size_changed with a different size counts as a resize.
+func _on_config_visibility_changed() -> void:
+	var wc: RSWinConfig = RS.win_config
+	_config_shown_size = wc.size if wc.visible else Vector2i(-1, -1)
 
 
 func _on_config_size_changed() -> void:
 	var wc: RSWinConfig = RS.win_config
-	if wc.visible:
-		_config_resized_shown.append(str(wc.size))
+	if not wc.visible or _config_shown_size.x < 0:
+		return
+	if wc.size != _config_shown_size:
+		_config_resized_shown.append("%s -> %s" % [_config_shown_size, wc.size])
+		_config_shown_size = wc.size
 
 
 # ============================== harness =======================================
@@ -686,6 +701,8 @@ func _test_config_shown_once() -> void:
 	var wc: RSWinConfig = RS.win_config
 	if wc.size_changed.is_connected(_on_config_size_changed):
 		wc.size_changed.disconnect(_on_config_size_changed)
+	if wc.visibility_changed.is_connected(_on_config_visibility_changed):
+		wc.visibility_changed.disconnect(_on_config_visibility_changed)
 	var never_resized: bool = _config_resized_shown.is_empty()
 	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
 	if DisplayServer.get_name() == "Wayland":

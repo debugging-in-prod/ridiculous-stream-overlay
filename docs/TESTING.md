@@ -744,7 +744,11 @@ the event consumers are not bound there yet.
   the see-through strip under the config window's title bar on Wayland. From
   launch on (the smoke scene connects `win_config.size_changed` before
   `RS.start_everything()` resumes) the config window never changed size while
-  it was shown: it is created hidden (`RSWinConfig._init`), sized to its
+  it was shown. The size is recorded when the window is shown
+  (`visibility_changed`) and a later `size_changed` fails the check only if
+  it reports a different size: showing a window emits one `size_changed` with
+  an unchanged size (Godot's `Viewport::_set_size` fires when the viewport
+  gets allocated), which is not a resize. The window is created hidden (`RSWinConfig._init`), sized to its
   content by `fit_to_content()`, then shown once. It is visible and its height
   is `natural_height` (capped to the usable screen when there is one). On
   4dc6453 (before the fix) it fails: the shown window grew by the per-row
