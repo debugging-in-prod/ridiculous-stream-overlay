@@ -390,6 +390,16 @@ data.
   64x64 headless viewport), and that the
   sfx was requested exactly once (`RS.custom.event_alert_sfx_plays`). Then it
   waits for the alerts to free themselves.
+- `follow_alert_logging` feeds one EventSub `channel.follow` (names off) and
+  captures the info lines printed meanwhile (the smoke logger's
+  `capture_prints`). It asserts the follow-to-alert trace appears in order:
+  `RSTwitcher` "Follow received", `RSCustom` "on_followed", `RSEventAlerts`
+  "show_event_alert(follow) called", "banner added in slot 0", "sfx 'discord'
+  play called: playing=…", then `RSCustom` "destructibles_names(…) called".
+  With `event_alerts_enabled = false` a second follow must log "skipped:
+  event_alerts_enabled is off" and no banner. None of these lines may contain
+  the user id. It relies on `twitcher/logs/RSTwitcher`, `RSCustom` and
+  `RSEventAlerts` being on in `project.godot`.
 - `reward_cheer` fires EventSub `channel.channel_points_custom_reward_redemption.add`
   bodies titled `Cheer!` into `RSTwitcher.on_event`, with Kevin channel extras
   off (it is a generic reward). It checks the default title

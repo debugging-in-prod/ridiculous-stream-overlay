@@ -52,7 +52,12 @@ func _event_name(display_name: String, username: String) -> String:
 ## RSOnScreen, so it stays click-through (see the rule at the top of RSOnScreen).
 ## Returns the layer, or null when RS.settings.event_alerts_enabled is off.
 func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLayer:
-	if not RS.settings.event_alerts_enabled: return null
+	# Info logs below trace each step (and every skip) so a missed alert shows
+	# where it stopped. They log the alert text (a name), never ids or tokens.
+	_log.i("show_event_alert(%s) called: %s" % [kind, text])
+	if not RS.settings.event_alerts_enabled:
+		_log.i("Event alert (%s) skipped: event_alerts_enabled is off" % kind)
+		return null
 	var live := live_event_alerts()
 	var used_slots := {}
 	var oldest: Node = null
@@ -67,6 +72,7 @@ func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLay
 			break
 	if slot == -1: # every slot busy: drop the oldest alert and take its slot
 		slot = int(oldest.get_meta("slot", 0))
+		_log.i("Event alert (%s): all %d slots busy, evicting the oldest alert from slot %d" % [kind, EVENT_ALERT_MAX_SLOTS, slot])
 		oldest.queue_free()
 	_event_alert_seq += 1
 
@@ -85,6 +91,7 @@ func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLay
 	lb.modulate.a = 0.0
 	layer.add_child(lb)
 	add_child(layer)
+	_log.i("Event alert (%s) banner added in slot %d (%d other live): %s" % [kind, slot, live.size(), text])
 
 	# Fade in, hold, fade out, then free the whole layer.
 	RSOnScreen.fade_in_hold_out(lb, EVENT_ALERT_FADE, EVENT_ALERT_HOLD, EVENT_ALERT_FADE, layer)
@@ -93,5 +100,9 @@ func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLay
 	if live.is_empty():
 		event_alert_sfx_plays += 1
 		RS.play_sfx("", null, PackedStringArray(), EVENT_ALERT_SFX)
-	_log.i("Event alert (%s): %s" % [kind, text])
+		var player := RS.get_node_or_null(NodePath("sfx/" + EVENT_ALERT_SFX)) as AudioStreamPlayer
+		_log.i("Event alert (%s) sfx '%s' play called: %s" % [kind, EVENT_ALERT_SFX,
+			"player not found" if player == null else "playing=%s" % player.playing])
+	else:
+		_log.i("Event alert (%s) sfx skipped: %d alert(s) already live" % [kind, live.size()])
 	return layer
