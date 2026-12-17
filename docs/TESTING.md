@@ -970,6 +970,27 @@ windowed; run a window manager inside Xvfb to see the minimize take effect.
 Wayland (layer shell) and Windows still need a by-eye check (manual
 checklist).
 
+### Chaos mode frame-time benchmark
+
+`tests/chaos_bench.tscn` (wrapper `tests/run_chaos_bench.sh`, same isolation as
+`run_capture.sh`) measures frame time with many beans on a real display. It
+starts the overlay through Save & Start, prints a `BENCH baseline ...` line (no
+beans, no effects), then for each bean count spawns fake beans (same
+`RSBeansParam` as `RSCustom.spawn_fake_beans`, in waves of <= 100 straight into
+`RSPhysicsScene.add_image_bodies`, so the `!b` clamp of counts above 100 does
+not apply), turns on speed lines, snow and zero-G, settles and records:
+`BENCH beans=<n> bodies=<obj_count> frames=<k> avg_ms=.. p95_ms=.. max_ms=.. fps=.. phys_avg_ms=.. phys_max_ms=..`.
+Frame rate is uncapped unless `--capped`. `--chaos-capture=<png>` runs only the
+real chaos bundle and saves the viewport at 40 % of it. Under Xvfb GL is
+software (see the adapter in `BENCH_INFO`); run it in a real session for real
+numbers.
+
+```sh
+bash tests/run_chaos_bench.sh <godot>
+bash tests/run_chaos_bench.sh <godot> --counts=69,500,1200 --capture=/tmp/bench --capture-at=1200
+bash tests/run_chaos_bench.sh <godot> --chaos-capture=/tmp/chaos-before.png
+```
+
 ## Turning failures into GitHub issues
 
 Repo: **debugging-in-prod/ridiculous-stream-overlay**.
