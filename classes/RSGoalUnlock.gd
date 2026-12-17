@@ -23,7 +23,7 @@ class_name RSGoalUnlock
 ## effects over chaos_s() (CHAOS_S, 16 s), CHAOS_PLAN:
 ##   0 %   speed lines (speed_lines.gdshader, material built in code, click-through
 ##         layer; dense and fast, the noise-cut lines stay semi-transparent and
-##         the very centre stays clear) and the snow shader (RS.manadono_snow,
+##         the very center stays clear) and the snow shader (RS.manadono_snow,
 ##         made denser and faster with SNOW_BOOST, restored at the end;
 ##         let_it_snow is not used, it posts to chat), both until the end
 ##   0-32 %  CHAOS_BEANS fake beans (RSCustom.fake_beans_param, the cans of
@@ -105,7 +105,7 @@ const SNOW_BOOST := {
 ## no noise texture and no line_color, which renders an opaque black vignette.
 const SPEED_LINES_SHADER := "res://shaders/speed_lines.gdshader"
 ## Chaos tuning (GL Compatibility): white semi-transparent lines cut from the
-## noise, more spokes reaching further in and jumping faster; only the centre
+## noise, more spokes reaching further in and jumping faster; only the center
 ## (mask_size) stays clear. Before the chaos intensity pass it was alpha 0.55,
 ## count 1.5, density 0.45, falloff 0.15, mask 0.25 / 0.7, speed 10 (lines near
 ## the edges only, tuned by rendering).

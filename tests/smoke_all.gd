@@ -359,6 +359,7 @@ func _run() -> void:
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
 	_test_settings_retired_max_messages()
+	_test_thanks_position_spelling()
 	_test_settings_obs_port_invalid()
 	await _test_config_warning_band()
 	_test_config_top_edge()
@@ -1192,6 +1193,115 @@ func _retired_settings_differs(s: RSSettings, values: Dictionary, skip: String) 
 		if var_to_str(s.get(key)) != var_to_str(str_to_var(values[key])):
 			out.append(key)
 	return out
+
+
+## US spelling "center" (the British spelling was replaced everywhere). The
+## config window's position option reads "Bottom center" / "Lower right" and no
+## text the window shows (titles, labels, buttons, placeholders, tooltips,
+## option items) has the British spelling; neither has any project source, scene,
+## test or doc file outside addons/ and lib/ (third-party code).
+## Settings: the label text was never stored. RSSettings.thanks_position holds
+## the preset key ("bottom_center" / "lower_right", RSThanks.PRESETS), spelled
+## "center" in every release, so nothing needs migrating. Old-format
+## settings.tres probes (no thanks_position key, as written before the thanks
+## banner existed; each preset key; a hand-typed British-spelled key that no
+## release wrote) load to the same preset, the same option index and label
+## (the expression win_config uses to select it) and the same screen region,
+## and keep the other value they hold. Temp file in the smoke data dir, removed
+## afterwards; RS.settings and settings.tres are not touched.
+func _test_thanks_position_spelling() -> void:
+	_begin()
+	const NAME := "thanks_position_spelling"
+	# Built at run time so the source scan below doesn't find this file.
+	var british := "cent" + "re"
+	var wc: RSWinConfig = RS.win_config
+	var opt: OptionButton = wc.opt_thanks_position
+	var labels_ok: bool = opt != null and opt.item_count == RSThanks.PRESETS.size() \
+		and opt.get_item_text(0) == "Bottom center" and opt.get_item_text(1) == "Lower right"
+
+	# Every text the config window shows, internal children included.
+	var ui_hits := PackedStringArray()
+	var stack: Array[Node] = [wc]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		stack.append_array(n.get_children(true))
+		var texts := PackedStringArray()
+		for prop: StringName in [&"text", &"placeholder_text", &"tooltip_text", &"title"]:
+			var v: Variant = n.get(prop)
+			if v is String:
+				texts.append(v)
+		if n is OptionButton:
+			for i in (n as OptionButton).item_count:
+				texts.append((n as OptionButton).get_item_text(i))
+		for t: String in texts:
+			if t.to_lower().contains(british):
+				ui_hits.append("%s: '%s'" % [wc.get_path_to(n), t])
+
+	# Project files (not addons/ or lib/, third-party code).
+	var src_hits := PackedStringArray()
+	var scanned := 0
+	var exts: Array[String] = ["gd", "tscn", "tres", "md", "godot", "sh", "ps1", "cfg"]
+	var todo: Array[String] = ["res://classes", "res://instances", "res://tests", "res://test", "res://docs",
+		"res://shaders", "res://godot-patches"]
+	var files: Array[String] = ["res://RSMain.gd", "res://README.md", "res://ROADMAP.md", "res://CLAUDE.md",
+		"res://LINUX.md", "res://project.godot"]
+	while not todo.is_empty():
+		var dir_path: String = todo.pop_back()
+		var d := DirAccess.open(dir_path)
+		if d == null:
+			continue
+		for sub in d.get_directories():
+			if not sub.begins_with("."):
+				todo.append(dir_path.path_join(sub))
+		for f in d.get_files():
+			if f.get_extension() in exts:
+				files.append(dir_path.path_join(f))
+	for f in files:
+		if not FileAccess.file_exists(f):
+			continue
+		scanned += 1
+		var lines := FileAccess.get_file_as_string(f).split("\n")
+		for i in lines.size():
+			if lines[i].to_lower().contains(british):
+				src_hits.append("%s:%d" % [f, i + 1])
+
+	# Old-format settings files: [thanks_position value text ("" = key absent), expected preset].
+	var probes: Array = [
+		["", RSThanks.PRESET_BOTTOM_CENTER],
+		['"bottom_center"', RSThanks.PRESET_BOTTOM_CENTER],
+		['"lower_right"', RSThanks.PRESET_LOWER_RIGHT],
+		['"bottom_%s"' % british, RSThanks.PRESET_BOTTOM_CENTER],
+	]
+	var path := ProjectSettings.globalize_path("user://smoke_thanks_position_spelling.tres")
+	if not _in_smoke_dir(path):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		return
+	var vp := get_viewport().get_visible_rect().size
+	var probe_bad := PackedStringArray()
+	for p: Array in probes:
+		var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
+			+ '[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]\n\n' \
+			+ '[resource]\nscript = ExtResource("1_rsset")\napp_scale = 1.25\n'
+		if p[0] != "":
+			text += "thanks_position = %s\n" % p[0]
+		_write_test_file(path, text)
+		var s := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+		var preset: String = RSThanks.preset_or_default(s.thanks_position) if s != null else "<not loaded>"
+		var index: int = maxi(RSThanks.PRESETS.find(preset), 0)
+		var want_index: int = RSThanks.PRESETS.find(p[1])
+		var label: String = opt.get_item_text(index) if opt != null else "<no option>"
+		var ok: bool = s != null and is_equal_approx(s.app_scale, 1.25) and preset == p[1] and index == want_index \
+			and opt != null and label == opt.get_item_text(want_index) \
+			and RSThanks.region(preset, vp) == RSThanks.region(p[1], vp)
+		if not ok:
+			probe_bad.append("%s -> %s (index %d '%s', expected %s)" % [p[0] if p[0] != "" else "<absent>", preset, index, label, p[1]])
+		s = null
+	_remove_test_file(path)
+	var cleaned: bool = not FileAccess.file_exists(path)
+
+	_report(NAME, labels_ok and ui_hits.is_empty() and scanned > 50 and src_hits.is_empty() and probe_bad.is_empty() and cleaned,
+		"labels_ok=%s ui_hits=[%s] files_scanned=%d src_hits=[%s] probes_bad=[%s] cleaned=%s" % [
+		labels_ok, "; ".join(ui_hits), scanned, ", ".join(src_hits), "; ".join(probe_bad), cleaned])
 
 
 ## An empty or invalid OBS port field keeps the previous port and doesn't mark
@@ -2467,7 +2577,7 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 			var r := Rect2(root.position, root.size * root.scale)
 			# 2.4x base size (200x90, margin 24), then shrunk to fit the viewport.
 			# The inset to the top/right edges is the margin or, where it reaches
-			# further, the win back-light's overflow (1.6x the panel, centred):
+			# further, the win back-light's overflow (1.6x the panel, centered):
 			# (144, 64.8) at fit 1. Same inset on a loss, so the panel doesn't jump.
 			var base := Vector2(200.0, 90.0) * 2.4
 			var base_margin := 24.0 * 2.4
