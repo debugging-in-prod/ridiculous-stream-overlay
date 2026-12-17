@@ -178,7 +178,8 @@ Prerequisites for the laser stress run:
 - Not on co1n: see the warning above about its Flatpak build.
 
 Options (environment variables):
-- `SMOKE_TIMEOUT`: watchdog in seconds, default 90.
+- `SMOKE_TIMEOUT`: watchdog in seconds, default 150 (`run_smoke.ps1` and
+  `run_upgrade.sh` still default to 90).
 - `SMOKE_LOG`: log path. By default a temp file, whose path is printed.
 - `SMOKE_KEEP_DATA=1`: keep the throwaway data dir.
 
