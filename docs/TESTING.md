@@ -313,7 +313,7 @@ empty `redirect_url` stops `RSTwitcher.start()` and its empty
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after both saves (new fields may be added); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 06 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 05. |
 | 07 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
@@ -796,6 +796,24 @@ the event consumers are not bound there yet.
   "Connects when the overlay starts.", "Connected." or "Connecting...".
   `config_window` now reads the relay status from the device token field's
   tooltip and expects the button text "Connect with Twitcher".
+- `discord_url_config` (runs right after `config_twitch_button`, before
+  `config_shown_once`, on the shown window): the "Discord invite" field
+  (`ln_discord_url`, `RSSettings.discord_url`) shows the default link on a clean
+  data dir and sits with the device token in the two-column `gc_fields` grid;
+  Enter trims and saves it (`settings.tres` re-read from disk: the new value,
+  the other values unchanged); blank is saved as blank; `discard_unsaved` drops
+  an unsaved edit and `_take_discord_url` (the primary button's save) takes
+  one; then the default is put back. The window keeps its size and
+  `natural_height` throughout and no shown resize is recorded (and
+  `config_shown_once` checks the whole run after it); the grid's minimum width
+  fits the window. The detail prints `grid_h` against `old_caption_layout_h`
+  (token caption line + separation + token field), i.e. how much taller the
+  window was created because of the field.
+- `discord_url_old_settings`: a probe `settings.tres` in the smoke data dir
+  written without `discord_url` (older format) loads with every value it holds
+  and the default link; saved and re-read it keeps them all plus the new
+  value. The real boot path is `upgrade_preserve` (`discord_url_default`,
+  `discord_url_save_preserves`).
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
   the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render

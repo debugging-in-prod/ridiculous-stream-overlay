@@ -124,6 +124,19 @@ Shipped (merged to `main`):
   tiers (e.g. a bigger effect for 7-7-7), a settings/dashboard page for the
   slots options (bet, payout, unit name live in nivek), and an optional
   channel-point reward that buys currency.
+- Configurable `!discord` link (feat/discord-url): "Discord invite" field in
+  the config window, stored as `RSSettings.discord_url` in `settings.tres`.
+  Default `https://discord.gg/4YhKaHkcMb` (the link that was hard-coded), so
+  existing installs, including a `settings.tres` without the key, keep
+  posting the same link; no migration needed. Blank turns `!discord` off (no
+  chat reply, no sound) so another streamer can stop advertising Kevin's
+  server. The field shares a two-column grid with the device token, whose
+  caption used to take a line of its own, so the window is created only about
+  one field-minus-label height taller and is never resized for it while
+  shown. Overlay-only: nivek holds `!discord` back on the overlay. Smoke checks
+  `discord_url_config`, `discord_url_old_settings`, `discord_command`;
+  upgrade checks `discord_url_default`, `discord_url_save_preserves`.
+  Follow-up: look at the field on Windows and Wayland by eye.
 
 Known issues:
 
@@ -141,7 +154,7 @@ Known issues:
 - Rapier prints warnings on Godot 4.6.3. Not investigated.
 - Some generic-path behaviour is still channel-specific: hardcoded OBS source
   and scene names in `NoOBSWS` and `RSCustom` (only active once the OBS module
-  is re-enabled), and ungated chat commands such as `!discord`, `!mika`,
+  is re-enabled), and ungated chat commands such as `!mika`,
   `!scawy`, `!irad`, `!pandano`, `!toggle_music`.
 - A few features are Windows-only (Brave history reward, the floating-menu
   "test" button, which shells out to PowerShell).
@@ -243,7 +256,8 @@ Done when:
 
 Done so far: follow/raid/sub banners (PR #17), chat notification burst (smoke
 check `chat_notification`), Kevin-specific triggers gated off by default
-(PR #18).
+(PR #18), `!discord` link configurable in the config window (blank turns it
+off; feat/discord-url).
 
 Remaining work items:
 - Decide whether the chat panel (`instances/pnl_chat.gd`) should be visible by
