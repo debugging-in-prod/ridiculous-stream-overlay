@@ -3429,6 +3429,7 @@ func _test_paid_drop_forget() -> void:
 	c.jumpscare_seconds_override = 0.2
 	var dropped0: int = q.dropped
 	var released0: int = c.paid_released
+	var dup0: int = c.paid_duplicates
 	var pu := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1,
 		"user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
 
