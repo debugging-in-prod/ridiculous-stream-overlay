@@ -37,9 +37,19 @@ const SLOTS_TEST_SCALE := 0.2
 class SmokeLogger extends Logger:
 	var _mutex := Mutex.new()
 	var _errors: PackedStringArray = []
+	## While true, every error and warning (engine or script, with or without a
+	## backtrace) and every error message logged on the main thread is also kept
+	## in _all (settings_retired_max_messages: a load must log nothing).
+	var capture_all := false
+	var _all: PackedStringArray = []
 
 	func _log_error(function: String, file: String, line: int, code: String, rationale: String,
 			_editor_notify: bool, error_type: int, script_backtraces: Array[ScriptBacktrace]) -> void:
+		if capture_all and OS.get_thread_caller_id() == OS.get_main_thread_id():
+			_mutex.lock()
+			_all.append("%s %s:%d %s (%s)" % ["WARNING" if error_type == ERROR_TYPE_WARNING else "ERROR",
+				file, line, rationale if not rationale.is_empty() else code, function])
+			_mutex.unlock()
 		if error_type == ERROR_TYPE_WARNING:
 			return
 		# Only errors caused by game code: GDScript errors, or engine errors that
@@ -55,8 +65,18 @@ class SmokeLogger extends Logger:
 		_errors.append("%s %s (%s)" % [where, msg, function])
 		_mutex.unlock()
 
-	func _log_message(_message: String, _error: bool) -> void:
-		pass
+	func _log_message(message: String, error: bool) -> void:
+		if capture_all and error and OS.get_thread_caller_id() == OS.get_main_thread_id():
+			_mutex.lock()
+			_all.append("MESSAGE " + message.strip_edges())
+			_mutex.unlock()
+
+	func take_all() -> PackedStringArray:
+		_mutex.lock()
+		var out := _all.duplicate()
+		_all.clear()
+		_mutex.unlock()
+		return out
 
 	func take() -> PackedStringArray:
 		_mutex.lock()
@@ -298,6 +318,7 @@ func _run() -> void:
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
+	_test_settings_retired_max_messages()
 	_test_settings_obs_port_invalid()
 	await _test_config_warning_band()
 	_test_config_top_edge()
@@ -926,6 +947,95 @@ func _test_settings_tmp_fallback_only() -> void:
 		"same_or_newer_tmp->%s(same_mtime=%s) newer_tmp->%s(newer=%s) truncated_tmp->%s(loads=%s) main_only->%s main_not_settings->%s(cached=%s) tmp_only->%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
 		same, same_mtime, newer, tmp_is_newer, truncated, truncated_loads, main_only, main_not_settings, cached,
 		tmp_only, main_saved and tmp_saved, tmp_removed and main_removed, untouched, restored, in_smoke_dir])
+
+
+## An old settings.tres still holding the retired max_messages_in_chat (removed
+## from RSSettings in M1.5) next to other non-default values: it loads as
+## RSSettings with no error or warning logged on the main thread during the
+## load, every other value is kept, the property is gone from the script and the
+## loaded instance, and a save of it drops the key and keeps the rest (reloaded
+## from disk). Temp files in the smoke data dir, removed afterwards; RS.settings
+## and settings.tres are not touched. Loaded with ResourceLoader.load and
+## CACHE_MODE_IGNORE (the same loader RSLoader.load_settings uses, without its
+## cached-path reuse); the real boot path on such a file is covered by
+## upgrade_preserve (tests/upgrade_check.gd, retired_key_*).
+func _test_settings_retired_max_messages() -> void:
+	_begin()
+	const NAME := "settings_retired_max_messages"
+	const RETIRED := "max_messages_in_chat"
+	var path := ProjectSettings.globalize_path("user://smoke_retired_max_messages.tres")
+	var resaved_path := ProjectSettings.globalize_path("user://smoke_retired_max_messages_resaved.tres")
+	if not (_in_smoke_dir(path) and _in_smoke_dir(resaved_path)):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		return
+	# key -> value text, as an old release wrote them (non-default values only).
+	var values := {
+		"twitch_scopes": 'Array[String](["chat:read", "bits:read"])',
+		"app_scale": "1.25",
+		"kevin_channel_extras": "true",
+		"cheer_reward_title": '"Smoke Retired Cheer"',
+		"thanks_position": '"lower_right"',
+		"thanks_min_bits": "77",
+		"goal_bar_position": '"mid_left"',
+		RETIRED: "100",
+		"obs_websocket_port": "4466",
+	}
+	var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
+		+ '[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]\n\n' \
+		+ '[resource]\nscript = ExtResource("1_rsset")\n'
+	for key: String in values:
+		text += "%s = %s\n" % [key, values[key]]
+	_write_test_file(path, text)
+	var written: bool = FileAccess.get_file_as_string(path).contains("\n%s = 100\n" % RETIRED)
+
+	_logger.take_all()
+	_logger.capture_all = true
+	var res: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var loaded := res as RSSettings
+	var is_settings: bool = loaded != null
+
+	var script_props: Dictionary = {}
+	var script: Script = RSSettings
+	for p: Dictionary in script.get_script_property_list():
+		script_props[p.name] = true
+	var gone: bool = not script_props.has(RETIRED) and (loaded == null or (not (RETIRED in loaded) and loaded.get(RETIRED) == null))
+
+	var differs := _retired_settings_differs(loaded, values, RETIRED)
+	var resaved_ok := false
+	var dropped := false
+	var differs_after := PackedStringArray(["<not saved>"])
+	if is_settings and ResourceSaver.save(loaded, resaved_path) == OK:
+		resaved_ok = true
+		dropped = not FileAccess.get_file_as_string(resaved_path).contains(RETIRED)
+		differs_after = _retired_settings_differs(
+			ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings, values, RETIRED)
+	res = null
+	loaded = null
+	_remove_test_file(path)
+	_remove_test_file(resaved_path)
+	var cleaned: bool = not FileAccess.file_exists(path) and not FileAccess.file_exists(resaved_path)
+	var ok: bool = written and is_settings and logged.is_empty() and gone and differs.is_empty() \
+		and resaved_ok and dropped and differs_after.is_empty() and cleaned
+	_report(NAME, ok,
+		"written=%s loaded_as_RSSettings=%s logged_on_load=%d%s gone_from_RSSettings=%s differs=[%s] resaved=%s key_dropped_on_save=%s differs_after_save=[%s] cleaned=%s" % [
+		written, is_settings, logged.size(), "" if logged.is_empty() else " (first: %s)" % logged[0], gone,
+		", ".join(differs), resaved_ok, dropped, ", ".join(differs_after), cleaned])
+
+
+## Keys of `values` (except `skip`) whose value in `s` is not the one written.
+func _retired_settings_differs(s: RSSettings, values: Dictionary, skip: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	if s == null:
+		out.append("<not an RSSettings>")
+		return out
+	for key: String in values:
+		if key == skip:
+			continue
+		if var_to_str(s.get(key)) != var_to_str(str_to_var(values[key])):
+			out.append(key)
+	return out
 
 
 ## An empty or invalid OBS port field keeps the previous port and doesn't mark

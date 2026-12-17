@@ -6,7 +6,12 @@
 # RSO_UPGRADE_CASE selects what is checked:
 #   preserve    every fixture key is loaded, shown in the config window and
 #               still on disk with its fixture value after a debounced save and
-#               a close-request save (new fields may be added).
+#               a close-request save (new fields may be added). Retired keys
+#               (RETIRED_KEYS, fields removed from RSSettings on purpose) are
+#               the one exception: the fixture keeps them as the old-format
+#               proof, the file must still load as RSSettings without being
+#               quarantined, the key must be gone from the script, and the
+#               saves drop it from disk.
 #   corrupt     settings.tres is garbage text,
 #   wrong_type  settings.tres is a valid resource that is not an RSSettings:
 #               the save block is on, a backup copy exists with the same bytes,
@@ -32,6 +37,12 @@ const Isolation := preload("res://tests/test_isolation.gd")
 const FIXTURE_SETTINGS := "res://tests/fixtures/upgrade_v1/data/settings.tres"
 const BOOT_TIMEOUT_S := 20.0
 const CASES: Array[String] = ["preserve", "corrupt", "wrong_type"]
+## Fixture keys whose RSSettings field was removed on purpose. Old settings.tres
+## files still contain them; they are ignored on load and dropped on save. Every
+## other fixture key must still round-trip.
+## - max_messages_in_chat: never used (RSPnlChat.max_display_messages applies),
+##   removed in M1.5 (ROADMAP.md).
+const RETIRED_KEYS: Array[String] = ["max_messages_in_chat"]
 
 var _failures := 0
 var _count := 0
@@ -88,10 +99,23 @@ func _run(started: Array) -> void:
 
 
 func _check_preserve() -> void:
-	var expected := _fixture_values()
-	_report("fixture_parsed", expected.size() >= 15 and expected.has("client_secret"), "parsed %d keys from %s" % [expected.size(), FIXTURE_SETTINGS])
+	var fixture := _fixture_values()
+	# Split the fixture into retired keys (checked separately below) and the
+	# keys that must keep their value.
+	var expected := fixture.duplicate()
+	var retired: Dictionary = {}
+	for key in RETIRED_KEYS:
+		if expected.has(key):
+			retired[key] = expected[key]
+			expected.erase(key)
+	_report("fixture_parsed", expected.size() >= 15 and expected.has("client_secret"), "parsed %d keys from %s" % [fixture.size(), FIXTURE_SETTINGS])
 	var loader: RSLoader = RS.loader
 	_report("save_not_blocked", not loader.is_settings_save_blocked(), loader.settings_save_block_reason)
+	# The staged file (with the retired keys) loaded as RSSettings and was not
+	# treated as unreadable.
+	_report("not_quarantined", RS.settings is RSSettings and not loader.settings_quarantined and not loader.last_load_unreadable,
+		"settings=%s quarantined=%s unreadable=%s" % [RS.settings, loader.settings_quarantined, loader.last_load_unreadable])
+	_check_retired_loaded(retired)
 	var mem_bad := _diff(RS.settings, expected)
 	_report("loaded_in_memory", mem_bad.is_empty(), "differs: %s" % ", ".join(mem_bad))
 
@@ -116,6 +140,7 @@ func _check_preserve() -> void:
 	var new_field1: bool = after_debounce != null and after_debounce.thanks_min_bits == 7
 	_report("debounced_save_preserves", pending and flushed and new_field1 and bad1.is_empty(),
 		"pending=%s flushed=%s new_field_written=%s differs: %s" % [pending, flushed, new_field1, ", ".join(bad1)])
+	_report("retired_keys_dropped_debounced", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 
 	# Close-request save (window X / Alt+F4 path), invoked on RS directly so
 	# the test keeps running.
@@ -127,6 +152,7 @@ func _check_preserve() -> void:
 	var new_field2: bool = after_close != null and after_close.thanks_min_bits == 9
 	_report("close_request_save_preserves", flushed2 and new_field2 and bad2.is_empty(),
 		"flushed=%s new_field_written=%s differs: %s" % [flushed2, new_field2, ", ".join(bad2)])
+	_report("retired_keys_dropped_close", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# Both saves above went through tmp + rename. Boot-time saves are not counted.
 	var saves: int = loader.settings_saves_ok - saves0
@@ -167,6 +193,33 @@ func _check_blocked() -> void:
 	_report("file_unchanged", FileAccess.get_file_as_bytes(path) == at_boot, "settings.tres changed")
 	_report("no_tmp_written", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres was written")
 	print("UPGRADE saves_refused=%d" % loader.settings_saves_refused)
+
+
+## Retired keys: each is in the fixture (the old-format proof), absent from
+## RSSettings (script and loaded instance), and the file loaded anyway. One
+## "UPGRADE retired_key <name> ..." line per key names it in the log.
+func _check_retired_loaded(retired: Dictionary) -> void:
+	var script_props: Dictionary = {}
+	var script: Script = RSSettings
+	for p: Dictionary in script.get_script_property_list():
+		script_props[p.name] = true
+	for key in RETIRED_KEYS:
+		var in_fixture: bool = retired.has(key)
+		var gone: bool = not script_props.has(key) and not (key in RS.settings) and RS.settings.get(key) == null
+		print("UPGRADE retired_key %s fixture_value=%s in_fixture=%s gone_from_RSSettings=%s loaded_as_RSSettings=%s (ignored on load, not compared)" % [
+			key, retired.get(key, "<absent>"), in_fixture, gone, RS.settings is RSSettings])
+		_report("retired_key_in_fixture", in_fixture, "%s is not in %s; keep it there as the old-format proof" % [key, FIXTURE_SETTINGS])
+		_report("retired_key_gone", gone, "%s is still a property of RSSettings" % key)
+
+
+## Retired keys still written in the file at `path`.
+func _retired_on_disk(path: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var text := FileAccess.get_file_as_string(path)
+	for key in RETIRED_KEYS:
+		if text.contains("\n%s = " % key):
+			out.append(key)
+	return out
 
 
 # ============================== helpers =======================================
