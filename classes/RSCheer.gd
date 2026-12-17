@@ -175,7 +175,7 @@ func _cheer_run() -> void:
 		bounce.tween_method(func(t: float) -> void: spr.position.y = -height * absf(sin(t)),
 			phase, phase + PI, randf_range(CHEER_BOUNCE_PERIOD_MIN, CHEER_BOUNCE_PERIOD_MAX))
 
-	# SFX bus at 0 dB (RSSfx); not started when the applause couldn't be loaded.
+	# Effects bus at 0 dB (RSSfx); not started when the applause couldn't be loaded.
 	var player := RSSfx.spawn(layer, "sfx_cheer", _cheer_sfx, 0.0)
 	_log.i("Cheer: run %d (%.2f s, %d sprites)" % [cheer_plays, duration, holders.size()])
 

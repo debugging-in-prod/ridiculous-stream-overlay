@@ -14,6 +14,14 @@
 #               proof, the file must still load as RSSettings without being
 #               quarantined, the key must be gone from the script, and the
 #               saves drop it from disk.
+#               effects_volume_percent, absent from the fixture, loads as 100
+#               (slider 100 %, Effects bus at 0 dB); the slider is then moved to
+#               RESTART_EFFECTS_VOLUME and saved with the other values.
+#   restart     a second boot on the data the preserve case left (the wrapper
+#               runs it right after preserve, nothing restaged): every fixture
+#               value and the values preserve saved are loaded, the Effects
+#               volume is back at RESTART_EFFECTS_VOLUME (slider, readout and
+#               Effects bus applied at boot), the Notifications bus at 0 dB.
 #   corrupt     settings.tres is garbage text,
 #   wrong_type  settings.tres is a valid resource that is not an RSSettings:
 #               the save block is on, a backup copy exists with the same bytes,
@@ -38,7 +46,13 @@ extends Node
 const Isolation := preload("res://tests/test_isolation.gd")
 const FIXTURE_SETTINGS := "res://tests/fixtures/upgrade_v1/data/settings.tres"
 const BOOT_TIMEOUT_S := 20.0
-const CASES: Array[String] = ["preserve", "corrupt", "wrong_type"]
+const CASES: Array[String] = ["preserve", "restart", "corrupt", "wrong_type"]
+## "Effects volume" the preserve case saves and the restart case must load
+## (tests/run_upgrade.sh greps settings.tres for it too).
+const RESTART_EFFECTS_VOLUME := 37
+## What preserve writes on top of the fixture (restart checks them).
+const PRESERVE_THANKS_MIN_BITS := 9
+const PRESERVE_DISCORD := "https://discord.gg/fixtureUpgrade"
 ## Fixture keys whose RSSettings field was removed on purpose. Old settings.tres
 ## files still contain them; they are ignored on load and dropped on save. Every
 ## other fixture key must still round-trip.
@@ -95,6 +109,8 @@ func _run(started: Array) -> void:
 		"RSSettings.data_dir='%s' expected '%s'" % [RSSettings.data_dir, expected_dir])
 	if _case == "preserve":
 		await _check_preserve()
+	elif _case == "restart":
+		_check_restart()
 	else:
 		await _check_blocked()
 	_finish()
@@ -140,13 +156,26 @@ func _check_preserve() -> void:
 		and RS.settings.roulette_widget_enabled == true and wc.ck_roulette_widget.button_pressed
 	_report("roulette_widget_default", roulette_default, "fixture_has_key=%s roulette_widget_enabled=%s toggle=%s" % [
 		expected.has("roulette_widget_enabled"), RS.settings.roulette_widget_enabled, wc.ck_roulette_widget.button_pressed])
+	# effects_volume_percent is newer than the fixture format and not in it: it
+	# loads as 100 % (as loud as before), the slider shows it and the Effects bus
+	# was applied at 0 dB; the Notifications bus is at 0 dB too.
+	var fx_default: bool = not expected.has("effects_volume_percent") \
+		and not FileAccess.get_file_as_string(FIXTURE_SETTINGS).contains("effects_volume_percent") \
+		and RS.settings.effects_volume_percent == 100
+	_report("effects_volume_default", fx_default and _effects_volume_applied(100),
+		"fixture_has_key=%s effects_volume_percent=%s %s" % [expected.has("effects_volume_percent"),
+		RS.settings.effects_volume_percent, _effects_volume_state()])
 
 	var path := RSSettings.get_settings_filepath()
 	var saves0: int = loader.settings_saves_ok
 	# Real debounced save, through a UI handler. thanks_min_bits is newer than
 	# the fixture format and not in it: it proves the file was rewritten and
-	# that new fields sit next to the old ones.
+	# that new fields sit next to the old ones. The Effects volume slider is
+	# moved in the same burst (the restart case loads it back).
 	wc._on_sp_thanks_min_bits_changed(7)
+	wc.sl_effects_volume.value = RESTART_EFFECTS_VOLUME
+	var fx_live: bool = RS.settings.effects_volume_percent == RESTART_EFFECTS_VOLUME \
+		and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
 	var pending: bool = RS._settings_dirty
 	await _wait(RS.SETTINGS_SAVE_DELAY_S + 0.5)
 	var flushed: bool = not RS._settings_dirty
@@ -155,28 +184,35 @@ func _check_preserve() -> void:
 	var new_field1: bool = after_debounce != null and after_debounce.thanks_min_bits == 7
 	_report("debounced_save_preserves", pending and flushed and new_field1 and bad1.is_empty(),
 		"pending=%s flushed=%s new_field_written=%s differs: %s" % [pending, flushed, new_field1, ", ".join(bad1)])
+	var fx_saved: bool = after_debounce != null and after_debounce.effects_volume_percent == RESTART_EFFECTS_VOLUME
+	_report("effects_volume_saved", fx_live and fx_saved and bad1.is_empty(),
+		"applied_live=%s on_disk=%s other_values_differ: %s %s" % [fx_live,
+		str(after_debounce.effects_volume_percent) if after_debounce != null else "<no file>", ", ".join(bad1), _effects_volume_state()])
 	_report("retired_keys_dropped_debounced", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 
 	# Close-request save (window X / Alt+F4 path), invoked on RS directly so
 	# the test keeps running.
-	wc._on_sp_thanks_min_bits_changed(9)
+	wc._on_sp_thanks_min_bits_changed(PRESERVE_THANKS_MIN_BITS)
 	RS.notification(NOTIFICATION_WM_CLOSE_REQUEST)
 	var flushed2: bool = not RS._settings_dirty
 	var after_close := _reload(path)
 	var bad2 := _diff(after_close, expected)
-	var new_field2: bool = after_close != null and after_close.thanks_min_bits == 9
+	var new_field2: bool = after_close != null and after_close.thanks_min_bits == PRESERVE_THANKS_MIN_BITS
 	_report("close_request_save_preserves", flushed2 and new_field2 and bad2.is_empty(),
 		"flushed=%s new_field_written=%s differs: %s" % [flushed2, new_field2, ", ".join(bad2)])
 	_report("retired_keys_dropped_close", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	# The Discord invite field (Enter): written next to every fixture value.
-	const DISCORD := "https://discord.gg/fixtureUpgrade"
-	wc.ln_discord_url.text = DISCORD
+	wc.ln_discord_url.text = PRESERVE_DISCORD
 	wc.apply_discord_url()
 	var after_discord := _reload(path)
 	var bad3 := _diff(after_discord, expected)
-	var discord_written: bool = after_discord != null and after_discord.discord_url == DISCORD
+	var discord_written: bool = after_discord != null and after_discord.discord_url == PRESERVE_DISCORD
 	_report("discord_url_save_preserves", discord_written and bad3.is_empty(),
 		"discord_url_written=%s differs: %s" % [discord_written, ", ".join(bad3)])
+	# The Effects volume survived the two later saves (what the restart loads).
+	var fx_kept: bool = after_discord != null and after_discord.effects_volume_percent == RESTART_EFFECTS_VOLUME
+	_report("effects_volume_kept", fx_kept, "effects_volume_percent on disk=%s" % [
+		str(after_discord.effects_volume_percent) if after_discord != null else "<no file>"])
 	_report("retired_keys_dropped_discord", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# All three saves above went through tmp + rename. Boot-time saves are not counted.
@@ -218,6 +254,54 @@ func _check_blocked() -> void:
 	_report("file_unchanged", FileAccess.get_file_as_bytes(path) == at_boot, "settings.tres changed")
 	_report("no_tmp_written", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres was written")
 	print("UPGRADE saves_refused=%d" % loader.settings_saves_refused)
+
+
+## Second boot on what the preserve case saved (tests/run_upgrade.sh runs it
+## right after preserve, without restaging): the saved values are loaded and
+## the Effects volume is applied at boot. Nothing is saved here.
+func _check_restart() -> void:
+	var fixture := _fixture_values()
+	var expected := fixture.duplicate()
+	for key in RETIRED_KEYS:
+		expected.erase(key)
+	var loader: RSLoader = RS.loader
+	_report("restart_save_not_blocked", not loader.is_settings_save_blocked(), loader.settings_save_block_reason)
+	var bad := _diff(RS.settings, expected)
+	_report("restart_fixture_values", bad.is_empty(), "differs: %s" % ", ".join(bad))
+	var s: RSSettings = RS.settings
+	var preserve_ok: bool = s.thanks_min_bits == PRESERVE_THANKS_MIN_BITS and s.discord_url == PRESERVE_DISCORD
+	_report("restart_preserve_values", preserve_ok, "thanks_min_bits=%d discord_url_is_preserve_value=%s" % [
+		s.thanks_min_bits, s.discord_url == PRESERVE_DISCORD])
+	var fx_ok: bool = s.effects_volume_percent == RESTART_EFFECTS_VOLUME and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
+	_report("restart_effects_volume", fx_ok, "effects_volume_percent=%d %s" % [s.effects_volume_percent, _effects_volume_state()])
+
+
+## The "Effects volume" `pct` is in effect: slider and readout show it, the
+## Effects bus is at RSSfx.effects_db_for(pct) (muted only at 0), and the
+## Notifications bus is untouched (0 dB, not muted).
+func _effects_volume_applied(pct: int) -> bool:
+	var wc: RSWinConfig = RS.win_config
+	var fx := AudioServer.get_bus_index(RSSfx.EFFECTS_BUS)
+	var nt := AudioServer.get_bus_index(RSSfx.NOTIFICATIONS_BUS)
+	if wc.sl_effects_volume == null or fx == -1 or nt == -1:
+		return false
+	return roundi(wc.sl_effects_volume.value) == pct \
+		and wc.lb_effects_volume_value.text == RSWinConfig.effects_volume_text(pct) \
+		and RSSfx.effects_volume_percent == pct \
+		and is_equal_approx(AudioServer.get_bus_volume_db(fx), RSSfx.effects_db_for(pct)) \
+		and AudioServer.is_bus_mute(fx) == (pct == 0) \
+		and is_equal_approx(AudioServer.get_bus_volume_db(nt), 0.0) and not AudioServer.is_bus_mute(nt)
+
+
+func _effects_volume_state() -> String:
+	var wc: RSWinConfig = RS.win_config
+	var fx := AudioServer.get_bus_index(RSSfx.EFFECTS_BUS)
+	var nt := AudioServer.get_bus_index(RSSfx.NOTIFICATIONS_BUS)
+	return "slider=%s readout='%s' effects_bus=%s notifications_bus=%s" % [
+		str(wc.sl_effects_volume.value) if wc.sl_effects_volume != null else "<none>",
+		wc.lb_effects_volume_value.text if wc.lb_effects_volume_value != null else "<none>",
+		("%.2f dB mute=%s" % [AudioServer.get_bus_volume_db(fx), AudioServer.is_bus_mute(fx)]) if fx != -1 else "<missing>",
+		("%.2f dB mute=%s" % [AudioServer.get_bus_volume_db(nt), AudioServer.is_bus_mute(nt)]) if nt != -1 else "<missing>"]
 
 
 ## Retired keys: each is in the fixture (the old-format proof), absent from

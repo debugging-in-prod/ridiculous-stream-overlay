@@ -14,7 +14,10 @@
 #                         close-request save run, and every fixture value must still
 #                         be in settings.tres. settings.ini, auth.conf and
 #                         encryption_key.cfg must be byte-identical, the relay cursor
-#                         unchanged or advanced, no file deleted.
+#                         unchanged or advanced, no file deleted. Then a second boot
+#                         on that data (nothing restaged, upgrade_check.gd case
+#                         "restart") must load what the first one saved, including
+#                         the Effects volume (applied at boot).
 #   upgrade_corrupt       Same, but settings.tres is garbage text: it must stay
 #                         byte-identical, one backup copy with the same bytes must
 #                         exist, all saves are refused, the config window warns.
@@ -267,7 +270,8 @@ check_settings_rewritten() {
 		|| fail "expected >= 2 saves through tmp + rename, log says '${saves}'"
 	for line in 'client_id = "fixture-client-id-not-real"' 'client_secret = "fixture-client-secret-not-real"' \
 			'nivek_device_token = "fixture-device-token-not-real"' 'broadcaster_id = "000000001"' \
-			'kevin_channel_extras = true' 'thanks_min_bits = 9' 'discord_url = "https://discord.gg/fixtureUpgrade"'; do
+			'kevin_channel_extras = true' 'thanks_min_bits = 9' 'discord_url = "https://discord.gg/fixtureUpgrade"' \
+			'effects_volume_percent = 37'; do
 		grep -qxF "$line" "$f" || fail "saved settings.tres lacks: ${line%% =*}"
 	done
 	compgen -G "$SETTINGS_DIR/settings.tres.unreadable-*" >/dev/null && fail "a backup was written for a readable file"
@@ -392,6 +396,26 @@ boot_case() {
 case_preserve() {
 	boot_case "$FIXTURE/data/settings.tres" preserve
 	check_settings_rewritten
+	restart_boot
+}
+
+# restart_boot: a second boot on the data the preserve boot left (nothing
+# restaged, no import): upgrade_check.gd's "restart" case checks that what was
+# saved is loaded and the Effects volume is applied at boot.
+restart_boot() {
+	local start rc
+	export RSO_UPGRADE_CASE=restart
+	start=$(( $(log_lines) + 1 ))
+	with_watchdog "$TIMEOUT" run_godot --headless --path "$REPO" "$SCENE"
+	rc=$?
+	if (( rc == 124 )); then echo "run_upgrade: FAIL (restart boot timed out after ${TIMEOUT}s)"; exit 124; fi
+	(( $(count_from "$start" '^UPGRADE_OK$') > 0 )) || fail "restart boot: UPGRADE_OK not found, godot exit code $rc"
+	(( rc == 0 )) || fail "restart boot: UPGRADE_OK printed but godot exited $rc"
+	check_no_script_errors "$start" "the restart boot"
+	check_user_files
+	grep -qxF 'effects_volume_percent = 37' "$SETTINGS_DIR/settings.tres" \
+		|| fail "settings.tres lost the Effects volume after the restart boot"
+	echo "run_upgrade: restart boot loaded the saved settings (Effects volume 37 %)"
 }
 
 case_blocked() {

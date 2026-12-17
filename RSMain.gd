@@ -117,6 +117,17 @@ var main_window_hold: String = HOLD_NONE
 var main_window_held := false
 
 # ================================ INIT ========================================
+# Audio buses (RSSfx): before any child enters the tree, so every scene player
+# (rs_main.tscn and the scenes under it) and every player created later is
+# checked: one on Master or an unknown bus goes to the Effects bus, which the
+# "Effects volume" slider scales. Notification sounds name the Notifications
+# bus in their .tscn and are left alone.
+func _enter_tree() -> void:
+	RSSfx.ensure_buses()
+	if not get_tree().node_added.is_connected(RSSfx.assign_default_bus):
+		get_tree().node_added.connect(RSSfx.assign_default_bus)
+
+
 func _ready() -> void:
 	# RSBoot (the first autoload) found a stale or missing import cache and is
 	# repairing it and restarting, or quitting with an error: do nothing (no
@@ -135,6 +146,8 @@ func _ready() -> void:
 	_tmr_settings_save.timeout.connect(_flush_settings_save)
 	add_child(_tmr_settings_save)
 	load_settings()
+	# The saved "Effects volume" (100 % for a settings.tres without the key).
+	RSSfx.set_effects_volume(settings.effects_volume_percent)
 	await welcome_panel_check()
 	
 	setup_mouse_passthrough()

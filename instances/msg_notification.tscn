@@ -56,3 +56,4 @@ explosiveness = 0.81
 [node name="sfx" type="AudioStreamPlayer" parent="."]
 stream = ExtResource("2_plkef")
 autoplay = true
+bus = &"Notifications"

@@ -66,5 +66,6 @@ scale = Vector2(0.148437, 0.148437)
 texture = ExtResource("3_cutpc")
 
 [node name="sfx_alert" type="AudioStreamPlayer" parent="."]
+bus = &"Effects"
 
 [connection signal="pressed" from="vb/btn_kill" to="." method="_on_btn_kill_pressed"]

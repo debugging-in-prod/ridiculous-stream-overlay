@@ -7,10 +7,13 @@ class_name RSEventAlerts
 static var _log: TwitchLogger = TwitchLogger.new(&"RSEventAlerts")
 
 # Follow / raid / sub alert (see show_event_alert): a text banner at the top of
-# the screen plus the existing sfx/discord sound. Independent of the "Names on
+# the screen plus the discord notification sound. Independent of the "Names on
 # screen" toggle; gated by RS.settings.event_alerts_enabled.
 const EVENT_ALERT_GROUP := &"rs_event_alert"
-const EVENT_ALERT_SFX := "discord" # node name under RSMain's %sfx
+# Node name under RSMain's %sfx: same sound as sfx/discord, but its own player on
+# the Notifications bus, so the "Effects volume" slider never quiets it (the
+# !d / !discord commands keep sfx/discord, on the Effects bus).
+const EVENT_ALERT_SFX := "event_alert"
 const EVENT_ALERT_LAYER := 100 # above panels, below JumpscareLayer (128)
 const EVENT_ALERT_FONT_SIZE := 64
 const EVENT_ALERT_TOP := 80.0
