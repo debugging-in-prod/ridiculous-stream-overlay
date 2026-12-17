@@ -230,8 +230,9 @@ cd rso-verify
 tests/verify_isolation.sh /path/to/godot
 ```
 
-CI (`.github/workflows/ci.yml`, job `overlay-tests`) runs it on every pull
-request and push to `main` with the official Godot 4.6.1 Linux build
+CI (`.github/workflows/ci.yml`, job `overlay-tests`) runs it on pull
+requests targeting `main` (when opened, updated with new commits or
+reopened; not on pushes) with the official Godot 4.6.1 Linux build
 (sha256-checked, cached), a throwaway `HOME`/`XDG_*`, no secrets, after a
 headless import. On failure it prints the end of each step log.
 
