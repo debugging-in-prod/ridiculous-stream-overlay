@@ -313,7 +313,7 @@ empty `redirect_url` stops `RSTwitcher.start()` and its empty
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 06 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 05. |
 | 07 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
@@ -456,6 +456,45 @@ data.
   (garbage text) or missing. `RS.settings` is untouched and `save_settings`
   restores the file. The save-side rename retry
   is not covered: forcing the move to fail behaves differently per OS.
+- `settings_retired_max_messages`: an old-format `settings.tres` written to a
+  temp file in the throwaway data dir, holding the retired
+  `max_messages_in_chat = 100` between other non-default values, is loaded
+  with `ResourceLoader.load(..., CACHE_MODE_IGNORE)`. It must load as
+  `RSSettings` with no error or warning logged on the main thread during the
+  load (the smoke logger's `capture_all`, which also sees warnings and engine
+  messages without a script backtrace), keep every other value, have no
+  `max_messages_in_chat` property (script or instance), and a save of it must
+  drop the key and reload with the same values. `RS.settings` and
+  `settings.tres` are not touched; the boot path on such a file is
+  `upgrade_preserve`.
+- `user_list_no_summary`: re-runs the launch populate of the settings user
+  list (`pnl_rs_user_list.populate_user_button_list`, which sorts with
+  `sort_by_points`) with three in-memory users and `RS.summary_mng.summary`
+  set to null, as it is before "Save & Start Overlay". No error may be logged
+  (no "Invalid access to property or key 'user_interactions' on a base object
+  of type 'Nil'"), `get_user_current_interactions` returns null, and
+  `sort_by_points`/`sort_by_messages` compare everyone as equal (zero). Then,
+  with a test summary, `get_user_current_interactions` returns
+  `summary.user_interactions.get(user_id, null)` as before and the sorts use
+  the points and messages as before. Restores the summary, the known users
+  and the list. No saved user files are read or written.
+- `chat_context_menu` (after `menu_panel_toggles`): the chat panel's
+  `%context_menu_chat` (`instances/objects/context_menu_chat.tscn`, a
+  `PopupMenu`) must not be saved as `visible = true` (file text, and a fresh
+  instance not in the tree is hidden), must be hidden when the smoke script's
+  `_ready` runs and must not have been shown before the check. It then shows
+  the chat panel and opens the menu twice through the real path (a chat entry
+  wired like `RSPnlChat.put_chat_entry`, sent a left-button release on its
+  username label, so `_on_chat_entry_username_pressed` populates it and calls
+  `popup_on_parent`): visible, with the four `ContextMenuChat.Items` (text and
+  icon) and the pressed user; after `hide()` it is hidden and `popup_hide`
+  fired. No error may be logged during the opens and hides (`capture_all`;
+  warnings are counted in the detail, not failed). No item is pressed (no
+  Twitch calls). Restores the hidden, empty menu and the chat panel's
+  visibility. Headless runs embed the popup in the root viewport, so this
+  can't reproduce a Wayland startup error; it only proves the scene no longer
+  asks for the popup to be shown when it enters the tree, and that the menu
+  still opens and closes.
 - `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
   for the check only (in smoke the cheer source is twitcher) and feeds anonymous
   relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the

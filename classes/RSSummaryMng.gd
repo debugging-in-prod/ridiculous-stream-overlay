@@ -181,7 +181,10 @@ func has_current_user(user_id: int) -> bool:
 	return summary.user_interactions.has(user_id)
 
 
+## null when no summary is loaded yet (before "Save & Start Overlay") or when
+## the user has no entry in it.
 func get_user_current_interactions(user_id: int) -> RSUser.Interactions:
+	if not summary: return null
 	return summary.user_interactions.get(user_id, null)
 #endregion
 

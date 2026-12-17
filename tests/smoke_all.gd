@@ -37,9 +37,19 @@ const SLOTS_TEST_SCALE := 0.2
 class SmokeLogger extends Logger:
 	var _mutex := Mutex.new()
 	var _errors: PackedStringArray = []
+	## While true, every error and warning (engine or script, with or without a
+	## backtrace) and every error message logged on the main thread is also kept
+	## in _all (settings_retired_max_messages: a load must log nothing).
+	var capture_all := false
+	var _all: PackedStringArray = []
 
 	func _log_error(function: String, file: String, line: int, code: String, rationale: String,
 			_editor_notify: bool, error_type: int, script_backtraces: Array[ScriptBacktrace]) -> void:
+		if capture_all and OS.get_thread_caller_id() == OS.get_main_thread_id():
+			_mutex.lock()
+			_all.append("%s %s:%d %s (%s)" % ["WARNING" if error_type == ERROR_TYPE_WARNING else "ERROR",
+				file, line, rationale if not rationale.is_empty() else code, function])
+			_mutex.unlock()
 		if error_type == ERROR_TYPE_WARNING:
 			return
 		# Only errors caused by game code: GDScript errors, or engine errors that
@@ -55,8 +65,18 @@ class SmokeLogger extends Logger:
 		_errors.append("%s %s (%s)" % [where, msg, function])
 		_mutex.unlock()
 
-	func _log_message(_message: String, _error: bool) -> void:
-		pass
+	func _log_message(message: String, error: bool) -> void:
+		if capture_all and error and OS.get_thread_caller_id() == OS.get_main_thread_id():
+			_mutex.lock()
+			_all.append("MESSAGE " + message.strip_edges())
+			_mutex.unlock()
+
+	func take_all() -> PackedStringArray:
+		_mutex.lock()
+		var out := _all.duplicate()
+		_all.clear()
+		_mutex.unlock()
+		return out
 
 	func take() -> PackedStringArray:
 		_mutex.lock()
@@ -91,7 +111,25 @@ func _ready() -> void:
 	# config window while it is shown, from launch on (config_shown_once).
 	RS.win_config.size_changed.connect(_on_config_size_changed)
 	RS.win_config.visibility_changed.connect(_on_config_visibility_changed)
+	# chat_context_menu: the chat panel's context menu as the app left it at
+	# launch, and every time it is shown before the check opens it itself.
+	var chat_menu: PopupMenu = RS.pnl_chat.get_node("%context_menu_chat")
+	_chat_menu_startup_visible = chat_menu.visible
+	chat_menu.visibility_changed.connect(_on_chat_menu_visibility_changed)
 	_run.call_deferred()
+
+
+## chat_context_menu: %context_menu_chat.visible when this script's _ready ran
+## (after RS and the chat panel are ready, before any interaction).
+var _chat_menu_startup_visible := true
+## chat_context_menu: times the menu was shown from launch until the check
+## disconnects the counter (the check's own opens are not counted).
+var _chat_menu_shows_before_check := 0
+
+
+func _on_chat_menu_visibility_changed() -> void:
+	if RS.pnl_chat.get_node("%context_menu_chat").visible:
+		_chat_menu_shows_before_check += 1
 
 
 ## Size changes of the config window while it was shown, as [from, to]
@@ -300,6 +338,7 @@ func _run() -> void:
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
+	_test_settings_retired_max_messages()
 	_test_settings_obs_port_invalid()
 	await _test_config_warning_band()
 	_test_config_top_edge()
@@ -311,6 +350,7 @@ func _run() -> void:
 	await _test_startup_start()
 	await _test_overlay_mode()
 	await _test_panels()
+	await _test_chat_context_menu(user)
 	await _test_eventsub_parse()
 
 	# --- Kevin's channel extras: off by default, gated triggers must stay silent ---
@@ -368,6 +408,7 @@ func _run() -> void:
 	await _test_event_alerts_gift_bomb()
 	await _test_alert_stop_streaming()
 	await _test_summary_start()
+	await _test_user_list_no_summary()
 
 	if zero_g_started:
 		await _test_zero_g_restored()
@@ -1029,6 +1070,95 @@ func _test_settings_tmp_fallback_only() -> void:
 		tmp_only, main_saved and tmp_saved, tmp_removed and main_removed, untouched, restored, in_smoke_dir])
 
 
+## An old settings.tres still holding the retired max_messages_in_chat (removed
+## from RSSettings in M1.5) next to other non-default values: it loads as
+## RSSettings with no error or warning logged on the main thread during the
+## load, every other value is kept, the property is gone from the script and the
+## loaded instance, and a save of it drops the key and keeps the rest (reloaded
+## from disk). Temp files in the smoke data dir, removed afterwards; RS.settings
+## and settings.tres are not touched. Loaded with ResourceLoader.load and
+## CACHE_MODE_IGNORE (the same loader RSLoader.load_settings uses, without its
+## cached-path reuse); the real boot path on such a file is covered by
+## upgrade_preserve (tests/upgrade_check.gd, retired_key_*).
+func _test_settings_retired_max_messages() -> void:
+	_begin()
+	const NAME := "settings_retired_max_messages"
+	const RETIRED := "max_messages_in_chat"
+	var path := ProjectSettings.globalize_path("user://smoke_retired_max_messages.tres")
+	var resaved_path := ProjectSettings.globalize_path("user://smoke_retired_max_messages_resaved.tres")
+	if not (_in_smoke_dir(path) and _in_smoke_dir(resaved_path)):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		return
+	# key -> value text, as an old release wrote them (non-default values only).
+	var values := {
+		"twitch_scopes": 'Array[String](["chat:read", "bits:read"])',
+		"app_scale": "1.25",
+		"kevin_channel_extras": "true",
+		"cheer_reward_title": '"Smoke Retired Cheer"',
+		"thanks_position": '"lower_right"',
+		"thanks_min_bits": "77",
+		"goal_bar_position": '"mid_left"',
+		RETIRED: "100",
+		"obs_websocket_port": "4466",
+	}
+	var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
+		+ '[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]\n\n' \
+		+ '[resource]\nscript = ExtResource("1_rsset")\n'
+	for key: String in values:
+		text += "%s = %s\n" % [key, values[key]]
+	_write_test_file(path, text)
+	var written: bool = FileAccess.get_file_as_string(path).contains("\n%s = 100\n" % RETIRED)
+
+	_logger.take_all()
+	_logger.capture_all = true
+	var res: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var loaded := res as RSSettings
+	var is_settings: bool = loaded != null
+
+	var script_props: Dictionary = {}
+	var script: Script = RSSettings
+	for p: Dictionary in script.get_script_property_list():
+		script_props[p.name] = true
+	var gone: bool = not script_props.has(RETIRED) and (loaded == null or (not (RETIRED in loaded) and loaded.get(RETIRED) == null))
+
+	var differs := _retired_settings_differs(loaded, values, RETIRED)
+	var resaved_ok := false
+	var dropped := false
+	var differs_after := PackedStringArray(["<not saved>"])
+	if is_settings and ResourceSaver.save(loaded, resaved_path) == OK:
+		resaved_ok = true
+		dropped = not FileAccess.get_file_as_string(resaved_path).contains(RETIRED)
+		differs_after = _retired_settings_differs(
+			ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings, values, RETIRED)
+	res = null
+	loaded = null
+	_remove_test_file(path)
+	_remove_test_file(resaved_path)
+	var cleaned: bool = not FileAccess.file_exists(path) and not FileAccess.file_exists(resaved_path)
+	var ok: bool = written and is_settings and logged.is_empty() and gone and differs.is_empty() \
+		and resaved_ok and dropped and differs_after.is_empty() and cleaned
+	_report(NAME, ok,
+		"written=%s loaded_as_RSSettings=%s logged_on_load=%d%s gone_from_RSSettings=%s differs=[%s] resaved=%s key_dropped_on_save=%s differs_after_save=[%s] cleaned=%s" % [
+		written, is_settings, logged.size(), "" if logged.is_empty() else " (first: %s)" % logged[0], gone,
+		", ".join(differs), resaved_ok, dropped, ", ".join(differs_after), cleaned])
+
+
+## Keys of `values` (except `skip`) whose value in `s` is not the one written.
+func _retired_settings_differs(s: RSSettings, values: Dictionary, skip: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	if s == null:
+		out.append("<not an RSSettings>")
+		return out
+	for key: String in values:
+		if key == skip:
+			continue
+		if var_to_str(s.get(key)) != var_to_str(str_to_var(values[key])):
+			out.append(key)
+	return out
+
+
 ## An empty or invalid OBS port field keeps the previous port and doesn't mark
 ## the settings dirty; a valid one is assigned.
 func _test_settings_obs_port_invalid() -> void:
@@ -1472,6 +1602,128 @@ func _test_panels() -> void:
 		ok = ok and toggled and restored
 		results.append("%s=%s" % [c[0], toggled and restored])
 	_report("menu_panel_toggles", ok, " ".join(results))
+
+
+## Opens the chat panel's context menu the way a username press does: a chat
+## entry wired as RSPnlChat.put_chat_entry wires it, sent a left-button release on
+## its username label. Returns the entry (in %vb_messages; the caller frees it).
+func _chat_menu_press_username(user: RSUser) -> EntryChatMessage:
+	var entry: EntryChatMessage = preload("res://instances/entries/entry_chat_message.tscn").instantiate()
+	entry.username_pressed.connect(RS.pnl_chat._on_chat_entry_username_pressed)
+	# No t_message: EntryChatMessage._ready returns early (no lookups, no badges).
+	RS.pnl_chat.get_node("%vb_messages").add_child(entry)
+	entry.user = user
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	entry._on_lb_username_gui_input(release)
+	return entry
+
+
+## Item ids of the menu in order, or the reason it is not populated as
+## ContextMenuChat.populate leaves it.
+func _chat_menu_items_problem(menu: ContextMenuChat, user: RSUser) -> String:
+	var want: Array = ContextMenuChat.Items.values()
+	var got: Array = []
+	for i: int in menu.item_count:
+		got.append(menu.get_item_id(i))
+	if got != want:
+		return "item ids %s, want %s" % [got, want]
+	for i: int in menu.item_count:
+		if menu.get_item_text(i).is_empty() or menu.get_item_icon(i) == null:
+			return "item %d has no text or icon" % i
+	if menu.user != user:
+		return "menu.user is not the pressed user"
+	return ""
+
+
+func _test_chat_context_menu(user: RSUser) -> void:
+	_begin()
+	const NAME := "chat_context_menu"
+	const SCENE := "res://instances/objects/context_menu_chat.tscn"
+	var chat: RSPnlChat = RS.pnl_chat
+	var menu: ContextMenuChat = chat.get_node("%context_menu_chat")
+	# Stop counting launch-time shows; the opens below are the check's own.
+	if menu.visibility_changed.is_connected(_on_chat_menu_visibility_changed):
+		menu.visibility_changed.disconnect(_on_chat_menu_visibility_changed)
+	var problems := PackedStringArray()
+
+	# --- the scene no longer saves the popup as visible ---
+	var f := FileAccess.open(SCENE, FileAccess.READ)
+	var scene_text := f.get_as_text() if f else ""
+	if scene_text.is_empty():
+		problems.append("cannot read %s" % SCENE)
+	elif scene_text.contains("visible = true"):
+		problems.append("%s still contains 'visible = true'" % SCENE)
+	var fresh: Node = load(SCENE).instantiate() # not added to the tree: the saved state only
+	var fresh_visible: bool = fresh.get("visible") == true
+	fresh.free()
+	if fresh_visible:
+		problems.append("a fresh instance of the scene is visible before entering the tree")
+
+	# --- startup, before any interaction ---
+	if _chat_menu_startup_visible:
+		problems.append("menu visible at startup")
+	if _chat_menu_shows_before_check > 0:
+		problems.append("menu shown %d time(s) before the check" % _chat_menu_shows_before_check)
+	if menu.visible:
+		problems.append("menu visible before the check opened it")
+
+	# --- open, hide, open again, hide (the chat panel shown, as when clicked) ---
+	var saved_chat_visible: bool = chat.visible
+	chat.visible = true
+	await get_tree().process_frame
+	var hides := [0]
+	var on_hide := func() -> void: hides[0] += 1
+	menu.popup_hide.connect(on_hide)
+	var entries: Array[EntryChatMessage] = []
+	_logger.take_all()
+	_logger.capture_all = true
+	for round_i: int in 2:
+		entries.append(_chat_menu_press_username(user))
+		await get_tree().process_frame
+		if not menu.visible:
+			problems.append("open %d: menu not visible after the username press" % (round_i + 1))
+		var items_problem := _chat_menu_items_problem(menu, user)
+		if not items_problem.is_empty():
+			problems.append("open %d: %s" % [round_i + 1, items_problem])
+		menu.hide()
+		await get_tree().process_frame
+		if menu.visible:
+			problems.append("hide %d: menu still visible" % (round_i + 1))
+		if hides[0] != round_i + 1:
+			problems.append("hide %d: popup_hide emitted %d time(s) in total" % [round_i + 1, hides[0]])
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var errors := PackedStringArray()
+	var warnings := 0
+	for line: String in logged:
+		if line.begins_with("WARNING"):
+			warnings += 1
+		else:
+			errors.append(line)
+	if not errors.is_empty():
+		problems.append("%d error(s) logged during open/hide, first: %s" % [errors.size(), errors[0]])
+
+	# --- restore: hidden, never-populated menu, chat panel as it was ---
+	menu.popup_hide.disconnect(on_hide)
+	if menu.visible:
+		menu.hide()
+	menu.clear(true)
+	menu.user = null
+	for e: EntryChatMessage in entries:
+		e.free()
+	chat.visible = saved_chat_visible
+	await get_tree().process_frame
+	if menu.visible or chat.visible != saved_chat_visible or menu.item_count != 0:
+		problems.append("not restored (menu.visible=%s chat.visible=%s items=%d)" % [menu.visible, chat.visible, menu.item_count])
+
+	_report(NAME, problems.is_empty(),
+		"scene_hidden=%s startup_hidden=%s opened_and_hidden_twice=%s errors=%d warnings=%d%s" % [
+		not fresh_visible and not scene_text.contains("visible = true"),
+		not _chat_menu_startup_visible and _chat_menu_shows_before_check == 0,
+		hides[0] == 2, errors.size(), warnings,
+		"" if problems.is_empty() else " | " + "; ".join(problems)])
 
 
 func _test_eventsub_parse() -> void:
@@ -3485,6 +3737,124 @@ func _test_summary_start() -> void:
 	var s = RS.summary_mng.summary
 	var ok: bool = s != null and s.stream_start > 0
 	_report("menu_summary_start", ok, "new summary stream_start=%s" % (s.stream_start if s else "<null>"))
+
+
+## user_list_no_summary: the settings user list (pnl_rs_user_list) is populated
+## at launch, by RSMain.start_everything -> pnl_settings.start -> reload_panels
+## -> pnl_rs_user_list.start -> populate_user_button_list, which sorts with
+## sort_by_points while RS.summary_mng.summary is still null (the summary only
+## loads on "Save & Start Overlay"). With known users that used to raise
+## "Invalid access to property or key 'user_interactions' on a base object of
+## type 'Nil'" in RSSummaryMng.get_user_current_interactions for every
+## comparison. The smoke data dir has no saved users, so the launch populate
+## sorted nothing; this re-runs the same populate with in-memory users and the
+## summary set back to null, then checks the values with a summary are the old
+## ones (summary.user_interactions.get(user_id, null)). Restores the summary,
+## the known users and the list afterwards.
+func _test_user_list_no_summary() -> void:
+	_begin()
+	const NAME := "user_list_no_summary"
+	const ID_A := 990000101 # global interactions, current entry in the test summary
+	const ID_B := 990000102 # global interactions, no current entry
+	const ID_C := 990000103 # no global interactions, no current entry
+	var lst = RS.pnl_settings.get_node("%pnl_twitch_user_list")
+	var mng: RSSummaryMng = RS.summary_mng
+	var saved_summary: RSSummaryMng.RSSummary = mng.summary
+	var saved_sort: Callable = lst.sort_func
+	var users: Array[RSUser] = []
+	for i: int in 3:
+		var u := RSUser.new()
+		u.user_id = [ID_A, ID_B, ID_C][i]
+		u.username = "rso_smoke_list_%d" % i
+		u.display_name = u.username
+		users.append(u)
+		RS.user_mng.known[u.user_id] = u
+		RS.user_mng.username_to_user_id[u.username] = u.user_id
+	users[0].global_interactions = RSUser.Interactions.new()
+	users[0].global_interactions.messages_count = 1 # 3 points
+	users[1].global_interactions = RSUser.Interactions.new()
+	users[1].global_interactions.messages_count = 5 # 15 points
+
+	# --- no summary: the launch path ---
+	mng.summary = null
+	_logger.take_all()
+	_logger.capture_all = true
+	lst.populate_user_button_list()
+	var entries: Dictionary = {}
+	for e: RSTwitchUserEntry in lst.entries_list:
+		if e.user.user_id in [ID_A, ID_B, ID_C]:
+			entries[e.user.user_id] = e
+	var listed: bool = entries.size() == 3 and lst.entries_list.size() >= 3
+	var nulls_ok := true
+	var pairs_zero := true
+	if listed:
+		for u: RSUser in users:
+			nulls_ok = nulls_ok and mng.get_user_current_interactions(u.user_id) == null \
+				and u.current_interactions == null \
+				and u.current_global_interactions == u.global_interactions
+		for x: int in [ID_A, ID_B, ID_C]:
+			for y: int in [ID_A, ID_B, ID_C]:
+				for asc: bool in [true, false]:
+					pairs_zero = pairs_zero and not lst.sort_by_points(entries[x], entries[y], asc) \
+						and not lst.sort_by_messages(entries[x], entries[y], asc)
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var errors := PackedStringArray()
+	var nil_access := 0
+	for line: String in logged:
+		if line.contains("'user_interactions'"):
+			nil_access += 1
+		if not line.begins_with("WARNING"):
+			errors.append(line)
+	var errs_no_summary := _logger.take() # script errors, checked here so they name this half
+
+	# --- with a summary: same values as before the guard ---
+	var test_summary := RSSummaryMng.RSSummary.new()
+	var inter_a := RSUser.Interactions.new()
+	inter_a.messages_count = 10 # 30 points; with global: 33
+	test_summary.user_interactions[ID_A] = inter_a
+	mng.summary = test_summary
+	var same_values := true
+	for u: RSUser in users:
+		same_values = same_values \
+			and mng.get_user_current_interactions(u.user_id) == test_summary.user_interactions.get(u.user_id, null)
+	same_values = same_values and mng.get_user_current_interactions(ID_A) == inter_a \
+		and mng.get_user_current_interactions(ID_B) == null and mng.get_user_current_interactions(ID_C) == null
+	var a_points: int = users[0].current_global_interactions.global_points if users[0].current_global_interactions else -1
+	var b_points: int = users[1].current_global_interactions.global_points if users[1].current_global_interactions else -1
+	var sort_with := false
+	if listed:
+		var ea: RSTwitchUserEntry = entries[ID_A]
+		var eb: RSTwitchUserEntry = entries[ID_B]
+		var ec: RSTwitchUserEntry = entries[ID_C]
+		sort_with = a_points == 33 and b_points == 15 \
+			and lst.sort_by_points(ea, eb, true) and not lst.sort_by_points(ea, eb, false) \
+			and not lst.sort_by_points(eb, ea, true) and lst.sort_by_points(eb, ea, false) \
+			and not lst.sort_by_points(ea, ec, true) and not lst.sort_by_points(ec, ea, false) \
+			and lst.sort_by_messages(ea, eb, true) and not lst.sort_by_messages(ea, ec, true) \
+			and users[2].current_global_interactions == null
+
+	# --- restore ---
+	mng.summary = saved_summary
+	for u: RSUser in users:
+		RS.user_mng.known.erase(u.user_id)
+		RS.user_mng.username_to_user_id.erase(u.username)
+	lst.populate_user_button_list()
+	if saved_sort.is_valid():
+		lst.sort_func = saved_sort
+	await get_tree().process_frame
+	var restored: bool = mng.summary == saved_summary
+	for e: RSTwitchUserEntry in lst.entries_list:
+		if e.user.user_id in [ID_A, ID_B, ID_C]:
+			restored = false
+
+	var ok: bool = listed and nulls_ok and pairs_zero and errors.is_empty() and nil_access == 0 \
+		and errs_no_summary.is_empty() and same_values and sort_with and restored
+	_report(NAME, ok,
+		"listed=%s null_without_summary=%s sort_all_zero=%s errors_no_summary=%d%s nil_user_interactions=%d same_values_with_summary=%s sort_with_summary=%s(a=%d b=%d) restored=%s" % [
+		listed, nulls_ok, pairs_zero, errors.size() + errs_no_summary.size(),
+		"" if errors.is_empty() and errs_no_summary.is_empty() else " (first: %s)" % (errors[0] if not errors.is_empty() else errs_no_summary[0]),
+		nil_access, same_values, sort_with, a_points, b_points, restored])
 
 
 func _test_menu_nuke() -> void:

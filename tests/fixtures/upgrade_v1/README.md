@@ -22,6 +22,10 @@ The settings keep the run offline without blanking anything in memory:
 `RSTwitcher.start()` stops; `nivek_relay_url` is `""`, so the relay is
 disabled even though a device token is set.
 
+`max_messages_in_chat = 42` is a retired key (removed from `RSSettings` in
+M1.5). It stays in the fixture on purpose as proof that an old file holding it
+still loads; `tests/upgrade_check.gd` lists it in `RETIRED_KEYS`.
+
 If a later release changes the settings format or location, add an
 `upgrade_v2` fixture in the old format instead of editing this one, and keep
 both cases in `tests/verify_isolation.sh`.

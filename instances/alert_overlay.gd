@@ -77,9 +77,3 @@ static func decorate_all_tags(text: String, prefix: String, suffix: String) -> S
 	regex.compile("\\}")
 	text = regex.sub(text, "}"+suffix, true)
 	return text
-
-
-#func _process(_d):
-	#progress_time_left.value = tmr_progress.time_left
-	#seconds_left.text = "%d"%tmr_progress.time_left
-	#progress_time_left_raid.value = tmr_progress.time_left
