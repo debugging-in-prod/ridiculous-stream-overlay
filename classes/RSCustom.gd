@@ -717,11 +717,9 @@ func laser(
 	RS.physic_scene.add_laser(angle)
 
 
-func spawn_fake_beans(
-			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
-			args: PackedStringArray = []
-		) -> void:
+## The plain fake bean look (cans, a random scale per call), shared by
+## spawn_fake_beans and RSGoalUnlock's chaos mode.
+static func fake_beans_param() -> RSBeansParam:
 	var fake_beans := RSBeansParam.new()
 	fake_beans.img_paths = ["can.png"]
 	fake_beans.sfx_paths = ["sfx_notification_discord.ogg"]
@@ -729,7 +727,16 @@ func spawn_fake_beans(
 	fake_beans.is_destroy = true
 	fake_beans.is_pickable = true
 	fake_beans.scale = randf_range(0.10, 0.25)
-	
+	return fake_beans
+
+
+func spawn_fake_beans(
+			_from_username: String = "",
+			_info: TwitchCommandInfo = null,
+			args: PackedStringArray = []
+		) -> void:
+	var fake_beans := fake_beans_param()
+
 	var count: int = 1
 	if !args.is_empty():
 		count = ceili( float(args[0]) )

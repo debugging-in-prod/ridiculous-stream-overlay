@@ -20,18 +20,29 @@ class_name RSGoalUnlock
 ## Both entries run one at a time through their own RSEffects.Queue
 ## ("goal_unlock"), each awaited to its end; the queue's watchdog calls
 ## stop_now() on a run that hangs. Chaos mode is a timed bundle of existing
-## effects over chaos_s() (CHAOS_S, 16 s):
-##   0 %   speed lines (speed_lines.gdshader, material built in code, click-through layer)
-##         and the snow shader (RS.manadono_snow; let_it_snow is not used, it
-##         posts to chat), both until the end; CHAOS_BEANS fake beans
-##         (RSCustom.spawn_fake_beans), cut to the room left under
-##         RSPhysicsScene.SHARD_BODIES_CAP
-##   15 %  zero-G (RSCustom.zero_g) for ZERO_G_SHARE of the bundle; gravity
-##         ramps back over the scene's own 5 s, so it is back about at the end
-##   30 / 55 / 80 %  shake (RSCustom.shake_bodies)
-## Physics steps are skipped (logged, last_skipped) while a nuke runs, while
-## the physics scene is closing, or without one. Snow already on (!snow) is left
-## alone and not hidden at the end.
+## effects over chaos_s() (CHAOS_S, 16 s), CHAOS_PLAN:
+##   0 %   speed lines (speed_lines.gdshader, material built in code, click-through
+##         layer; dense and fast, the noise-cut lines stay semi-transparent and
+##         the very centre stays clear) and the snow shader (RS.manadono_snow,
+##         made denser and faster with SNOW_BOOST, restored at the end;
+##         let_it_snow is not used, it posts to chat), both until the end
+##   0-32 %  CHAOS_BEANS fake beans (RSCustom.fake_beans_param, the cans of
+##         spawn_fake_beans) in bean_waves() waves of at most WAVE_MAX, one every
+##         4 % (0.64 s), one bean per BEAN_GAP_S per wave. The total is cut to the
+##         room left under RSPhysicsScene.SHARD_BODIES_CAP when the first wave
+##         runs, and no bean is added once obj_count reaches the cap
+##   10-90 %  a shake every 10 % (SHAKE_PULSES impulses of SHAKE_IMPULSE, 2.5x
+##         the !shake command's)
+##   15 %  zero-G (RSCustom.zero_g) until ZERO_G_END; 50 % a second zero-G pulse
+##         (two more kicks) whose gravity ramp lines up with the first, so gravity
+##         ramps back over the scene's own 5 s from ZERO_G_END (about the end)
+##   45 %  the physics scene's bottom fire (start_bottom_fire, the nuke's flames)
+##         for FIRE_SHARE of the bundle
+## Physics steps (beans, shakes, zero-G, fire) are skipped (logged, last_skipped)
+## while a nuke runs, while the physics scene is closing, or without one. Bean
+## waves and shake pulses already running stop on the same conditions; the
+## bundle's fire stops too (during a nuke it is left to the nuke's own fire).
+## Snow already on (!snow) is left alone: not boosted, not hidden at the end.
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSGoalUnlock")
 
@@ -48,33 +59,63 @@ const GATE := &"goal_unlock_effects_enabled"
 
 const CHAOS_S := 16.0
 const CELEBRATION_S := 5.0
-const CHAOS_BEANS := 69
-## Share of the bundle zero-G lasts (before the scene's 5 s gravity ramp).
-const ZERO_G_SHARE := 0.55
+## Total fake beans across the waves. Measured (tests/run_chaos_bench.sh, Linux,
+## llvmpipe, speed lines + snow + zero-G + shake): frame time collapses between
+## 1200 and 1600 beans; this is about 70 % of 1200.
+const CHAOS_BEANS := 840
+## Most beans one wave spawns (RSCustom.spawn_fake_beans' own limit for a count).
+const WAVE_MAX := 100
+## Real seconds between two beans of one wave (as spawn_fake_beans; not scaled).
+const BEAN_GAP_S := 0.03
+## Zero-G steps last until this share of the bundle (then the scene's 5 s ramp).
+const ZERO_G_END := 0.7
+## One shake: SHAKE_PULSES impulses of SHAKE_IMPULSE, SHAKE_GAP_S apart (the
+## !shake command is 10 impulses of 100, 0.05 s apart).
+const SHAKE_PULSES := 10
+const SHAKE_IMPULSE := 250.0
+const SHAKE_GAP_S := 0.05
+## The bottom fire's hold, as a share of the bundle (plus its 0.6 s in and out).
+const FIRE_SHARE := 0.25
+const FIRE_MIN_S := 0.5
 
 const STEP_SPEED_LINES := "speed_lines"
 const STEP_SNOW := "snow"
 const STEP_BEANS := "beans"
 const STEP_ZERO_G := "zero_g"
 const STEP_SHAKE := "shake"
-## [share of chaos_s(), step], in order.
+const STEP_FIRE := "fire"
+## [share of chaos_s(), step], in order. Every STEP_BEANS entry is one wave.
 const CHAOS_PLAN: Array = [
 	[0.0, STEP_SPEED_LINES], [0.0, STEP_SNOW], [0.0, STEP_BEANS],
-	[0.15, STEP_ZERO_G], [0.3, STEP_SHAKE], [0.55, STEP_SHAKE], [0.8, STEP_SHAKE],
+	[0.04, STEP_BEANS], [0.08, STEP_BEANS], [0.1, STEP_SHAKE], [0.12, STEP_BEANS],
+	[0.15, STEP_ZERO_G], [0.16, STEP_BEANS], [0.2, STEP_BEANS], [0.2, STEP_SHAKE],
+	[0.24, STEP_BEANS], [0.28, STEP_BEANS], [0.3, STEP_SHAKE], [0.32, STEP_BEANS],
+	[0.4, STEP_SHAKE], [0.45, STEP_FIRE], [0.5, STEP_ZERO_G], [0.5, STEP_SHAKE],
+	[0.6, STEP_SHAKE], [0.7, STEP_SHAKE], [0.8, STEP_SHAKE], [0.9, STEP_SHAKE],
 ]
+
+## Snow shader parameters chaos mode sets while it owns the snow (restored at
+## the end). rows / columns keep the material's 4:1 ratio, so flakes keep shape.
+const SNOW_BOOST := {
+	"rows": 32.0, "columns": 8.0, "vertical_scroll": 0.35,
+	"horizontal_scroll": 0.06, "wave_speed": 1.0,
+}
 
 ## The speed lines material is built in code: shaders/speed_lines.material has
 ## no noise texture and no line_color, which renders an opaque black vignette.
 const SPEED_LINES_SHADER := "res://shaders/speed_lines.gdshader"
-## Tuned by rendering (GL Compatibility): white semi-transparent lines only near
-## the screen edges; the centre stays clear so the streamer's game stays visible.
-const SPEED_LINES_COLOR := Color(1, 1, 1, 0.55)
-const SPEED_LINES_COUNT := 1.5
-const SPEED_LINES_DENSITY := 0.45
-const SPEED_LINES_FALLOFF := 0.15
-const SPEED_LINES_MASK_SIZE := 0.25
-const SPEED_LINES_MASK_EDGE := 0.7
-const SPEED_LINES_ANIM_SPEED := 10.0
+## Chaos tuning (GL Compatibility): white semi-transparent lines cut from the
+## noise, more spokes reaching further in and jumping faster; only the centre
+## (mask_size) stays clear. Before the chaos intensity pass it was alpha 0.55,
+## count 1.5, density 0.45, falloff 0.15, mask 0.25 / 0.7, speed 10 (lines near
+## the edges only, tuned by rendering).
+const SPEED_LINES_COLOR := Color(1, 1, 1, 0.7)
+const SPEED_LINES_COUNT := 2.0
+const SPEED_LINES_DENSITY := 0.75
+const SPEED_LINES_FALLOFF := 0.2
+const SPEED_LINES_MASK_SIZE := 0.15
+const SPEED_LINES_MASK_EDGE := 0.6
+const SPEED_LINES_ANIM_SPEED := 16.0
 ## Noise texture the lines are cut from (built-in NoiseTexture2D, no asset).
 const SPEED_LINES_NOISE_SIZE := 512
 const SPEED_LINES_NOISE_FREQ := 0.08
@@ -118,6 +159,11 @@ var thanks_suppressed := 0
 ## Steps the last bundle started / skipped ("<step>: <reason>").
 var last_steps := PackedStringArray()
 var last_skipped := PackedStringArray()
+## The last chaos bundle: the size given to each bean wave that ran, beans
+## actually added, and shake impulses applied.
+var last_wave_sizes := PackedInt32Array()
+var last_beans_spawned := 0
+var last_shake_pulses := 0
 
 var _gen := 0
 var _speed_layer: CanvasLayer
@@ -126,6 +172,13 @@ var _speed_mat: ShaderMaterial
 var _speed_noise: NoiseTexture2D
 # The snow was turned on by a bundle (so the bundle turns it off again).
 var _snow_owned := false
+# SNOW_BOOST keys -> the material's values before the boost (empty = not boosted).
+var _snow_saved: Dictionary = {}
+# The bundle's own bottom fire (RSPhysicsScene.start_bottom_fire), null if none.
+var _fire_tween: Tween
+# Bean budget of the running chaos bundle (-1 = not set yet) and waves to come.
+var _beans_left := -1
+var _bean_waves_left := 0
 
 
 func _init() -> void:
@@ -231,12 +284,38 @@ func speed_lines_rect() -> ColorRect:
 	return _speed_layer.get_node_or_null("speed_lines") as ColorRect
 
 
-## Stops what a bundle left on screen (speed lines, its snow) and makes a
-## running bundle's coroutine return quietly. Also the queue's abort hook.
-## Zero-G already started finishes on its own schedule.
+## Stops what a bundle left on screen (speed lines, its snow and snow boost, its
+## bottom fire) and makes a running bundle's coroutine, bean waves and shake
+## pulses return quietly. Also the queue's abort hook. Zero-G already started
+## finishes on its own schedule (gravity back 5 s after its end).
 func stop_now() -> void:
 	_gen += 1
 	_end_visuals()
+
+
+## Waves in CHAOS_PLAN (one per STEP_BEANS entry).
+static func bean_waves() -> int:
+	var n := 0
+	for step: Array in CHAOS_PLAN:
+		if step[1] == STEP_BEANS:
+			n += 1
+	return n
+
+
+## The chaos bean total before the body cap: beans_override (tests) if > 0,
+## else CHAOS_BEANS.
+func chaos_beans() -> int:
+	return beans_override if beans_override > 0 else CHAOS_BEANS
+
+
+## True while the bundle's own bottom fire runs.
+func is_fire_showing() -> bool:
+	return _fire_tween != null and _fire_tween.is_valid() and _fire_tween.is_running()
+
+
+## True while the snow material carries SNOW_BOOST (smoke test hook).
+func is_snow_boosted() -> bool:
+	return not _snow_saved.is_empty()
 
 
 ## Why physics steps can't run now ("" = they can).
@@ -265,27 +344,35 @@ func _chaos() -> void:
 	chaos_runs += 1
 	last_steps = PackedStringArray()
 	last_skipped = PackedStringArray()
+	last_wave_sizes = PackedInt32Array()
+	last_beans_spawned = 0
+	last_shake_pulses = 0
+	_beans_left = -1
+	_bean_waves_left = bean_waves()
 	var total := chaos_s()
 	var t0 := Time.get_ticks_msec()
 	_log.i("Chaos mode for %.1f s" % total)
 	for step: Array in CHAOS_PLAN:
-		var wait_s: float = float(step[0]) * total - float(Time.get_ticks_msec() - t0) / 1000.0
+		var share := float(step[0])
+		var wait_s: float = share * total - float(Time.get_ticks_msec() - t0) / 1000.0
 		if wait_s > 0.0:
 			await get_tree().create_timer(wait_s).timeout
 			if gen != _gen:
 				return
-		_chaos_step(str(step[1]), total)
+		_chaos_step(str(step[1]), share, total, gen)
 	var left_s: float = total - float(Time.get_ticks_msec() - t0) / 1000.0
 	if left_s > 0.0:
 		await get_tree().create_timer(left_s).timeout
 		if gen != _gen:
 			return
-	_end_visuals()
-	_log.i("Chaos mode over (steps %s, skipped %s)" % [last_steps, last_skipped])
+	# Also ends bean waves / shake pulses still running (only at tiny scales).
+	stop_now()
+	_log.i("Chaos mode over (steps %s, skipped %s, beans %d in waves %s, shake impulses %d)" % [
+		last_steps, last_skipped, last_beans_spawned, last_wave_sizes, last_shake_pulses])
 	effect_finished.emit(KEY_CHAOS)
 
 
-func _chaos_step(step: String, total: float) -> void:
+func _chaos_step(step: String, share: float, total: float, gen: int) -> void:
 	if step == STEP_SPEED_LINES:
 		if _show_speed_lines():
 			last_steps.append(step)
@@ -293,29 +380,86 @@ func _chaos_step(step: String, total: float) -> void:
 			_skip(step, "material missing")
 		return
 	if step == STEP_SNOW:
-		var why := _show_snow()
+		var why := _show_snow(true)
 		if why.is_empty():
 			last_steps.append(step)
 		else:
 			_skip(step, why)
 		return
+	if step == STEP_BEANS:
+		_bean_waves_left -= 1
 	var reason := physics_block_reason()
 	if not reason.is_empty():
+		_stop_fire()
 		_skip(step, reason)
 		return
 	var ps: RSPhysicsScene = RS.physic_scene
 	if step == STEP_BEANS:
-		var n: int = mini(beans_override if beans_override > 0 else CHAOS_BEANS, ps.SHARD_BODIES_CAP - ps.obj_count)
-		if n <= 0:
-			_skip(step, "body cap %d reached" % ps.SHARD_BODIES_CAP)
+		if _beans_left < 0:
+			_beans_left = maxi(mini(chaos_beans(), ps.SHARD_BODIES_CAP - ps.obj_count), 0)
+			if _beans_left == 0:
+				_skip(step, "body cap %d reached" % ps.SHARD_BODIES_CAP)
+				return
+		if _beans_left <= 0:
+			_skip(step, "all beans given out")
 			return
-		# Coroutines, not awaited: they run alongside the bundle.
-		RS.custom.spawn_fake_beans("", null, PackedStringArray([str(n)]))
+		var n: int = mini(ceili(float(_beans_left) / float(_bean_waves_left + 1)), WAVE_MAX)
+		_beans_left -= n
+		last_wave_sizes.append(n)
+		_bean_wave(n, gen) # coroutine, not awaited: waves run alongside the bundle
 	elif step == STEP_ZERO_G:
-		RS.custom.zero_g("", null, PackedStringArray(["%.2f" % maxf(total * ZERO_G_SHARE, 1.0)]))
+		# Every zero-G step's own ramp starts at ZERO_G_END, so a later pulse
+		# never drops gravity back to 0 in the middle of an earlier one's ramp.
+		RS.custom.zero_g("", null, PackedStringArray(["%.2f" % maxf((ZERO_G_END - share) * total, 1.0)]))
 	elif step == STEP_SHAKE:
-		RS.custom.shake_bodies()
+		_shake(gen) # coroutine, not awaited
+	elif step == STEP_FIRE:
+		_stop_fire()
+		_fire_tween = ps.start_bottom_fire(maxf(total * FIRE_SHARE, FIRE_MIN_S))
 	last_steps.append(step)
+
+
+# One wave: n plain fake beans, BEAN_GAP_S apart. Stops when the bundle is
+# stopped or over, on a nuke / closing / no physics scene, or at the body cap.
+func _bean_wave(n: int, gen: int) -> void:
+	var param := RSCustom.fake_beans_param()
+	param.coll_mask = param.coll_layer + 0b001 # as spawn_fake_beans
+	for i: int in n:
+		if gen != _gen or not physics_block_reason().is_empty():
+			return
+		var ps: RSPhysicsScene = RS.physic_scene
+		if ps.obj_count >= ps.SHARD_BODIES_CAP:
+			return
+		ps.add_image_bodies(param) # one body (spawn_count 1), added right away
+		last_beans_spawned += 1
+		await get_tree().create_timer(BEAN_GAP_S).timeout
+
+
+# One shake: SHAKE_PULSES impulses of SHAKE_IMPULSE. Stops like _bean_wave.
+func _shake(gen: int) -> void:
+	for i: int in SHAKE_PULSES:
+		if gen != _gen or not physics_block_reason().is_empty():
+			return
+		RS.physic_scene.shake_bodies(SHAKE_IMPULSE)
+		last_shake_pulses += 1
+		await get_tree().create_timer(SHAKE_GAP_S).timeout
+
+
+# Stops the bundle's own bottom fire. Hidden again unless a nuke runs (the
+# nuke's own fire shows and hides it then).
+func _stop_fire() -> void:
+	if _fire_tween == null:
+		return
+	if _fire_tween.is_valid():
+		_fire_tween.kill()
+	_fire_tween = null
+	var ps: RSPhysicsScene = RS.physic_scene
+	if not is_instance_valid(ps) or ps.is_nuking:
+		return
+	var fire := ps.get_node_or_null("fire") as CanvasItem
+	if fire != null:
+		ps.tweak_flames_height(0.0)
+		fire.hide()
 
 
 func _skip(step: String, reason: String) -> void:
@@ -342,16 +486,44 @@ func _celebrate() -> void:
 	effect_finished.emit(KEY_CELEBRATION)
 
 
-# "" when the snow is now on (and owned by this bundle), else why not.
-func _show_snow() -> String:
+# "" when the snow is now on (and owned by this bundle), else why not. boost:
+# also apply SNOW_BOOST (chaos mode), undone by _end_visuals.
+func _show_snow(boost: bool = false) -> String:
 	var snow: ColorRect = RS.manadono_snow
 	if not is_instance_valid(snow):
 		return "no snow node"
 	if snow.visible:
 		return "already snowing"
+	if boost:
+		_boost_snow(snow)
 	snow.show()
 	_snow_owned = true
 	return ""
+
+
+func _boost_snow(snow: ColorRect) -> void:
+	var mat := snow.material as ShaderMaterial
+	if mat == null or not _snow_saved.is_empty():
+		return
+	for k: String in SNOW_BOOST:
+		var v: Variant = mat.get_shader_parameter(k)
+		if v == null:
+			continue # not a parameter of this shader: leave it alone
+		_snow_saved[k] = v
+		mat.set_shader_parameter(k, SNOW_BOOST[k])
+
+
+func _restore_snow() -> void:
+	if _snow_saved.is_empty():
+		return
+	var snow: ColorRect = RS.manadono_snow
+	var mat: ShaderMaterial = null
+	if is_instance_valid(snow):
+		mat = snow.material as ShaderMaterial
+	if mat != null:
+		for k: String in _snow_saved:
+			mat.set_shader_parameter(k, _snow_saved[k])
+	_snow_saved = {}
 
 
 func _show_speed_lines() -> bool:
@@ -432,4 +604,6 @@ func _end_visuals() -> void:
 		var snow: ColorRect = RS.manadono_snow
 		if is_instance_valid(snow):
 			snow.hide()
+	_restore_snow()
+	_stop_fire()
 #endregion

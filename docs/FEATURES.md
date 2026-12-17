@@ -429,20 +429,35 @@ The thanks Preview button is disabled until the overlay is started.
   bundle + 5 s, abort `stop_now()`). nivek only sends the `effect_key`
   string: `chaos` (case and spaces ignored) plays Chaos mode, and any other
   key or none plays the celebration. The key is logged and nothing crashes.
-- Chaos mode, 16 s (`CHAOS_S`), all existing effects. At 0 %: the speed lines
-  (`shaders/speed_lines.gdshader` with a material built in code, white
-  semi-transparent lines near the edges with a clear centre; the shipped
+- Chaos mode, 16 s (`CHAOS_S`), all existing effects, timed by `CHAOS_PLAN`.
+  At 0 %: the speed lines (`shaders/speed_lines.gdshader` with a material
+  built in code: dense, fast, white semi-transparent lines (alpha 0.7) cut from
+  a noise texture, reaching in close to a small clear centre; the shipped
   `speed_lines.material` lacks its noise texture and colour and would draw a
-  black vignette; on a click-through full-screen layer 98, below the goal bar) and the snow shader (`RS.manadono_snow`, shown directly
-  because `let_it_snow` posts to chat) both stay on until the end, and 69
-  fake beans spawn (`spawn_fake_beans`), cut to what is left under
-  `SHARD_BODIES_CAP` (2500). At 15 %: zero-G (`RSCustom.zero_g`) for 55 % of
-  the bundle; gravity ramps back over the scene's own 5 s, about when the
-  bundle ends. At 30 / 55 / 80 %: shake (`RSCustom.shake_bodies`). Beans,
-  zero-G and shake are skipped (logged, `last_skipped`) while a nuke runs
-  (`is_nuking`), while the scene is closing, or with no physics scene. If the
-  snow is already on (`!snow`), the bundle leaves it alone. No screen shake,
-  no sound of its own, nothing posted to chat.
+  black vignette; on a click-through full-screen layer 98, below the goal bar)
+  and the snow shader (`RS.manadono_snow`, shown directly because
+  `let_it_snow` posts to chat; denser and faster for the bundle via
+  `SNOW_BOOST` on its material: rows/columns 32/8, faster scroll and wave,
+  restored at the end) both stay on until the end. 0-32 %: 840 fake beans
+  (`CHAOS_BEANS`, the cans of `RSCustom.fake_beans_param`) in 9 waves of at
+  most 100, one every 4 % (0.64 s), one bean per 0.03 s per wave; the total is
+  cut to what is left under `SHARD_BODIES_CAP` (2500) and no bean is added at
+  the cap. 840 is about 70 % of the 1200-bean ceiling measured with
+  `tests/run_chaos_bench.sh`. 10-90 %: a shake every 10 % (10 impulses of 250,
+  2.5x `!shake`). 15 %: zero-G until 70 %; 50 %: a second zero-G pulse whose
+  gravity ramp lines up with the first (gravity back over the scene's own 5 s,
+  about at the end). 45 %: the nuke's bottom fire
+  (`RSPhysicsScene.start_bottom_fire`) for 25 % of the bundle. Beans, shakes,
+  zero-G and fire are skipped (logged, `last_skipped`) while a nuke runs
+  (`is_nuking`), while the scene is closing, or with no physics scene; waves
+  and shakes already running stop on the same conditions, and so does the
+  bundle's fire (during a nuke it is left to the nuke's own fire).
+  `stop_now()` (end, watchdog) stops waves and shakes and removes speed lines,
+  snow, snow boost and fire; zero-G finishes on its own schedule. If the snow
+  is already on (`!snow`), the bundle leaves it alone (no boost). Not used:
+  the laser (a 20 s sweep that shatters bodies into shards) and grenades
+  (explosion sounds, destroy bodies). No screen shake, no sound of its own,
+  nothing posted to chat.
 - Celebration (unknown or empty key): the snow shader for 5 s
   (`CELEBRATION_S`).
 - Thank-you (`RSThanks.credit_goal`, through the thanks queue): with nivek's
@@ -461,13 +476,17 @@ The thanks Preview button is disabled until the overlay is started.
   `goal_unlock_thanks_enabled` (on). Both apply from the next unlock.
 - Counters (read by tests): `unlocks`, `duplicates`, `accepted`,
   `suppressed`, `unknown_keys`, `chaos_runs`, `celebrations`,
-  `thanks_credited`, `thanks_suppressed`, `last_steps`, `last_skipped`; signal
-  `effect_finished(key)`. Test hooks: `seconds_scale`, `beans_override`,
-  `play(effect_key)` (no once-per-goal guard, still gated), `stop_now()`,
-  `is_busy()`, `is_speed_lines_showing()`.
-- Headless: `goal_unlock_chaos`, `goal_unlock_generic`, `goal_unlock_thanks`,
+  `thanks_credited`, `thanks_suppressed`, `last_steps`, `last_skipped`,
+  `last_wave_sizes`, `last_beans_spawned`, `last_shake_pulses`; signal
+  `effect_finished(key)`. Test hooks: `seconds_scale`, `beans_override`
+  (replaces the bean total), `play(effect_key)` (no once-per-goal guard, still
+  gated), `stop_now()`, `is_busy()`, `is_speed_lines_showing()`,
+  `is_snow_boosted()`, `is_fire_showing()`.
+- Headless: `goal_unlock_chaos`, `goal_unlock_chaos_stop`,
+  `goal_unlock_chaos_cap`, `goal_unlock_generic`, `goal_unlock_thanks`,
   `goal_unlock_settings` (see [TESTING.md](TESTING.md)). By eye: the speed
-  lines and snow look, and the physics load of chaos mode on a weak PC.
+  lines, snow and fire look, and the physics load of chaos mode on a weak PC
+  (and on Windows).
 
 ## Manual by-eye checklist
 
