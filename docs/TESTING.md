@@ -770,7 +770,10 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
 - `goal_bar_replay_seq0`: a simulated reconnect replays goal 904 (10, 50) and
   goal 905 unlocked + its `goal_unlocked` before `ready`: nothing is drawn
   until `ready`, the cursor and its file advance as usual, and at `ready` only
-  905 (complete) applies, with no unlock moment. Then seq-0 state frames for
+  905 (complete) applies, with no unlock moment. This run never saw 905 on a
+  live or seq-0 frame, so it is stored and unlocked but not drawn (one update,
+  the `goal_unlocked` after it is ignored; `replay_unlocked_skipped` +1). Then
+  seq-0 state frames for
   goal 906 (always below the cursor): each applies, also twice in a row with
   the same envelope id, while the cursor, the cursor file, `_conn_seq`,
   `events_skipped` and `cursor_resets` stay unchanged. Malformed payloads (no
@@ -863,6 +866,28 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   after the old fade would have ended; 934's state frame and a replay of its
   frames leave 935 on screen. Its waits end as soon as their condition holds
   (about 2.6 s for the whole check).
+- `goal_bar_hold_cap` (runs after `goal_bar_clear_on_unlock`): with no
+  `hold_override`, `max_hold_s()` equals `UNLOCKED_MAX_HOLD_S` and is at least
+  RSGoalUnlock's worst queue, computed from its constants:
+  `(QUEUE_CAP + 1) * (CHAOS_S + WATCHDOG_MARGIN_S) + QUEUE_CAP * QUEUE_GAP_S`
+  (64 s).
+- `goal_bar_queued_unlock`: effects on, generic celebration (unknown
+  `effect_key`, scaled to 0.6 s), 0.15 s minimum hold. Goal 940 unlocks live,
+  then goal 941 right after: two unlock moments, one bundle waiting in the goal
+  unlock queue, the bar shows 941 `UNLOCKED!` and 940 is finished. The bar is
+  still up when the first celebration finishes (queue busy) and hides only
+  after both finished; a seq-0 state frame for 940 is then ignored. About 2.2 s.
+- `goal_bar_replay_unseen_unlocked` (effects off, 0.15 s minimum hold): after
+  a simulated reconnect, goal 942's `goal` / `goal_unlocked` are replayed
+  ~60 s old (not stale) for a goal this run never saw: at `ready` it is stored
+  and unlocked but not drawn (no layer, no moment, no hold),
+  `replay_unlocked_skipped` +1 (`state_unlocked_skipped` unchanged), and a
+  later seq-0 frame for 942 is ignored. Goal 944, active and never seen,
+  replayed the same way is drawn. Control: goal 943 shown live, then a
+  reconnect replays its unlock: drawn and held (`100 / 100`, no moment), then
+  hidden after the hold. Restart: a fresh `RSGoalBar` (nothing seen or
+  finished) draws the active goal of a seq-0 state frame, both with no
+  replayed frames and right after it skipped a replayed unlock.
 
 The config window has two more rows since the goal bar, and two more since the
 goal unlock toggles, so the measured heights printed by `thanks_settings` are

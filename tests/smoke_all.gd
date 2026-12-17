@@ -469,6 +469,11 @@ func _run() -> void:
 	# Issue #59: the completed bar clears after the unlock effect, a new goal
 	# gets a fresh bar, reconnect / replay never bring the completed bar back.
 	await _test_goal_bar_clear_on_unlock()
+	# Review lows of #63/#64: hold cap fits RSGoalUnlock's full queue, two
+	# unlocks back to back, replayed unlocks of goals this run never saw.
+	_test_goal_bar_hold_cap()
+	await _test_goal_bar_queued_unlock()
+	await _test_goal_bar_replay_unseen_unlocked()
 
 	_finish()
 
@@ -4895,7 +4900,9 @@ func _test_goal_bar_unlock() -> void:
 ## Reconnect (simulated with _reset_connection_state): goal 904 at 10 and 50,
 ## goal 905 unlocked and its goal_unlocked replayed before ready -> nothing is
 ## drawn until ready, the cursor advances through them as usual, and at ready
-## only the newest state (905, complete) applies with no unlock moment. Then
+## only the newest state (905, complete) applies with no unlock moment; 905 was
+## never seen by this run, so it is stored and finished but not drawn
+## (replay_unlocked_skipped). Then
 ## nivek's seq-0 state frames (goal 906, below the cursor by definition): each
 ## one applies, also twice in a row with the same envelope id, while the cursor,
 ## the cursor file, _conn_seq, events_skipped and cursor_resets stay unchanged.
@@ -4911,6 +4918,7 @@ func _test_goal_bar_replay_seq0() -> void:
 	g.hold_override = 0.5
 	var u0 := g.updates
 	var m0 := g.unlock_moments
+	var rs0 := g.replay_unlocked_skipped
 	var inv0 := relay.goal_frames_invalid
 
 	relay._reset_connection_state()
@@ -4922,8 +4930,10 @@ func _test_goal_bar_replay_seq0() -> void:
 	var held: bool = g.updates == u0
 	var cursor_replay: bool = relay._last_seq == last_seq and _slots_cursor_file() == str(last_seq)
 	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	# 905 was never seen live or on a seq-0 frame: its replayed unlock is stored
+	# and finished, not drawn (the goal_unlocked after it is then ignored).
 	var newest: bool = g.current_goal_id() == 905 and g.is_unlocked() and is_equal_approx(g.progress_ratio(), 1.0) \
-		and g.is_showing() and g.value_text() == "100 / 100" and g.updates == u0 + 2
+		and not g.is_showing() and g.updates == u0 + 1 and g.replay_unlocked_skipped == rs0 + 1
 	var no_moment: bool = g.unlock_moments == m0
 
 	var cursor1 := relay._last_seq
@@ -5721,3 +5731,174 @@ func _test_goal_bar_clear_on_unlock() -> void:
 		"calm=%s timing_ok=%s unlocked_shown=%s held_for_effect=%s cleared_after_effect=%s no_layers=%s replay_hidden=%s restart_state_hidden=%s restart_stays=%s fresh_bar=%s progress=%s was_fading=%s new_goal_mid_fade=%s old_stays_gone=%s finished=%s" % [
 		calm, timing_ok, unlocked_shown, held_for_effect, cleared_after_effect, no_layers, replay_hidden, restart_hidden,
 		restart_stays, fresh, progress_ok, was_fading, next_ok, old_stays_gone, finished])
+
+
+## Hold cap (review low of #64): with no hold_override, max_hold_s() is
+## RSGoalBar.UNLOCKED_MAX_HOLD_S and covers RSGoalUnlock's worst queue: one
+## running chaos bundle plus QUEUE_CAP waiting ones, each up to its watchdog
+## (CHAOS_S + WATCHDOG_MARGIN_S), with QUEUE_GAP_S between them (64 s).
+func _test_goal_bar_hold_cap() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var saved_override := g.hold_override
+	g.hold_override = 0.0
+	var worst: float = float(RSGoalUnlock.QUEUE_CAP + 1) * (RSGoalUnlock.CHAOS_S + RSGoalUnlock.WATCHDOG_MARGIN_S) \
+		+ float(RSGoalUnlock.QUEUE_CAP) * RSGoalUnlock.QUEUE_GAP_S
+	var max_hold := g.max_hold_s()
+	var ok: bool = is_equal_approx(max_hold, RSGoalBar.UNLOCKED_MAX_HOLD_S) and max_hold >= worst and worst >= 64.0
+	g.hold_override = saved_override
+	_report("goal_bar_hold_cap", ok, "max_hold_s=%.1f UNLOCKED_MAX_HOLD_S=%.1f worst_queue_s=%.1f" % [
+		max_hold, RSGoalBar.UNLOCKED_MAX_HOLD_S, worst])
+
+
+## Two goals unlock back to back. Effects on, unknown effect_key (generic
+## celebration scaled to 0.12 = 0.6 s), minimum hold 0.15 s: goal 940 unlocks
+## live, then goal 941 straight after while 940's celebration still plays ->
+## 941's bundle waits in RSGoalUnlock's queue (one waiting), two unlock moments,
+## the bar shows 941 UNLOCKED! and 940 is finished (replaced while unlocked).
+## The bar is still up after the first celebration finished (effects busy) and
+## hides only after both finished; a seq-0 state frame for 940 then does not
+## bring it back. Waits end as soon as their condition holds.
+func _test_goal_bar_queued_unlock() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var u: RSGoalUnlock = RS.goal_unlock
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved := _unlock_save()
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0, 15.0)
+	RS.settings.goal_bar_enabled = true
+	RS.settings.goal_unlock_effects_enabled = true
+	RS.settings.goal_unlock_thanks_enabled = false
+	g.hold_override = 0.15
+	g.hide_now()
+	relay._ready_seen = true
+	u.seconds_scale = 0.12
+	# The first celebration alone outlasts the minimum hold, so a bar still up
+	# when it finishes is held by the effect, not by hold_s().
+	var timing_ok: bool = u.celebration_s() >= g.hold_s() + 0.4
+	var finished: Array[String] = []
+	var on_finished := func(k: String) -> void: finished.append(k)
+	u.effect_finished.connect(on_finished)
+	var m0 := g.unlock_moments
+	var a0 := u.accepted
+
+	_unlock_frames(940, "First goal", "smoke_unknown_effect")
+	_unlock_frames(941, "Second goal", "smoke_unknown_effect")
+	var queued: bool = g.unlock_moments == m0 + 2 and u.accepted == a0 + 2 and u.queue.waiting_count() == 1 \
+		and u.is_busy()
+	var second_shown: bool = g.is_showing() and g.current_goal_id() == 941 and g.is_unlocked() \
+		and g.value_text() == RSGoalBar.UNLOCKED_TEXT and g._finished_ids.has(940) and _goal_layers().size() == 1
+	await _until(func(): return not finished.is_empty(), u.celebration_s() + 2.0)
+	var held_mid: bool = finished.size() == 1 and g.is_showing() and g.current_goal_id() == 941 and u.is_busy()
+	var clear_timeout_s: float = 2.0 * u.celebration_s() + RSGoalUnlock.QUEUE_GAP_S + RSGoalBar.EFFECT_POLL_S \
+		+ RSGoalBar.FADE_OUT_S + 3.0
+	var cleared: bool = await _until(func(): return not g.is_showing(), clear_timeout_s)
+	var cleared_after_both: bool = cleared and finished.size() == 2 and not u.is_busy()
+	var i0 := g.ignored
+	_goal_state_frame(_goal_body(940, "First goal", 100, 100, "unlocked", "smoke_unknown_effect"))
+	var first_stays_gone: bool = not g.is_showing() and g.ignored == i0 + 1 and g.unlock_moments == m0 + 2
+
+	u.effect_finished.disconnect(on_finished)
+	_unlock_restore(saved)
+	_report("goal_bar_queued_unlock", calm and timing_ok and queued and second_shown and held_mid and cleared_after_both \
+		and first_stays_gone,
+		"calm=%s timing_ok=%s one_waiting=%s second_shown=%s held_while_busy=%s cleared_after_both=%s seq0_first_ignored=%s moments=%d finished=%s" % [
+		calm, timing_ok, queued, second_shown, held_mid, cleared_after_both, first_stays_gone, g.unlock_moments - m0, finished])
+
+
+## Replayed unlocks after a (simulated) reconnect, review low of #64:
+## (a) goal 942 was never seen by this run; its goal / goal_unlocked frames are
+##     replayed ~60 s old (not stale) before ready -> stored and unlocked, but
+##     not drawn: no layer, no unlock moment, no hold, replay_unlocked_skipped
+##     +1 (state_unlocked_skipped unchanged). A later seq-0 frame for 942 is
+##     ignored.
+## (b) goal 944, active and never seen, replayed the same way: drawn (the skip
+##     is for unlocked goals only).
+## (c) control: goal 943 shown live, then a reconnect replays its unlock ->
+##     drawn and held (100 / 100, no unlock moment), then hidden after the hold.
+## (d) restart: a fresh RSGoalBar (nothing seen, nothing finished), with no
+##     replayed frames or after a replayed unlock it skipped, draws the active
+##     goal of nivek's seq-0 state frame.
+func _test_goal_bar_replay_unseen_unlocked() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var u: RSGoalUnlock = RS.goal_unlock
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved := _unlock_save()
+	var calm: bool = await _until(func(): return not u.is_busy(), 15.0)
+	RS.settings.goal_bar_enabled = true
+	RS.settings.goal_unlock_effects_enabled = false
+	RS.settings.goal_unlock_thanks_enabled = false
+	g.hold_override = 0.15
+	g.hide_now()
+	var m0 := g.unlock_moments
+	var rs0 := g.replay_unlocked_skipped
+	var ss0 := g.state_unlocked_skipped
+	var send_ready := func() -> void: relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+
+	# (a) unseen goal's replayed unlock: stored, not drawn.
+	relay._reset_connection_state()
+	var done942 := _goal_body(942, "Missed goal", 200, 200, "unlocked", "smoke_unknown_effect")
+	_relay_frame("goal", done942, _slots_time(-60), "goal:942:200")
+	_relay_frame("goal_unlocked", done942, _slots_time(-60), "goal_unlocked:942")
+	send_ready.call()
+	var unseen_skipped: bool = g.current_goal_id() == 942 and g.is_unlocked() and not g.is_showing() \
+		and _goal_layers().is_empty() and g.unlock_moments == m0 and g._holding_id != 942 \
+		and g.replay_unlocked_skipped == rs0 + 1 and g.state_unlocked_skipped == ss0
+	var u0 := g.updates
+	var i0 := g.ignored
+	_goal_state_frame(done942)
+	var seq0_ignored: bool = not g.is_showing() and g.updates == u0 and g.ignored == i0 + 1 \
+		and g.state_unlocked_skipped == ss0
+
+	# (b) an active goal this run never saw is drawn from a replay as before.
+	relay._reset_connection_state()
+	_relay_frame("goal", _goal_body(944, "Replayed active", 30, 100), _slots_time(-60), "goal:944:30")
+	send_ready.call()
+	var active_drawn: bool = g.is_showing() and g.current_goal_id() == 944 and g.value_text() == "30 / 100" \
+		and g.replay_unlocked_skipped == rs0 + 1
+
+	# (c) a goal seen live before the reconnect still shows its replayed unlock.
+	_relay_frame("goal", _goal_body(943, "Seen goal", 90, 100), _slots_time(), "goal:943:90")
+	var seen_live: bool = g.is_showing() and g.current_goal_id() == 943
+	relay._reset_connection_state()
+	var done943 := _goal_body(943, "Seen goal", 100, 100, "unlocked", "smoke_unknown_effect")
+	_relay_frame("goal", done943, _slots_time(-60), "goal:943:100")
+	_relay_frame("goal_unlocked", done943, _slots_time(-60), "goal_unlocked:943")
+	send_ready.call()
+	var seen_drawn: bool = seen_live and g.is_showing() and g.current_goal_id() == 943 and g.is_unlocked() \
+		and g.value_text() == "100 / 100" and g._holding_id == 943 and g.unlock_moments == m0 \
+		and g.replay_unlocked_skipped == rs0 + 1
+	var seen_cleared: bool = await _until(func(): return not g.is_showing(), g.hold_s() + RSGoalBar.FADE_OUT_S + 2.0)
+
+	# (d) restart: a fresh bar draws the active goal of the seq-0 state frame.
+	var restart_marks: PackedStringArray = []
+	var restart_ok := true
+	for skip_first: bool in [false, true]:
+		var fresh := RSGoalBar.new()
+		add_child(fresh)
+		if skip_first:
+			var replay_meta := {"replay": true, "seq": 50, "id": "goal:946:100",
+				"ts": Time.get_unix_time_from_system() - 60.0}
+			var done946 := _goal_body(946, "Before restart", 100, 100, "unlocked")
+			fresh.on_goal_updated(done946, replay_meta)
+			fresh.on_goal_unlocked(done946, replay_meta)
+		var skipped_ok: bool = fresh.replay_unlocked_skipped == (1 if skip_first else 0) and not fresh.is_showing() \
+			and fresh.unlock_moments == 0
+		fresh.on_goal_updated(_goal_body(947, "Still running", 300, 1000),
+			{"replay": false, "seq": 0, "id": "goal_state:947:300", "ts": -1.0})
+		var drawn: bool = fresh.is_showing() and fresh.current_goal_id() == 947 and fresh.value_text() == "300 / 1000" \
+			and fresh.shown == 1
+		restart_ok = restart_ok and skipped_ok and drawn
+		restart_marks.append("%s:skipped=%s,seq0_drawn=%s" % ["after_skip" if skip_first else "no_replay", skipped_ok, drawn])
+		fresh.hide_now()
+		fresh.queue_free()
+	await _physics_frames(2)
+
+	_unlock_restore(saved)
+	_report("goal_bar_replay_unseen_unlocked", calm and unseen_skipped and seq0_ignored and active_drawn and seen_drawn \
+		and seen_cleared and restart_ok,
+		"calm=%s unseen_unlock_not_drawn=%s seq0_ignored=%s unseen_active_drawn=%s seen_unlock_drawn_held=%s seen_cleared=%s restart=%s replay_unlocked_skipped=%d" % [
+		calm, unseen_skipped, seq0_ignored, active_drawn, seen_drawn, seen_cleared, " ".join(restart_marks),
+		g.replay_unlocked_skipped - rs0])
