@@ -563,6 +563,16 @@ data.
     neither and no win player. The layer frees itself, and one frame later no
     `rs_slots` node, glow, sparkles or slots player is left anywhere in the
     tree. The cursor equals the frame's seq.
+  - `slots_spin_duration`: the spin is 1 s longer than the first version. Reel
+    stops 2.0/2.4/2.8 s and reveal 2.85 s (each the old 1.0/1.4/1.8/1.85 + 1),
+    run length win 6.0 s / loss 4.45 s (old + 1). spin.ogg alignment: its
+    baked clunks (1.0/1.4/1.8 s of the file) plus `SLOTS_SFX_SPIN_AT` (1.0)
+    equal the reel stops, the lead-in ends before the first clunk, and a win
+    still cuts the file at 1.85 s. Then one win at full speed
+    (`slots_seconds_scale` 1, ~6 s), timed from the run start through
+    `RSSlots.slots_marks`: lead-in 0, lead-in cut 0.9, spin.ogg 1.0, reels
+    2.0/2.4/2.8, reveal and win effects 2.85, each within 0.15 s, with the
+    jingle requested and the sparkles emitting at the reveal.
   - `slots_dedupe`: the same `spin_id` twice plays once
     (`slots_duplicates` + 1); a third copy after the run is still ignored; the
     remembered set stays within `RSCustom.SLOTS_SEEN_CAP`.

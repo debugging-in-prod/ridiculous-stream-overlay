@@ -41,8 +41,9 @@ const SLOTS_GLOW_COLOR := Color("ffbf3a")
 const SLOTS_SPARKLE_AMOUNT := 40
 const SLOTS_SPARKLE_LIFETIME := 0.9 # seconds, not scaled by slots_seconds_scale
 # Sounds (original, synthesized; see docs/FEATURES.md). spin.ogg has the three
-# reel-stop clunks baked in at SLOTS_REEL_STOPS; win.ogg plays at the reveal of
-# a win. A loss gets no sound beyond the spin.
+# reel-stop clunks baked in at SLOTS_SFX_CLUNKS (file time); it is started at
+# SLOTS_SFX_SPIN_AT so they land on SLOTS_REEL_STOPS. win.ogg plays at the
+# reveal of a win. A loss gets no sound beyond the spin.
 const SLOTS_DIR := "res://local_res/slots/"
 const SLOTS_SFX_SPIN := SLOTS_DIR + "spin.ogg"
 const SLOTS_SFX_WIN := SLOTS_DIR + "win.ogg"
@@ -61,8 +62,24 @@ const SLOTS_SEEN_CAP := 256 # spin_ids remembered for dedupe; oldest dropped fir
 const SLOTS_TEXT_MAX := 24 # user_name / unit_name are cut to this many chars
 # Timeline, in seconds from the start of a run (scaled by slots_seconds_scale).
 const SLOTS_IN := 0.3 # slide + fade in from the right edge
-const SLOTS_REEL_STOPS := [1.0, 1.4, 1.8] # reels stop left to right
-const SLOTS_REVEAL := 1.85 # result text shown
+# The reels spin 1 s longer than the first version (stops were 1.0/1.4/1.8,
+# reveal 1.85); only the spin got longer, the flash/hold/fade after the reveal
+# is unchanged.
+const SLOTS_REEL_STOPS := [2.0, 2.4, 2.8] # reels stop left to right
+const SLOTS_REVEAL := 2.85 # result text shown
+# Where the three reel-stop clunks sit in spin.ogg (file time; Kevin's file is
+# not edited), and when in the run the full spin.ogg is started so each clunk
+# lands on its reel stop: SLOTS_REEL_STOPS[i] == SLOTS_SFX_SPIN_AT + SLOTS_SFX_CLUNKS[i]
+# (smoke check slots_spin_duration). A win cuts it at the reveal, i.e. at file
+# time 1.85 as before.
+const SLOTS_SFX_CLUNKS := [1.0, 1.4, 1.8]
+const SLOTS_SFX_SPIN_AT := 1.0
+# Lead-in so the extra first second isn't silent: spin.ogg also plays from the
+# start of the run, cut after this many seconds (before its own first clunk at
+# 1.0, with 0.1 s to spare for frame and audio-mix timing), i.e. only the
+# clunk-free whir. Then the full file restarts at SLOTS_SFX_SPIN_AT. 0 = no
+# lead-in (silence until SLOTS_SFX_SPIN_AT).
+const SLOTS_SFX_LEAD_IN_S := 0.9
 const SLOTS_LOSE_DIM := 0.2
 const SLOTS_LOSE_HOLD := 1.0
 const SLOTS_WIN_FLASH := 0.75 # gold border pulse + reel flash, three times
@@ -87,6 +104,12 @@ var slots_spin_sfx_plays := 0
 var slots_win_sfx_plays := 0
 ## Tests only: every slots duration is multiplied by this (> 0).
 var slots_seconds_scale := 1.0
+## Tests only: when each step of the latest run happened, in seconds since its
+## _slots_start ("spin_id", "lead_in" / "lead_in_cut" / "spin_sfx" for
+## spin.ogg, "reel_1".."reel_3", "reveal", "win_fx"); read by
+## tests/smoke_all.gd (slots_spin_duration).
+var slots_marks: Dictionary = {}
+var _slots_t0_usec := 0
 var _slots_layer: CanvasLayer
 var _slots_sfx_loaded := false
 var _slots_spin_sfx: AudioStream
@@ -358,6 +381,8 @@ func _slots_start(data: Dictionary) -> void:
 	_slots_load_sfx()
 	var k := slots_seconds_scale if slots_seconds_scale > 0.0 else 1.0
 	var spin_id: String = data["spin_id"]
+	_slots_t0_usec = Time.get_ticks_usec()
+	slots_marks = {"spin_id": spin_id}
 	var result: String = data["result"]
 	var win := result == "win"
 	var symbols: PackedStringArray = data["symbols"]
@@ -449,6 +474,7 @@ func _slots_start(data: Dictionary) -> void:
 		var spin := reel.create_tween()
 		spin.tween_property(reel, "scroll", float(n), stop_s * k) \
 			.set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+		spin.tween_callback(_slots_mark.bind(spin_id, "reel_%d" % (i + 1)))
 
 	var text_w := SLOTS_SIZE.x - 2.0 * SLOTS_TEXT_PAD
 	var lb_name := _slots_label("lb_slots_name", who, _slots_px(SLOTS_FONT_PX), Color.WHITE)
@@ -474,20 +500,34 @@ func _slots_start(data: Dictionary) -> void:
 	if win:
 		sfx_win = RSSfx.make_player("sfx_slots_win", _slots_win_sfx, SLOTS_SFX_VOLUME_DB)
 		layer.add_child(sfx_win)
-	# The reels start now; the clunks baked into spin.ogg match SLOTS_REEL_STOPS
-	# at k = 1 (the sound is not stretched when tests shorten the timeline).
+	# The reels start now. spin.ogg is started in full at SLOTS_SFX_SPIN_AT, so
+	# its baked clunks (SLOTS_SFX_CLUNKS) land on SLOTS_REEL_STOPS at k = 1 (the
+	# sound is not stretched when tests shorten the timeline). Before that, the
+	# lead-in plays only the clunk-free start of the same file. One player, so
+	# a run never has two slots sounds at once. Counted once per run.
 	slots_spin_sfx_plays += 1
-	RSSfx.play(sfx_spin)
+	var sfx_tw := layer.create_tween()
+	var lead_in := minf(SLOTS_SFX_LEAD_IN_S, SLOTS_SFX_SPIN_AT)
+	if lead_in > 0.0:
+		RSSfx.play(sfx_spin)
+		_slots_mark(spin_id, "lead_in")
+		sfx_tw.tween_interval(lead_in * k)
+		sfx_tw.tween_callback(_slots_spin_lead_cut.bind(sfx_spin, spin_id))
+	if SLOTS_SFX_SPIN_AT > lead_in:
+		sfx_tw.tween_interval((SLOTS_SFX_SPIN_AT - lead_in) * k)
+	sfx_tw.tween_callback(_slots_spin_sfx_start.bind(sfx_spin, spin_id))
 
 	var tw := layer.create_tween()
 	tw.tween_property(root, "position:x", x_shown, SLOTS_IN * k) \
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	tw.parallel().tween_property(root, "modulate:a", 1.0, SLOTS_IN * k)
 	tw.tween_interval((SLOTS_REVEAL - SLOTS_IN) * k)
+	tw.tween_callback(_slots_mark.bind(spin_id, "reveal"))
 	if win:
 		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, "%s won!" % who,
 			slots_amount_text(payout, unit), SLOTS_GOLD))
 		tw.tween_callback(_slots_win_fx.bind(sfx_spin, sfx_win, sparkles))
+		tw.tween_callback(_slots_mark.bind(spin_id, "win_fx"))
 		# Three pulses: gold border, back-light and reels up, then back down.
 		var step := SLOTS_WIN_FLASH / 6.0 * k
 		for p in 3:
@@ -560,6 +600,25 @@ static func slots_layout(vp: Vector2) -> Dictionary:
 	var panel := Rect2(Vector2(vp.x - (SLOTS_SIZE.x + inset.x) * fit, inset.y * fit), SLOTS_SIZE * fit)
 	var glow := Rect2(panel.position - slots_glow_overflow() * fit, SLOTS_SIZE * SLOTS_GLOW_SPREAD * fit)
 	return {"fit": fit, "panel": panel, "glow": glow}
+
+
+## Tests only (see slots_marks): records `what` for the run of `spin_id`.
+func _slots_mark(spin_id: String, what: String) -> void:
+	if str(slots_marks.get("spin_id", "")) == spin_id:
+		slots_marks[what] = float(Time.get_ticks_usec() - _slots_t0_usec) / 1000000.0
+
+
+## End of the lead-in (tween callback): spin.ogg is cut before its first clunk.
+func _slots_spin_lead_cut(sfx_spin: AudioStreamPlayer, spin_id: String) -> void:
+	sfx_spin.stop()
+	_slots_mark(spin_id, "lead_in_cut")
+
+
+## SLOTS_SFX_SPIN_AT (tween callback): spin.ogg from the start, so its clunks
+## fall on the reel stops.
+func _slots_spin_sfx_start(sfx_spin: AudioStreamPlayer, spin_id: String) -> void:
+	RSSfx.play(sfx_spin)
+	_slots_mark(spin_id, "spin_sfx")
 
 
 func _slots_reveal(lb_name: Label, lb_amount: Label, name_text: String, amount_text: String, color: Color) -> void:

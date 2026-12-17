@@ -333,6 +333,7 @@ func _run() -> void:
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
+	await _test_slots_spin_duration()
 	await _test_slots_dedupe()
 	await _test_slots_stale()
 	await _test_slots_queue()
@@ -2196,6 +2197,104 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 	_report(feature, ok, "started=%s meta=%s layer_ok=%s click_through=%s top_right=%s (%s) size_2.4x=%s text=%s %s sfx=%s (spin %d, win %d, stream %s, volume_-8dB %s) fx=%s (%s) freed=%s leftovers=%d cursor=%s" % [
 		started, meta_ok, layer_ok, click_ok, placed, where, size_ok, text_ok, texts, sfx_ok, spin_sfx, win_sfx,
 		spin_audio_ok, vol_ok, fx_ok, fx, freed, leftovers, cursor_ok])
+
+
+# Allowed gap between a measured slots step and its timeline value (process frames).
+const SLOTS_DURATION_TOL_S := 0.15
+
+
+## Kevin's request: the reels spin ~1 s longer than the first version (stops
+## 1.0/1.4/1.8 s, reveal 1.85 s) and nothing after the reveal changes.
+## Constants: stops 2.0/2.4/2.8, reveal 2.85, each the old value + 1.0 s; run
+## length +1.0 s (win 5.0 -> 6.0, loss 3.45 -> 4.45). Sound alignment: spin.ogg
+## (clunks baked in at 1.0/1.4/1.8 s, file untouched) starts in full at
+## SLOTS_SFX_SPIN_AT = 1.0, so stop[i] == SLOTS_SFX_SPIN_AT + clunk[i]; a win
+## still cuts it at file time 1.85; the lead-in is cut before the file's first
+## clunk. Then one real win at full speed (slots_seconds_scale 1), timed from
+## the run start: lead-in at 0, cut ~0.9, spin.ogg ~1.0, reels ~2.0/2.4/2.8,
+## reveal and win effects (jingle requested, sparkles emitting) ~2.85, each
+## within SLOTS_DURATION_TOL_S (frame timing), and the reveal at least 2.7 s in
+## (old 1.85 + ~1 s). Takes ~6 s.
+func _test_slots_spin_duration() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSlots = RS.slots
+	var eps := 0.001
+	var old_stops := [1.0, 1.4, 1.8]
+	var stops: Array = RSSlots.SLOTS_REEL_STOPS
+	var clunks: Array = RSSlots.SLOTS_SFX_CLUNKS
+	var consts_ok: bool = stops.size() == 3 and clunks.size() == 3 \
+		and absf(RSSlots.SLOTS_REVEAL - (1.85 + 1.0)) < eps \
+		and absf(c.slots_run_seconds(true) - (5.0 + 1.0)) < eps \
+		and absf(c.slots_run_seconds(false) - (3.45 + 1.0)) < eps
+	var align_ok: bool = consts_ok
+	if consts_ok:
+		for i in 3:
+			var stop: float = stops[i]
+			var clunk: float = clunks[i]
+			var old_stop: float = old_stops[i]
+			if absf(stop - (old_stop + 1.0)) >= eps:
+				consts_ok = false
+			# Kevin's spin.ogg: clunks at 1.0/1.4/1.8 s of the file.
+			if absf(clunk - old_stop) >= eps or absf(stop - (RSSlots.SLOTS_SFX_SPIN_AT + clunk)) >= eps:
+				align_ok = false
+		var first_clunk: float = clunks[0]
+		align_ok = align_ok and RSSlots.SLOTS_SFX_LEAD_IN_S < first_clunk \
+			and RSSlots.SLOTS_SFX_LEAD_IN_S <= RSSlots.SLOTS_SFX_SPIN_AT \
+			and absf(RSSlots.SLOTS_REVEAL - RSSlots.SLOTS_SFX_SPIN_AT - 1.85) < eps
+
+	var idle_before: bool = await _slots_idle()
+	c.slots_seconds_scale = 1.0
+	var win_sfx_before: int = c.slots_win_sfx_plays
+	var body := _slots_body("win", ["star", "star", "star"])
+	_relay_frame("slots", body)
+	var spin_id := str(body["spin_id"])
+	var started: bool = await _until(func(): return _slots_layers().size() == 1 \
+		and str(s.slots_marks.get("spin_id", "")) == spin_id, 1.0)
+	# Win effects right after the reveal: sparkles emitting, jingle requested
+	# (glow and the rest are covered by slots_win).
+	var fx_seen := [false]
+	var at_reveal := func() -> bool:
+		if not s.slots_marks.has("win_fx"):
+			return false
+		var live := _slots_layers()
+		if live.size() == 1:
+			var root := live[0].get_node_or_null("Slots") as Control
+			var sparkles: CPUParticles2D = null
+			if root:
+				sparkles = root.find_child("slots_sparkles", true, false) as CPUParticles2D
+			fx_seen[0] = sparkles != null and sparkles.emitting and c.slots_win_sfx_plays == win_sfx_before + 1
+		return true
+	var revealed := false
+	if started:
+		revealed = await _until(at_reveal, RSSlots.SLOTS_REVEAL + 2.0)
+	var marks: Dictionary = s.slots_marks.duplicate()
+	var freed: bool = await _slots_idle(c.slots_run_seconds(true) + 2.0)
+	var want := {}
+	if RSSlots.SLOTS_SFX_LEAD_IN_S > 0.0:
+		want["lead_in"] = 0.0
+		want["lead_in_cut"] = RSSlots.SLOTS_SFX_LEAD_IN_S
+	want["spin_sfx"] = RSSlots.SLOTS_SFX_SPIN_AT
+	for i in stops.size():
+		want["reel_%d" % (i + 1)] = float(stops[i])
+	want["reveal"] = RSSlots.SLOTS_REVEAL
+	want["win_fx"] = RSSlots.SLOTS_REVEAL
+	var timed_ok: bool = revealed and str(marks.get("spin_id", "")) == spin_id
+	var got := PackedStringArray()
+	for key: String in want:
+		var t := float(marks.get(key, -1.0))
+		got.append("%s=%.2f" % [key, t])
+		# Process-frame granularity either way (a frame's delta can include time
+		# from before the run started).
+		if absf(t - float(want[key])) > SLOTS_DURATION_TOL_S:
+			timed_ok = false
+	var reveal_t := float(marks.get("reveal", -1.0))
+	var longer: bool = reveal_t >= 1.85 + 0.85
+	var ok: bool = consts_ok and align_ok and idle_before and started and timed_ok and longer and fx_seen[0] and freed
+	_report("slots_spin_duration", ok, "consts=%s (stops %s, reveal %.2f, run win %.2f / lose %.2f) sfx_aligned=%s (spin.ogg at %.2f, clunks %s, lead-in %.2f) measured=%s [%s] reveal_after_old_plus_1s=%s win_fx=%s freed=%s" % [
+		consts_ok, stops, RSSlots.SLOTS_REVEAL, c.slots_run_seconds(true), c.slots_run_seconds(false),
+		align_ok, RSSlots.SLOTS_SFX_SPIN_AT, clunks, RSSlots.SLOTS_SFX_LEAD_IN_S, timed_ok, ", ".join(got),
+		longer, fx_seen[0], freed])
 
 
 ## The same spin_id twice (a replayed frame) plays once; a third copy after the

@@ -123,6 +123,11 @@ Shipped (merged to `main`):
   Later (feat/slots-bigger-quieter, Kevin's request): twice that size
   (`SLOTS_SCALE_UP` 2.4, 480x216 at 1080p) and 60% quieter (spin and win at
   40% amplitude, `SLOTS_SFX_VOLUME_DB` about -8 dB).
+  Later (feat/slots-spin-duration, Kevin's request): the reels spin 1 s longer
+  (stops 2.0/2.4/2.8 s, reveal 2.85 s; were 1.0/1.4/1.8 and 1.85). spin.ogg is
+  unchanged: its whir-only start plays as a 0.9 s lead-in and the full file
+  starts at 1.0 s, so the baked clunks still land on the stops. Smoke check
+  `slots_spin_duration`.
   Follow-ups: an optional slots sound toggle/volume in settings, other jackpot
   tiers (e.g. a bigger effect for 7-7-7), a settings/dashboard page for the
   slots options (bet, payout, unit name live in nivek), and an optional
