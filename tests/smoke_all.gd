@@ -312,8 +312,10 @@ func _run() -> void:
 
 	await _test_config_window()
 	await _test_config_twitch_button()
-	# After the Twitch button checks, so it also covers their connect results:
-	# the shown window must not have been resized at all.
+	await _test_discord_url_config()
+	_test_discord_url_old_settings()
+	# After the Twitch button and Discord field checks, so it also covers their
+	# connect results and edits: the shown window must not have been resized at all.
 	_test_config_shown_once()
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
@@ -354,6 +356,7 @@ func _run() -> void:
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
+	await _test_slots_spin_duration()
 	await _test_slots_dedupe()
 	await _test_slots_stale()
 	await _test_slots_queue()
@@ -377,6 +380,7 @@ func _run() -> void:
 	await _test_watchdog_abort_jumpscare()
 	await _test_paid_cooldown_refused()
 	await _test_sfx_commands()
+	await _test_discord_command()
 	await _test_beer_nye()
 	await _test_chat_notification(user)
 	await _test_names_toggle_off()
@@ -456,6 +460,135 @@ func _test_config_window() -> void:
 		and notif_off and names_off and alerts_off and extras_toggle and still_off and cheer_bound and saved
 	_report("config_window", ok, "shown_at_boot=%s relay_tooltip='%s' twitch_button='%s' toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_not_started=%s cheer_source_twitcher_unbound=%s settings_saved=%s" % [
 		shown, relay_text.left(40), twitch_text, notif_off, names_off, alerts_off, extras_toggle, still_off, cheer_bound, saved])
+
+
+## "Discord invite" field in the config window (RSSettings.discord_url), on the
+## shown window before Start: on a clean data dir it holds the default link;
+## Enter (apply_discord_url) trims and saves it to settings.tres (re-read from
+## disk: the new value next to the other saved values), blank is saved as blank,
+## an unsaved edit is dropped by discard_unsaved (X while running) and taken by
+## the primary button's save (save_and_start's _take_discord_url). The field
+## shares the gc_fields grid with the device token (its caption sits left of
+## the token field instead of on its own line). The window never changes size
+## while any of this happens (same size, same natural_height, no recorded shown
+## resize; config_shown_once checks the whole run too), and the grid's minimum
+## width fits the window. Detail prints the grid height against the old layout
+## (token caption line + separation + token field), i.e. what the field cost in
+## window height at creation.
+func _test_discord_url_config() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var path := RSSettings.get_settings_filepath()
+	await _physics_frames(2)
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+	var shown: bool = wc.visible
+	var default_ok: bool = s.discord_url == RSSettings.DISCORD_URL_DEFAULT \
+		and wc.ln_discord_url.text == RSSettings.DISCORD_URL_DEFAULT
+	# Layout: both fields in the two-column grid, no caption line of their own.
+	var gc := wc.get_node_or_null(^"pnl_config/scr/mrg/vb/gc_fields") as GridContainer
+	var vb := wc.lb_twitch_login.get_parent() as Container
+	var in_grid: bool = gc != null and gc.columns == 2 and gc.get_parent() == vb \
+		and wc.ln_discord_url.get_parent() == gc and wc.ln_device_token.get_parent() == gc \
+		and gc.get_child(1) == wc.ln_device_token and gc.get_child(3) == wc.ln_discord_url
+	var cap_h: float = (gc.get_child(0) as Control).get_combined_minimum_size().y if in_grid else -1.0
+	var tok_h: float = wc.ln_device_token.get_combined_minimum_size().y
+	var old_h: float = cap_h + vb.get_theme_constant(&"separation") + tok_h
+	var grid_h: float = gc.get_combined_minimum_size().y if gc != null else -1.0
+	var fits_w: bool = wc.content_min_width() <= wc.scroll_viewport_width()
+
+	# Enter: trimmed and saved.
+	const URL := "https://discord.gg/smokeTest"
+	var saves0: int = RS.loader.settings_saves_ok
+	wc.ln_discord_url.text = "  %s  " % URL
+	wc.ln_discord_url.text_submitted.emit(wc.ln_discord_url.text)
+	await _physics_frames(2)
+	var disk: RSSettings = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var saved_ok: bool = s.discord_url == URL and wc.ln_discord_url.text == URL \
+		and RS.loader.settings_saves_ok == saves0 + 1 and disk != null and disk.discord_url == URL \
+		and disk.nivek_device_token == s.nivek_device_token and disk.cheer_reward_title == s.cheer_reward_title \
+		and disk.kevin_channel_extras == s.kevin_channel_extras and disk.thanks_min_bits == s.thanks_min_bits \
+		and disk.event_alerts_enabled == s.event_alerts_enabled
+	disk = null
+	# Blank is kept as blank (turns !discord off), on disk too.
+	wc.ln_discord_url.text = "   "
+	wc.apply_discord_url()
+	disk = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var blank_ok: bool = s.discord_url == "" and wc.ln_discord_url.text == "" and disk != null and disk.discord_url == ""
+	disk = null
+	# Unsaved edit: discard_unsaved drops it; _take_discord_url (the primary
+	# button's save) takes it.
+	wc.ln_discord_url.text = "https://discord.gg/unsaved"
+	wc.discard_unsaved()
+	var discard_ok: bool = wc.ln_discord_url.text == "" and s.discord_url == ""
+	wc.ln_discord_url.text = " %s " % URL
+	var taken: bool = wc._take_discord_url()
+	var take_ok: bool = taken and s.discord_url == URL and not wc._take_discord_url()
+	# Back to the default, saved.
+	wc.ln_discord_url.text = RSSettings.DISCORD_URL_DEFAULT
+	wc.apply_discord_url()
+	await _physics_frames(2)
+	var restored: bool = s.discord_url == RSSettings.DISCORD_URL_DEFAULT
+	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 \
+		and _config_resized_shown.size() == resizes0
+	_report("discord_url_config", shown and default_ok and in_grid and fits_w and saved_ok and blank_ok \
+			and discard_ok and take_ok and restored and same_size,
+		"shown=%s default=%s in_grid=%s fits_width=%s saved_trimmed+others_kept=%s blank_saved=%s discard=%s take=%s restored=%s same_size=%s(%s -> %s natural %d -> %d shown_resizes +%d) grid_h=%.2f old_caption_layout_h=%.2f" % [
+		shown, default_ok, in_grid, fits_w, saved_ok, blank_ok, discard_ok, take_ok, restored, same_size,
+		size0, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0, grid_h, old_h])
+
+
+## A settings.tres written before discord_url existed (no key for it) loads with
+## every value it holds and discord_url at the default; saved and re-read, it
+## keeps them all and the new value. Uses a probe file in the smoke data dir,
+## not RS.settings (the real boot path is upgrade_preserve, tests/run_upgrade.sh).
+func _test_discord_url_old_settings() -> void:
+	_begin()
+	const NAME := "discord_url_old_settings"
+	var probe := RSSettings.get_settings_filepath().get_base_dir().path_join("discord_old_settings_probe.tres")
+	if not _in_smoke_dir(probe):
+		_report(NAME, false, "probe path not in the smoke data dir: %s" % probe)
+		return
+	var text := "\n".join([
+		'[gd_resource type="Resource" script_class="RSSettings" format=3]',
+		'',
+		'[ext_resource type="Script" path="res://classes/RSSettings.gd" id="1_rsset"]',
+		'',
+		'[resource]',
+		'script = ExtResource("1_rsset")',
+		'kevin_channel_extras = true',
+		'cheer_reward_title = "Old Cheer"',
+		'thanks_min_bits = 12',
+		'nivek_device_token = "smoke-old-token-not-real"',
+		'broadcaster_name = "smoke_old_broadcaster"',
+		'redirect_port = 7171',
+		'',
+	])
+	var f := FileAccess.open(probe, FileAccess.WRITE)
+	var written: bool = f != null
+	if f != null:
+		f.store_string(text)
+		f.close()
+	var no_key: bool = written and not FileAccess.get_file_as_string(probe).contains("discord_url")
+	var check := func(r: RSSettings) -> bool:
+		return r != null and r.kevin_channel_extras == true and r.cheer_reward_title == "Old Cheer" \
+			and r.thanks_min_bits == 12 and r.nivek_device_token == "smoke-old-token-not-real" \
+			and r.broadcaster_name == "smoke_old_broadcaster" and r.redirect_port == 7171
+	var old: RSSettings = ResourceLoader.load(probe, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var loaded_ok: bool = check.call(old) and old.discord_url == RSSettings.DISCORD_URL_DEFAULT
+	var resaved_ok := false
+	if old != null:
+		old.discord_url = "https://discord.gg/smokeOld"
+		var saved: bool = ResourceSaver.save(old, probe) == OK
+		var again: RSSettings = ResourceLoader.load(probe, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+		resaved_ok = saved and check.call(again) and again.discord_url == "https://discord.gg/smokeOld"
+	old = null
+	var removed: bool = DirAccess.remove_absolute(probe) == OK
+	_report(NAME, written and no_key and loaded_ok and resaved_ok and removed,
+		"written_without_key=%s loaded_all+default=%s resaved_all+new=%s probe_removed=%s" % [
+		written and no_key, loaded_ok, resaved_ok, removed])
 
 
 ## Global rect of every visible Control under the config panel, by path, plus
@@ -2226,6 +2359,136 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 		spin_audio_ok, vol_ok, fx_ok, fx, freed, leftovers, cursor_ok])
 
 
+# Allowed gap between a measured slots step and its timeline value (process
+# frames), in real seconds: the gap is frame jitter, which does not shrink with
+# the timeline.
+const SLOTS_DURATION_TOL_S := 0.15
+# slots_spin_duration's measured run is shortened to this fraction (reveal at
+# 2.85 * 0.4 = 1.14 s). The 1 s the spin grew is then 0.4 s of real time, well
+# past SLOTS_DURATION_TOL_S, so the old stops/reveal would still fail; the check
+# compares measured / scale against the unscaled timeline with a tolerance of
+# SLOTS_DURATION_TOL_S / scale (0.375 s, under half the 1 s difference).
+const SLOTS_DURATION_SCALE := 0.4
+
+
+## Kevin's request: the reels spin ~1 s longer than the first version (stops
+## 1.0/1.4/1.8 s, reveal 1.85 s) and nothing after the reveal changes.
+## Constants: stops 2.0/2.4/2.8, reveal 2.85, each the old value + 1.0 s; run
+## length +1.0 s (win 5.0 -> 6.0, loss 3.45 -> 4.45). Sound alignment: spin.ogg
+## (clunks baked in at 1.0/1.4/1.8 s, file untouched) starts in full at
+## SLOTS_SFX_SPIN_AT = 1.0, so stop[i] == SLOTS_SFX_SPIN_AT + clunk[i]; a win
+## still cuts it at file time 1.85; the lead-in is cut before the file's first
+## clunk. Then one real win at slots_seconds_scale SLOTS_DURATION_SCALE, timed
+## from the run start and divided by the scale: lead-in at 0, cut ~0.9, spin.ogg
+## ~1.0, reels ~2.0/2.4/2.8, reveal and win effects (jingle requested, sparkles
+## emitting) ~2.85 (reels and reveal against the hard-coded old + 1 s, not the
+## constants), each within SLOTS_DURATION_TOL_S of real time, and the reveal
+## closer to old + 1 s than to the old 1.85. The run is ended right after the
+## reveal (layer freed, as when it is freed from outside), so the flash, hold
+## and fade (covered by slots_win) are not waited for. Takes ~1.2 s.
+func _test_slots_spin_duration() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSlots = RS.slots
+	var eps := 0.001
+	var old_stops := [1.0, 1.4, 1.8]
+	var stops: Array = RSSlots.SLOTS_REEL_STOPS
+	var clunks: Array = RSSlots.SLOTS_SFX_CLUNKS
+	var consts_ok: bool = stops.size() == 3 and clunks.size() == 3 \
+		and absf(RSSlots.SLOTS_REVEAL - (1.85 + 1.0)) < eps \
+		and absf(c.slots_run_seconds(true) - (5.0 + 1.0)) < eps \
+		and absf(c.slots_run_seconds(false) - (3.45 + 1.0)) < eps
+	var align_ok: bool = consts_ok
+	if consts_ok:
+		for i in 3:
+			var stop: float = stops[i]
+			var clunk: float = clunks[i]
+			var old_stop: float = old_stops[i]
+			if absf(stop - (old_stop + 1.0)) >= eps:
+				consts_ok = false
+			# Kevin's spin.ogg: clunks at 1.0/1.4/1.8 s of the file.
+			if absf(clunk - old_stop) >= eps or absf(stop - (RSSlots.SLOTS_SFX_SPIN_AT + clunk)) >= eps:
+				align_ok = false
+		var first_clunk: float = clunks[0]
+		align_ok = align_ok and RSSlots.SLOTS_SFX_LEAD_IN_S < first_clunk \
+			and RSSlots.SLOTS_SFX_LEAD_IN_S <= RSSlots.SLOTS_SFX_SPIN_AT \
+			and absf(RSSlots.SLOTS_REVEAL - RSSlots.SLOTS_SFX_SPIN_AT - 1.85) < eps
+
+	var k := SLOTS_DURATION_SCALE
+	var idle_before: bool = await _slots_idle()
+	c.slots_seconds_scale = k
+	var win_sfx_before: int = c.slots_win_sfx_plays
+	var body := _slots_body("win", ["star", "star", "star"])
+	_relay_frame("slots", body)
+	var spin_id := str(body["spin_id"])
+	var started: bool = await _until(func(): return _slots_layers().size() == 1 \
+		and str(s.slots_marks.get("spin_id", "")) == spin_id, 1.0)
+	# Win effects right after the reveal: sparkles emitting, jingle requested
+	# (glow and the rest are covered by slots_win).
+	var fx_seen := [false]
+	var at_reveal := func() -> bool:
+		if not s.slots_marks.has("win_fx"):
+			return false
+		var live := _slots_layers()
+		if live.size() == 1:
+			var root := live[0].get_node_or_null("Slots") as Control
+			var sparkles: CPUParticles2D = null
+			if root:
+				sparkles = root.find_child("slots_sparkles", true, false) as CPUParticles2D
+			fx_seen[0] = sparkles != null and sparkles.emitting and c.slots_win_sfx_plays == win_sfx_before + 1
+		return true
+	var revealed := false
+	if started:
+		revealed = await _until(at_reveal, (1.85 + 1.0) * k + 2.0)
+	var marks: Dictionary = s.slots_marks.duplicate()
+	# End the run here: the flash, hold and fade are slots_win's. Stop the
+	# players and free the layer, as RSSlots._slots_finish does (its tweens and
+	# sparkles go with it); nothing is queued, so nothing starts after it.
+	for layer in _slots_layers():
+		for n: Node in layer.find_children("*", "AudioStreamPlayer", false, false):
+			(n as AudioStreamPlayer).stop()
+		layer.queue_free()
+	var freed: bool = await _slots_idle(1.0)
+	c.slots_seconds_scale = 1.0
+	await get_tree().process_frame
+	var leftovers: int = get_tree().get_nodes_in_group(RSCustom.SLOTS_GROUP).size() \
+		+ get_tree().root.find_children("slots_glow", "", true, false).size() \
+		+ get_tree().root.find_children("slots_sparkles", "", true, false).size() \
+		+ get_tree().root.find_children("sfx_slots_*", "AudioStreamPlayer", true, false).size()
+	# Expected times in unscaled seconds. Reels and reveal are the old values
+	# + 1 s written out, so a timeline back at the old times fails here even if
+	# the constants were changed with it.
+	var want := {}
+	if RSSlots.SLOTS_SFX_LEAD_IN_S > 0.0:
+		want["lead_in"] = 0.0
+		want["lead_in_cut"] = RSSlots.SLOTS_SFX_LEAD_IN_S
+	want["spin_sfx"] = RSSlots.SLOTS_SFX_SPIN_AT
+	for i in old_stops.size():
+		want["reel_%d" % (i + 1)] = float(old_stops[i]) + 1.0
+	want["reveal"] = 1.85 + 1.0
+	want["win_fx"] = 1.85 + 1.0
+	var timed_ok: bool = revealed and str(marks.get("spin_id", "")) == spin_id
+	var got := PackedStringArray()
+	for key: String in want:
+		var t := float(marks.get(key, -1.0))
+		var t_unscaled := t / k if t >= 0.0 else -1.0
+		got.append("%s=%.2f" % [key, t_unscaled])
+		# Process-frame granularity either way (a frame's delta can include time
+		# from before the run started): SLOTS_DURATION_TOL_S of real time.
+		if t < 0.0 or absf(t_unscaled - float(want[key])) > SLOTS_DURATION_TOL_S / k:
+			timed_ok = false
+	var reveal_t := float(marks.get("reveal", -1.0))
+	var reveal_unscaled := reveal_t / k if reveal_t >= 0.0 else -1.0
+	# Nearer old + 1 s (2.85) than the old 1.85.
+	var longer: bool = reveal_unscaled >= 1.85 + 0.5
+	var ok: bool = consts_ok and align_ok and idle_before and started and timed_ok and longer and fx_seen[0] \
+		and freed and leftovers == 0
+	_report("slots_spin_duration", ok, "consts=%s (stops %s, reveal %.2f, run win %.2f / lose %.2f) sfx_aligned=%s (spin.ogg at %.2f, clunks %s, lead-in %.2f) measured=%s at scale %.2f, unscaled [%s] (tol %.3f) reveal_after_old_plus_1s=%s win_fx=%s freed=%s leftovers=%d" % [
+		consts_ok, stops, RSSlots.SLOTS_REVEAL, c.slots_run_seconds(true), c.slots_run_seconds(false),
+		align_ok, RSSlots.SLOTS_SFX_SPIN_AT, clunks, RSSlots.SLOTS_SFX_LEAD_IN_S, timed_ok, k, ", ".join(got),
+		SLOTS_DURATION_TOL_S / k, longer, fx_seen[0], freed, leftovers])
+
+
 ## The same spin_id twice (a replayed frame) plays once; a third copy after the
 ## run has finished is still ignored. Both frames advance the cursor.
 func _test_slots_dedupe() -> void:
@@ -3097,6 +3360,52 @@ func _test_sfx_commands() -> void:
 	elif results.has("d=false"):
 		results.append("(!d calls RS.play_sfx(\"discord\"), which lands in _from_username, so `which` is empty)")
 	_report("sfx_commands", ok, " ".join(results))
+
+
+## !discord (RSCustom.discord) posts "Join Discord: <RS.settings.discord_url>"
+## and plays sfx/discord: the default link, a configured one, a padded one
+## (trimmed); a blank or whitespace URL posts nothing and plays nothing. The
+## reply goes to RSCustom.chat_hook instead of Twitch chat.
+func _test_discord_command() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var saved_url: String = s.discord_url
+	var start_default: bool = saved_url == RSSettings.DISCORD_URL_DEFAULT
+	var player: AudioStreamPlayer = RS.get_node("sfx/discord")
+	var sent: Array[String] = []
+	c.chat_hook = func(m: String) -> void: sent.append(m)
+	var cases := [
+		[RSSettings.DISCORD_URL_DEFAULT, "Join Discord: https://discord.gg/4YhKaHkcMb"],
+		["https://discord.gg/smokeConfigured", "Join Discord: https://discord.gg/smokeConfigured"],
+		["  https://discord.gg/smokePadded \t", "Join Discord: https://discord.gg/smokePadded"],
+		["", ""],
+		["   ", ""],
+	]
+	var ok: bool = start_default
+	var results: PackedStringArray = []
+	for cs in cases:
+		s.discord_url = cs[0]
+		sent.clear()
+		player.stop()
+		c.discord()
+		var want: String = cs[1]
+		var played: bool
+		if want.is_empty():
+			await _physics_frames(3)
+			played = player.playing
+		else:
+			played = await _until(func(): return player.playing, 1.0)
+		var got: String = sent[0] if sent.size() == 1 else ("<none>" if sent.is_empty() else "<%d messages>" % sent.size())
+		var case_ok: bool = (sent.is_empty() and not played) if want.is_empty() \
+			else (sent.size() == 1 and sent[0] == want and played)
+		case_ok = case_ok and c.discord_reply() == want
+		ok = ok and case_ok
+		results.append("'%s'->'%s' sfx=%s %s" % [cs[0].strip_edges(), got, played, "ok" if case_ok else "BAD"])
+		player.stop()
+	c.chat_hook = Callable()
+	s.discord_url = saved_url
+	_report("discord_command", ok, "start_default=%s %s" % [start_default, " | ".join(results)])
 
 
 func _test_beer_nye() -> void:

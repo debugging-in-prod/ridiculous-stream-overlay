@@ -5,8 +5,10 @@
 #
 # RSO_UPGRADE_CASE selects what is checked:
 #   preserve    every fixture key is loaded, shown in the config window and
-#               still on disk with its fixture value after a debounced save and
-#               a close-request save (new fields may be added). Retired keys
+#               still on disk with its fixture value after a debounced save,
+#               a close-request save and a Discord invite field save (new
+#               fields may be added); discord_url, absent from the fixture,
+#               loads as RSSettings.DISCORD_URL_DEFAULT. Retired keys
 #               (RETIRED_KEYS, fields removed from RSSettings on purpose) are
 #               the one exception: the fixture keeps them as the old-format
 #               proof, the file must still load as RSSettings without being
@@ -125,6 +127,13 @@ func _check_preserve() -> void:
 	_report("ui_token_field", token_shown, "device token field does not show the fixture token (length %d)" % wc.ln_device_token.text.length())
 	_report("ui_broadcaster", wc.lb_twitch_login.text.contains(str(expected.get("broadcaster_name", "?"))), "lb_twitch_login='%s'" % wc.lb_twitch_login.text)
 	_report("ui_no_warning", wc.lb_settings_warning != null and not wc.lb_settings_warning.visible, "settings warning is visible")
+	# discord_url is newer than the fixture format and not in it: it loads as
+	# the default (the formerly hard-coded link) and the field shows it.
+	var discord_default: bool = not expected.has("discord_url") \
+		and RS.settings.discord_url == RSSettings.DISCORD_URL_DEFAULT \
+		and wc.ln_discord_url.text == RSSettings.DISCORD_URL_DEFAULT
+	_report("discord_url_default", discord_default, "fixture_has_key=%s discord_url='%s' field='%s'" % [
+		expected.has("discord_url"), RS.settings.discord_url, wc.ln_discord_url.text])
 
 	var path := RSSettings.get_settings_filepath()
 	var saves0: int = loader.settings_saves_ok
@@ -153,10 +162,20 @@ func _check_preserve() -> void:
 	_report("close_request_save_preserves", flushed2 and new_field2 and bad2.is_empty(),
 		"flushed=%s new_field_written=%s differs: %s" % [flushed2, new_field2, ", ".join(bad2)])
 	_report("retired_keys_dropped_close", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
+	# The Discord invite field (Enter): written next to every fixture value.
+	const DISCORD := "https://discord.gg/fixtureUpgrade"
+	wc.ln_discord_url.text = DISCORD
+	wc.apply_discord_url()
+	var after_discord := _reload(path)
+	var bad3 := _diff(after_discord, expected)
+	var discord_written: bool = after_discord != null and after_discord.discord_url == DISCORD
+	_report("discord_url_save_preserves", discord_written and bad3.is_empty(),
+		"discord_url_written=%s differs: %s" % [discord_written, ", ".join(bad3)])
+	_report("retired_keys_dropped_discord", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
-	# Both saves above went through tmp + rename. Boot-time saves are not counted.
+	# All three saves above went through tmp + rename. Boot-time saves are not counted.
 	var saves: int = loader.settings_saves_ok - saves0
-	_report("saves_moved", saves >= 2, "%d save(s) moved the temp file over settings.tres, expected >= 2" % saves)
+	_report("saves_moved", saves >= 3, "%d save(s) moved the temp file over settings.tres, expected >= 3" % saves)
 	print("UPGRADE saves_ok=%d" % saves)
 
 

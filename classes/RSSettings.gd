@@ -114,6 +114,15 @@ const RS_SFX_FOLDER = "sfx/"
 ## Must match the Twitch reward title exactly. Empty means the default,
 ## RSCustom.CHEER_REWARD_TITLE ("Cheer!"). Change it in settings.tres.
 @export var cheer_reward_title := "Cheer!"
+## Invite link the !discord chat command posts as "Join Discord: <url>"
+## (RSCustom.discord_reply). Set with "Discord invite" in the config window.
+## A settings.tres written before this field existed has no key for it and
+## loads with this default (the link that used to be hard-coded), so nothing
+## changes for existing users and no migration is needed. Empty (blank) turns
+## the reply off: !discord then posts nothing and plays no sound, so another
+## streamer can stop advertising the default server.
+const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
+@export var discord_url: String = DISCORD_URL_DEFAULT
 ## Viewer thanks banner (RSThanks): "<name> cheered!" / "<name> unleashed
 ## <effect>!" + "Thank you!" for cheers, power-ups and extension purchases.
 @export var thanks_enabled := true

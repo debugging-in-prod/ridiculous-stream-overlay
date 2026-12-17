@@ -218,7 +218,8 @@ try {
                 if (-not $savesLine -or [int]($savesLine -replace '^UPGRADE saves_ok=', '') -lt 2) { Fail "expected >= 2 saves through tmp + rename, log says '$savesLine'" }
                 $text = Get-Content -Raw -LiteralPath $f
                 foreach ($l in @('client_id = "fixture-client-id-not-real"', 'client_secret = "fixture-client-secret-not-real"',
-                        'nivek_device_token = "fixture-device-token-not-real"', 'kevin_channel_extras = true', 'thanks_min_bits = 9')) {
+                        'nivek_device_token = "fixture-device-token-not-real"', 'kevin_channel_extras = true', 'thanks_min_bits = 9',
+                        'discord_url = "https://discord.gg/fixtureUpgrade"')) {
                     if (-not $text.Contains($l)) { Fail "saved settings.tres lacks: $(($l -split ' =')[0])" }
                 }
             }

@@ -136,6 +136,13 @@ func _ready() -> void:
 		wc.size, wc.get_visible_rect().size, pnl.position, pnl.size,
 		[pnl.anchor_left, pnl.anchor_top, pnl.anchor_right, pnl.anchor_bottom],
 		[pnl.offset_left, pnl.offset_top, pnl.offset_right, pnl.offset_bottom]])
+	# Device token + Discord invite grid (two label/field rows): where it is
+	# laid out and whether the Discord field is fully inside the window.
+	var gc := wc.get_node_or_null(^"pnl_config/scr/mrg/vb/gc_fields") as Control
+	var win_rect := Rect2(Vector2.ZERO, Vector2(wc.size))
+	print("CAPTURE config fields grid=%s discord_field=%s discord_inside_window=%s discord_text='%s'" % [
+		str(gc.get_global_rect()) if gc != null else "none", wc.ln_discord_url.get_global_rect(),
+		win_rect.encloses(wc.ln_discord_url.get_global_rect()), wc.ln_discord_url.text])
 
 	var img: Image = wc.get_texture().get_image()
 	if img == null or img.is_empty():
