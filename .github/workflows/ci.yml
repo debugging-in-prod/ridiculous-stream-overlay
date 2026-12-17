@@ -2,13 +2,15 @@
 # stress, smoke suite, upgrade / settings-preservation and stale class cache
 # steps) with the official Godot 4.6.1 Linux editor build.
 #
+# Runs only on pull requests targeting main (opened, synchronize, reopened),
+# not on pushes.
+#
 # No secrets are used. The only download is the pinned Godot release zip,
 # checked against its sha256. Godot runs with a throwaway HOME and XDG dirs.
 name: ci
 
 on:
   pull_request:
-  push:
     branches: [main]
 
 permissions:
