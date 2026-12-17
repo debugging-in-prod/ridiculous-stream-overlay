@@ -342,6 +342,10 @@ func remove_command(command: String) -> void:
 
 func on_event(type: String, _data: Dictionary) -> void:
 	var data := RSTwitchEventData.create_from_event_body(type, _data)
+	# Follow-alert chain trace, first step (next: RSCustom.on_followed). Only the
+	# type and username are logged, never ids or tokens.
+	if type == "channel.follow":
+		_log.i("Follow received: %s user=%s" % [type, data.username])
 	match(type):
 		"channel.follow": followed.emit(data)
 		"channel.channel_points_custom_reward_redemption.add": channel_points_redeemed.emit(data)
