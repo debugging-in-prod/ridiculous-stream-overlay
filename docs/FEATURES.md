@@ -211,7 +211,7 @@ Websocket to `NIVEK_RELAY_URL` (default
 | Feature | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
 | Live chat list | `RSPnlChat._on_chat_message` → `put_chat_entry` | Each message shows with badges, emotes and the user's colour. Capped at `max_display_messages` (200). Auto-scrolls. | no: `EntryChatMessage.populate` fetches badges/emotes through `TwitchMediaLoader`, and unknown users through the Twitch API | same |
-| Click a username | `_on_chat_entry_username_pressed` → `context_menu_chat` | A context menu for that user | no: needs input | same |
+| Click a username | `_on_chat_entry_username_pressed` → `context_menu_chat` | A context menu for that user. Hidden at launch (not saved as `visible = true`). | partly, `chat_context_menu`: hidden at launch, opens populated and hides through the entry's username handler (no real click, no item pressed) | same |
 | Send chat / announcement | `_on_ln_msg_text_submitted`, `_on_ln_announce_text_submitted` | Posts a message or announcement as the broadcaster | no: Twitch | same |
 | Chat notification burst | `RSCustom.add_notification_scene` → `instances/msg_notification.gd:start` | Particles in the four corners plus a per-user notification sfx. Freed after 1.5 s. Suppressed when "Chat notifications" is off. | yes, `chat_notification` | same |
 

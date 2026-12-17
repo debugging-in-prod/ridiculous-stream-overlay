@@ -294,21 +294,11 @@ static func get_filename_from_user_id(user_id: int, user_folder: String = "") ->
 			return filename
 	return ""
 
-
-# static func load_user_from_file_by_username(username: String, user_folder: String) -> RSUser:
-# 	var path := get_user_filepath(username, user_folder)
-# 	if user.username == "":
-# 		user.username = username_from_userfile(path)
-# 		l.e("%s doesn't contain a username." % path.get_file())
-# 	return user
-
 static func user_filename_basename_from_user(user: RSUser) -> String:
 	var dic: Dictionary = {"user_id": user.user_id, "username": user.username}
 	return "{user_id}_{username}".format(dic)
 static func user_filename_json_from_user(user: RSUser) -> String:
 	return user_filename_basename_from_user(user) + ".json"
-# static func user_filename_tres_from_user(user: RSUser) -> String:
-# 	return user_filename_basename_from_user(user) + ".tres"
 static func username_from_filename(user_filename: String) -> String:
 	var no_extension = user_filename.get_file().get_basename()
 	return no_extension.split("_", false, 1)[1]

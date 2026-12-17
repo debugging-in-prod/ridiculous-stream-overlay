@@ -146,7 +146,10 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var goal_unlock_thanks_enabled := true
 
 @export var auto_connect : bool = false
-@export var max_messages_in_chat : int = 100
+# max_messages_in_chat (default 100) was removed: it was never used (the chat
+# panel's cap is RSPnlChat.max_display_messages). Older settings.tres files
+# still contain it; the loader ignores the unknown key and the next save drops
+# it (tests: upgrade_preserve retired_key_*, smoke settings_retired_max_messages).
 
 # no-OBS-ws settings
 @export var obs_use_module := true

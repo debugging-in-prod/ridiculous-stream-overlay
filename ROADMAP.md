@@ -236,17 +236,41 @@ window the user dragged (and is clamped on screen on Wayland too),
 `load_settings` uses `settings.tmp.tres` only when `settings.tres` is missing
 or unreadable, and smoke covers these (`thanks_settings` width fields and
 scrollbar, `config_late_fit`, `settings_tmp_fallback_only`).
+M1.5 cleanup (`chore/m15-cleanup`):
+- Chat limits resolved: the unused `RSSettings.max_messages_in_chat` (100) is
+  removed; `RSPnlChat.max_display_messages` (200) is the only cap. Old
+  `settings.tres` files that still hold the key load as before (Godot ignores
+  the unknown property, the next save drops it, nothing is reset). Proven by
+  `upgrade_preserve` (the `upgrade_v1` fixture keeps `max_messages_in_chat =
+  42`; `RETIRED_KEYS` in `tests/upgrade_check.gd`, checks `not_quarantined`,
+  `retired_key_in_fixture`, `retired_key_gone`, `retired_keys_dropped_*`,
+  every other key still compared) and the smoke check
+  `settings_retired_max_messages`.
+- Dead code removed: the commented-out
+  `RSUserMng.load_user_from_file_by_username` and
+  `user_filename_tres_from_user`, the commented-out `_process` in
+  `instances/alert_overlay.gd` (its nodes no longer exist), and seven editor
+  `*.tmp` scene copies under `instances/`.
+- Startup banner typo: already fixed in 8dca0b1 (`RIDICULOUS STREAM
+  STARTED`); nothing left to change.
+- `RSSummaryMng.get_user_current_interactions` returns null when no summary
+  is loaded yet (it raised a Nil access for every `sort_by_points` comparison
+  when the user list was populated at launch with saved users);
+  `sort_by_points` and `sort_by_messages` treat everyone as zero until a
+  summary exists, unchanged after. Smoke check `user_list_no_summary`.
+- Left alone on purpose: commented-out code in the disabled welcome flow
+  (`instances/welcome/*`, `instances/settings/pnl_twitch_auth_irc.gd`, the
+  `RSMain.welcome_panel_check` show path; M2 may re-enable or replace it), the
+  OBS panel (`pnl_obs_ws.gd`, OBS module disabled, not removed), the wheel of
+  random's raid call, `param_inspector.gd`'s shard sub-inspector, the
+  `!tts_*` locale map next to `RSCustom.tts()` (`parse_tts_command` is kept),
+  the field notes in `pnl_reward_inspector.gd`, and `lib/` third-party code.
+  `instances/settings/win_config.gd`/`.tscn` were not touched (parallel work).
 
 Candidates (pick what is cheap; skip anything that grows):
-- Resolve the two chat limits: `RSSettings.max_messages_in_chat` (100) is
-  unused, while `pnl_chat.max_display_messages` (200) is what applies. It is
-  an exported setting, so existing `settings.tres` files contain it. Wire it
-  up or remove it on purpose in its own PR, not as part of a dead-code
-  removal.
-- Remove or wire up dead code: long commented-out blocks whose feature is not
-  coming back.
-- Fix obvious typos in user-visible or log text (`RIDICULOS STREAM STARTED`).
-  Reward titles such as `Granades!` must match the Twitch reward, so leave
+- Remaining commented-out blocks listed above: remove each once its feature
+  is decided (re-enabled, replaced or dropped).
+- Reward titles such as `Granades!` must match the Twitch reward, so leave
   those unless the reward is renamed too.
 
 ### M2: Streamer basics
