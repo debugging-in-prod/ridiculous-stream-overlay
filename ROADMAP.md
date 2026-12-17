@@ -389,12 +389,19 @@ Work items:
     registry table (gate `goal_unlock_effects_enabled`, queue `goal_unlock`).
     `chaos` is Chaos mode, 16 s of existing effects: speed lines shader,
     snow, 69 beans within the 2500 body cap, zero-G, shakes, with the physics
-    steps skipped during a nuke. Any other key or none plays a 5 s snow
+    steps skipped during a nuke. Intensity pass (`feat/chaos-mode-intensity`):
+    measured with `tests/run_chaos_bench.sh` (Linux, Xvfb, llvmpipe): frame
+    time collapses between 1200 beans (57 ms avg) and 1600 (193 ms), so it now
+    spawns 840 beans (~70 % of 1200) in 9 waves of <= 100 over the first
+    third, shakes every 10 % at 2.5x strength, runs denser speed lines and
+    snow, a second zero-G pulse and the nuke's bottom fire. Not measured yet:
+    the shipped bundle on Windows or a real GPU (`--chaos-capture`). Any other key or none plays a 5 s snow
     celebration. A thank-you banner goes through `RSThanks.credit_goal` and
     names nivek's optional `top_contributor` with their Bits, or reads "Goal
     unlocked: <title>!". Sound: none of its own (decided). Settings
     `goal_unlock_effects_enabled`, `goal_unlock_thanks_enabled` (both on).
-    Smoke: `goal_unlock_chaos`, `goal_unlock_generic`, `goal_unlock_thanks`,
+    Smoke: `goal_unlock_chaos`, `goal_unlock_chaos_stop`,
+    `goal_unlock_chaos_cap`, `goal_unlock_generic`, `goal_unlock_thanks`,
     `goal_unlock_settings`.
 
 ### M5: Copyright-safe content

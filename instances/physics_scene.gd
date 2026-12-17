@@ -214,9 +214,11 @@ func interpolate_gravity(new_gravity: float):
 	#ProjectSettings.set("physics/2d/default_gravity_vector:y", new_gravity)
 
 
-func shake_bodies():
+## strength: impulse per body (default 100, what every caller but RSGoalUnlock's
+## chaos mode uses).
+func shake_bodies(strength: float = 100.0):
 	for body : RigidBody2D in get_tree().get_nodes_in_group("editor_bodies"):
-		var force = Vector2.from_angle(randf_range(-PI, PI)) * 100
+		var force = Vector2.from_angle(randf_range(-PI, PI)) * strength
 		body.apply_impulse(force)
 
 
@@ -328,7 +330,9 @@ func nuke():
 	is_nuking = false
 	
 
-func start_bottom_fire(flames_duration: float) -> void:
+## Returns the fire's tween so a caller (RSGoalUnlock) can stop its own fire
+## early; nuke() ignores it.
+func start_bottom_fire(flames_duration: float) -> Tween:
 	%fire.show()
 	var in_out_time = 0.6
 	var tw = create_tween()
@@ -339,5 +343,6 @@ func start_bottom_fire(flames_duration: float) -> void:
 	tw.tween_interval(flames_duration)
 	tw.tween_method(tweak_flames_height, 1.0, 0.0, in_out_time)
 	tw.tween_callback(%fire.hide)
+	return tw
 func tweak_flames_height(val: float) -> void:
 	%fire.material.set_shader_parameter("spread", val)

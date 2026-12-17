@@ -22,9 +22,12 @@
 #    phys_* is Performance.TIME_PHYSICS_PROCESS sampled once per frame.
 #  - --capture=<dir> saves the main viewport as <dir>/chaos_bench_<n>.png at the
 #    end of each count's settle (only count <n> with --capture-at=<n>).
-#  - --chaos-capture=<file.png> runs only the real chaos bundle
-#    (RSGoalUnlock.play("chaos"), CHAOS_BEANS beans), saves the viewport at 40 %
-#    of its length, waits for its end and prints "BENCH chaos_bundle ...".
+#  - --chaos-capture=<file.png> runs only the real chaos bundle as shipped
+#    (RSGoalUnlock.play("chaos"): CHAOS_BEANS beans in waves, shakes, zero-G,
+#    bottom fire, boosted speed lines and snow), saves the viewport at 40 % of
+#    its length, waits for its end, prints its steps and waves, then
+#    "BENCH chaos_bundle beans=<total> bodies=<at 40 %> ..." with avg/p95/max
+#    over the whole bundle (and bodies_peak / bodies_end on the line before).
 # Frame rate is uncapped (vsync off, Engine.max_fps 0) so the ceiling shows;
 # --capped keeps the project's 60 fps cap and vsync.
 # Prints a BENCH_INFO line (display, window, GPU adapter), then BENCH_OK and
@@ -41,6 +44,7 @@ var _rec := false
 var _last_us := 0
 var _deltas := PackedFloat64Array()
 var _phys := PackedFloat64Array()
+var _peak_bodies := 0
 
 
 func _ready() -> void:
@@ -112,6 +116,7 @@ func _process(_d: float) -> void:
 		_deltas.append(float(now - _last_us) / 1000.0)
 		_phys.append(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 	_last_us = now
+	_peak_bodies = maxi(_peak_bodies, RS.physic_scene.obj_count)
 
 
 func _bench(n: int, settle: float, record: float, cap_dir: String) -> String:
@@ -161,7 +166,9 @@ func _chaos_capture(path: String) -> String:
 	_rec = false
 	u.effect_finished.disconnect(on_done)
 	print("BENCH chaos_bundle steps=%s skipped=%s" % [",".join(u.last_steps), ",".join(u.last_skipped)])
-	_print_stats("chaos_bundle ", RSGoalUnlock.CHAOS_BEANS, bodies)
+	print("BENCH chaos_bundle waves=%s beans_spawned=%d shake_impulses=%d bodies_peak=%d bodies_end=%d" % [
+		u.last_wave_sizes, u.last_beans_spawned, u.last_shake_pulses, _peak_bodies, RS.physic_scene.obj_count])
+	_print_stats("chaos_bundle ", u.chaos_beans(), bodies)
 	return ""
 
 
@@ -203,7 +210,7 @@ func _overlay_up() -> bool:
 func _chaos_visuals_on() -> void:
 	var u: RSGoalUnlock = RS.goal_unlock
 	u._show_speed_lines()
-	u._show_snow()
+	u._show_snow(true) # with chaos mode's SNOW_BOOST
 
 
 func _chaos_off() -> void:
@@ -224,6 +231,7 @@ func _start_rec() -> void:
 	_deltas = PackedFloat64Array()
 	_phys = PackedFloat64Array()
 	_last_us = 0
+	_peak_bodies = 0
 	_rec = true
 
 

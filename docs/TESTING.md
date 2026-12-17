@@ -717,18 +717,33 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   no hold. Goal 910 replayed 120 s ago still draws as before.
 - `goal_unlock_chaos` (goal unlock, `RSGoalUnlock`; its two settings are off
   for every check above, so those run as before): bundle scaled to 2.4 s
-  (`seconds_scale` 0.15) and 8 beans (`beans_override`). A live unlock with
+  (`seconds_scale` 0.15) and 27 beans (`beans_override`, 3 per wave); the
+  shipped constants are checked too (`CHAOS_BEANS` 840 under the cap, full
+  waves <= `WAVE_MAX`, `SHAKE_IMPULSE` > 100). A live unlock with
   `effect_key` `chaos` runs the `chaos` registry entry once (accepted, queue
-  busy); the speed lines and snow show, and the speed lines material is a
-  ShaderMaterial with a `noise` Texture2D and a `line_color` alpha in (0, 0.6]
-  (`speed_mat_ok`, so a black vignette can't ship); zero-G starts; the steps run in plan
-  order (speed lines, snow, beans, zero-G, 3 shakes) with none skipped; the
-  bundle ends within its length + 1 s (`effect_finished`); the visuals are
-  cleared; bodies were added and stay within `SHARD_BODIES_CAP`. The same
+  busy); the speed lines and the boosted snow (`SNOW_BOOST` rows) show, and
+  the speed lines material is a ShaderMaterial with a `noise` Texture2D and a
+  `line_color` alpha in (0, 0.75] (`speed_mat_ok`, so a black vignette can't
+  ship); zero-G starts; at 85 % of the bundle the speed lines, boosted snow and
+  the bundle's bottom fire are still on (`late_on`); the 23 steps of
+  `CHAOS_PLAN` run in order (9 bean waves, 9 shakes, 2 zero-G, fire) with none
+  skipped; the waves add up to 27 beans, each <= `WAVE_MAX`; the shakes apply
+  at least 60 impulses; the bundle ends within its length + 1 s
+  (`effect_finished`); speed lines, snow, snow boost (rows restored) and fire
+  are cleared; bodies were added and stay within `SHARD_BODIES_CAP`. The same
   unlock again (relay frame, then the handler directly) runs nothing, and with
   the setting off an unlock runs nothing. Nuke lockout: with `is_nuking` set,
-  beans, zero-G and the shakes are skipped and no body spawns. Gravity is back
-  to default before it ends.
+  all 21 physics steps (beans, zero-G, shakes, fire) are skipped, no body
+  spawns, no shake impulse, no fire. Gravity is back to default before it ends.
+- `goal_unlock_chaos_stop`: a 4 s bundle (`seconds_scale` 0.25) with 360 beans
+  (40 per wave) is stopped with `stop_now()` as soon as its fire shows, while
+  waves are still spawning. Speed lines, snow, snow boost and fire are gone at
+  once, no bean or shake impulse follows within 0.5 s, `effect_finished` is
+  not emitted, the queue frees up, and gravity comes back.
+- `goal_unlock_chaos_cap`: `obj_count` is raised by a fake offset to leave room
+  for 10 bodies; a 27-bean bundle (scaled to 1.6 s) gives out exactly 10
+  beans over its waves and `obj_count` never passes `SHARD_BODIES_CAP`; the
+  offset is removed again.
 - `goal_unlock_generic`: an unknown `effect_key` and an empty one each play
   the celebration (snow, scaled to 1 s), are counted as unknown, run no chaos,
   and the snow is off again after each. `resolve_key` is checked.
@@ -980,8 +995,12 @@ beans, no effects), then for each bean count spawns fake beans (same
 `RSPhysicsScene.add_image_bodies`, so the `!b` clamp of counts above 100 does
 not apply), turns on speed lines, snow and zero-G, settles and records:
 `BENCH beans=<n> bodies=<obj_count> frames=<k> avg_ms=.. p95_ms=.. max_ms=.. fps=.. phys_avg_ms=.. phys_max_ms=..`.
+The count runs use chaos mode's boosted snow (no fire, no waves timing).
 Frame rate is uncapped unless `--capped`. `--chaos-capture=<png>` runs only the
-real chaos bundle and saves the viewport at 40 % of it. Under Xvfb GL is
+real chaos bundle as shipped (840 beans in waves, shakes, zero-G, fire),
+saves the viewport at 40 % of it and prints its steps, wave sizes, peak and
+end body counts, then `BENCH chaos_bundle beans=840 bodies=<at 40 %> ...` with
+avg/p95/max over the whole bundle. Under Xvfb GL is
 software (see the adapter in `BENCH_INFO`); run it in a real session for real
 numbers.
 
