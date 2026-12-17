@@ -136,6 +136,12 @@ func _check_preserve() -> void:
 		and wc.ln_discord_url.text == RSSettings.DISCORD_URL_DEFAULT
 	_report("discord_url_default", discord_default, "fixture_has_key=%s discord_url='%s' field='%s'" % [
 		expected.has("discord_url"), RS.settings.discord_url, wc.ln_discord_url.text])
+	# roulette_widget_enabled is newer than the fixture format and not in it: it
+	# loads as the default (on) and the config toggle shows it.
+	var roulette_default: bool = not expected.has("roulette_widget_enabled") \
+		and RS.settings.roulette_widget_enabled == true and wc.ck_roulette_widget.button_pressed
+	_report("roulette_widget_default", roulette_default, "fixture_has_key=%s roulette_widget_enabled=%s toggle=%s" % [
+		expected.has("roulette_widget_enabled"), RS.settings.roulette_widget_enabled, wc.ck_roulette_widget.button_pressed])
 
 	# Stream blackout toggles are newer than the fixture: both load as false,
 	# even though the fixture has kevin_channel_extras = true (they are not

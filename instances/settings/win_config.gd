@@ -19,6 +19,7 @@ class_name RSWinConfig
 @onready var ck_names_on_screen: CheckButton = %ck_names_on_screen
 @onready var ck_event_alerts: CheckButton = %ck_event_alerts
 @onready var ck_slots_widget: CheckButton = %ck_slots_widget
+@onready var ck_roulette_widget: CheckButton = %ck_roulette_widget
 @onready var ck_kevin_channel_extras: CheckButton = %ck_kevin_channel_extras
 ## Primary button: "Save & Start Overlay" at launch, "Save & Return" once the
 ## overlay is running (refresh_primary_button). The only save button: it also
@@ -89,6 +90,7 @@ func start() -> void:
 	ck_names_on_screen.set_pressed_no_signal(RS.settings.names_on_screen_enabled)
 	ck_event_alerts.set_pressed_no_signal(RS.settings.event_alerts_enabled)
 	ck_slots_widget.set_pressed_no_signal(RS.settings.slots_widget_enabled)
+	ck_roulette_widget.set_pressed_no_signal(RS.settings.roulette_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	# Sized to all of this by fit_to_content(), before the window is first shown.
 	_setup_twitch_button()
@@ -502,6 +504,15 @@ func _on_ck_event_alerts_toggled(toggled_on: bool) -> void:
 ## Slot machine widget for nivek "slots" spins (RSSettings.slots_widget_enabled).
 func _on_ck_slots_widget_toggled(toggled_on: bool) -> void:
 	RS.settings.slots_widget_enabled = toggled_on
+	RS.mark_settings_dirty()
+
+
+## Roulette wheel widget for nivek "roulette" spins
+## (RSSettings.roulette_widget_enabled). Off hides a running wheel at once.
+func _on_ck_roulette_widget_toggled(toggled_on: bool) -> void:
+	RS.settings.roulette_widget_enabled = toggled_on
+	if RS.roulette:
+		RS.roulette.apply_settings()
 	RS.mark_settings_dirty()
 
 
