@@ -4660,10 +4660,6 @@ func _unlock_restore(saved: Dictionary) -> void:
 ## Chaos checks only (undone by _unlock_restore): the queue's gap after a bundle
 ## and zero-G's gravity ramp back (unscaled 5 s otherwise, which the chaos checks
 ## would sit out three times) are shortened. Neither is what these checks test.
-## The queue fixes a run's gap when the run ends (RSEffects.Queue gap_s), so
-## putting QUEUE_GAP_S back doesn't stretch the last chaos run's 0.1 s gap to
-## 0.5 s and hold up the next check's first unlock (goal_unlock_generic checks
-## it starts at once).
 const CHAOS_TEST_QUEUE_GAP_S := 0.1
 const CHAOS_TEST_GRAVITY_RAMP_S := 0.3
 
