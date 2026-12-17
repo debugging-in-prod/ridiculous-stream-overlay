@@ -8,7 +8,9 @@
 #               still on disk with its fixture value after a debounced save,
 #               a close-request save and a Discord invite field save (new
 #               fields may be added); discord_url, absent from the fixture,
-#               loads as RSSettings.DISCORD_URL_DEFAULT. Retired keys
+#               loads as RSSettings.DISCORD_URL_DEFAULT; the stream blackout
+#               toggles (absent) load and save as false, the fixture's OBS
+#               values show in the config window. Retired keys
 #               (RETIRED_KEYS, fields removed from RSSettings on purpose) are
 #               the one exception: the fixture keeps them as the old-format
 #               proof, the file must still load as RSSettings without being
@@ -135,6 +137,22 @@ func _check_preserve() -> void:
 	_report("discord_url_default", discord_default, "fixture_has_key=%s discord_url='%s' field='%s'" % [
 		expected.has("discord_url"), RS.settings.discord_url, wc.ln_discord_url.text])
 
+	# Stream blackout toggles are newer than the fixture: both load as false,
+	# even though the fixture has kevin_channel_extras = true (they are not
+	# Kevin extras). The fixture's OBS WebSocket values show in the config
+	# window's drawer (collapsed, password field secret), and OBS is not
+	# connected. Booleans only in the detail: no values are printed.
+	var bo_off: bool = not expected.has("stream_blackout_bits_enabled") and not expected.has("shut_down_stream_reward_enabled") \
+		and RS.settings.stream_blackout_bits_enabled == false and RS.settings.shut_down_stream_reward_enabled == false \
+		and not wc.ck_stream_blackout_bits.button_pressed and not wc.ck_shut_down_stream_reward.button_pressed
+	var obs_fields: bool = wc.ln_obs_host.text == str(expected.get("obs_websocket_url", "?")) \
+		and wc.ln_obs_port.text == str(expected.get("obs_websocket_port", "?")) \
+		and wc.ln_obs_password.text == str(expected.get("obs_websocket_password", "?")) \
+		and wc.ln_obs_password.secret and not wc.is_obs_drawer_open()
+	var obs_idle: bool = not RS.no_obs_ws.has_socket() and RS.no_obs_ws.connect_attempts == 0
+	_report("stream_blackout_defaults", bo_off and obs_fields and obs_idle,
+		"toggles_off=%s obs_fields_shown=%s obs_not_connected=%s" % [bo_off, obs_fields, obs_idle])
+
 	var path := RSSettings.get_settings_filepath()
 	var saves0: int = loader.settings_saves_ok
 	# Real debounced save, through a UI handler. thanks_min_bits is newer than
@@ -171,6 +189,10 @@ func _check_preserve() -> void:
 	var discord_written: bool = after_discord != null and after_discord.discord_url == DISCORD
 	_report("discord_url_save_preserves", discord_written and bad3.is_empty(),
 		"discord_url_written=%s differs: %s" % [discord_written, ", ".join(bad3)])
+	# The rewritten file still has both stream blackout toggles off.
+	var bo_disk: bool = after_discord != null and after_discord.stream_blackout_bits_enabled == false \
+		and after_discord.shut_down_stream_reward_enabled == false
+	_report("stream_blackout_saved_off", bo_disk, "toggles off on disk after the saves=%s" % bo_disk)
 	_report("retired_keys_dropped_discord", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# All three saves above went through tmp + rename. Boot-time saves are not counted.

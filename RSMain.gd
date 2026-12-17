@@ -214,6 +214,10 @@ func start_everything() -> void:
 	thanks.start()
 	vetting.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.
+	# (obs_use_module defaults to true, so this must stay commented out.) The
+	# stream blackout uses its own connection path instead, started with the
+	# sources and only while a blackout toggle is on (_start_sources,
+	# NoOBSWS.sync_blackout_connection).
 	#if settings.obs_use_module:
 		#no_obs_ws.start()
 	btn_floating_menu.start()
@@ -278,6 +282,10 @@ func _start_sources() -> void:
 	goal_unlock.start()
 	shoutout_mng.start()
 	summary_mng.start()
+	# OBS WebSocket for the stream blackout: connects only if at least one of
+	# the two blackout toggles is on (RSSettings.stream_blackout_bits_enabled,
+	# shut_down_stream_reward_enabled) and the OBS host/port are set.
+	no_obs_ws.sync_blackout_connection()
 
 
 ## The config window's X (close_requested). Before the overlay was started this

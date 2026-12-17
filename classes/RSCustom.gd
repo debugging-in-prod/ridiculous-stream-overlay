@@ -30,6 +30,27 @@ const JUMPSCARE_QUEUE_CAP := 5
 # long flicker; short enough to keep the backlog moving (~0.3 s of 1.35 s).
 const JUMPSCARE_GAP_S := 0.3
 
+# Stream blackout: ends the stream through OBS StopStream after the alert
+# overlay's 10 s countdown banner (RSAlertOverlay.initialize_stop_streaming;
+# no cancel button). Two opt-in triggers, each with its own gate (an
+# RSSettings bool, both default false, NOT kevin_channel_extras):
+# - Bits: Twitch Extension SKU STREAM_BLACKOUT_SKU via the nivek relay
+#   (extension_effects, paid: paid_seen dedupe by Bits transaction id), and
+#   only for a fresh live event (blackout_stale_reason): a replayed, flagged
+#   replay/backfill, stale or untimestamped event never ends the stream.
+# - Channel points: reward SHUT_DOWN_STREAM_REWARD (reward_effects; a
+#   redeemed_at older than BLACKOUT_MAX_AGE_S is refused, reward_stale_reason).
+# OBS is connected only while one of the gates is on (NoOBSWS.sync_blackout_connection).
+const STREAM_BLACKOUT_SKU := "stream_blackout"
+const SHUT_DOWN_STREAM_REWARD := "Shut down stream"
+const GATE_STREAM_BLACKOUT_BITS := &"stream_blackout_bits_enabled"
+const GATE_SHUT_DOWN_STREAM_REWARD := &"shut_down_stream_reward_enabled"
+## Oldest a blackout trigger may be (seconds) and still end the stream.
+const BLACKOUT_MAX_AGE_S := 60.0
+## A trigger timestamp further than this in the future (clock skew or a bogus
+## value) is refused too.
+const BLACKOUT_MAX_FUTURE_S := 300.0
+
 # Follow / raid / sub alerts, the "Cheer!" reward and the slot machine widget
 # live in RSEventAlerts, RSCheer and RSSlots (RS.event_alerts, RS.cheer,
 # RS.slots). These re-exports and the forwarders below keep the old
@@ -127,7 +148,8 @@ var _slots_seen: Dictionary:
 
 ## Effect tables (see RSEffects), built by _build_effects() in start().
 ## Generic channel-point rewards: no channel names, OBS sources, local programs
-## or channel-specific assets. Always on.
+## or channel-specific assets. Always on, except the opt-in "Shut down stream"
+## (stream blackout, own gate shut_down_stream_reward_enabled, default off).
 var reward_effects: RSEffects
 ## The Cheer! reward. Its title is a setting (cheer_reward_title()), so it is a
 ## single entry matched after reward_effects rather than a table key.
@@ -137,7 +159,8 @@ var _cheer_effect: RSEffects.Entry
 var kevin_reward_effects: RSEffects
 ## Custom Power-ups by title (relay only). Gate KEVIN.
 var power_up_effects: RSEffects
-## Twitch Extension Bits products by SKU (relay only). Gate KEVIN.
+## Twitch Extension Bits products by SKU (relay only). Gate KEVIN, except
+## "stream_blackout" (own gate stream_blackout_bits_enabled, default off).
 var extension_effects: RSEffects
 ## Paid relay power-ups and SKUs already handled, keyed "<kind>:<relay_event_id>"
 ## (kind = power_up / extension, so the two never collide). Checked first in
@@ -168,6 +191,10 @@ var jumpscare_seconds_override: float = 0.0
 var _jumpscare_gen: int = 0
 ## Scares hidden by abort_jumpscare() (the queue's watchdog gave up on them).
 var jumpscare_aborts: int = 0
+## Stream blackout countdowns started (Bits SKU or reward), and triggers
+## refused as replayed / stale / untimestamped (read by the smoke test).
+var blackout_started: int = 0
+var blackout_refused: int = 0
 
 
 func start():
@@ -208,6 +235,8 @@ func _build_effects() -> void:
 	r.add("Change Stream Title", change_stream_title, true)
 	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade())
 	r.add("fart", func(_u, _d): play_fart())
+	# Stream blackout reward: its own gate (default off), not kevin_channel_extras.
+	r.add(SHUT_DOWN_STREAM_REWARD, func(u, d): alert_on_stop_streaming(u, d), false, GATE_SHUT_DOWN_STREAM_REWARD)
 	reward_effects = r
 
 	_cheer_effect = RSEffects.Entry.new(CHEER_REWARD_TITLE, func(_u, _d): cheer())
@@ -216,7 +245,6 @@ func _build_effects() -> void:
 	k.add("open useless website", func(_u, _d): open_useless_website())
 	k.add("open browser history", func(_u, _d): open_browser_history())
 	k.add("remove the cig break overlay", func(_u, _d): toggle_cig_overlay())
-	k.add("Shut down stream", func(u, d): alert_on_stop_streaming(u, d))
 	k.add("Raid kani_dev", func(u, d): raid_kani(u, d))
 	k.add("Impersonate iRadDev", impersonate_iRad, true)
 	k.add("Do it!", func(_u, _d): play_doit())
@@ -249,6 +277,10 @@ func _build_effects() -> void:
 	_add_paid(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", "a jumpscare", func(_u, _d): await jumpscare_woman())
 	x.use_queue("jumpscare_woman", jumpscare_queue)
 	x.set_abort("jumpscare_woman", abort_jumpscare)
+	# Stream blackout (Bits): own gate (default off), not kevin_channel_extras.
+	# Fresh live events only: on_extension_interaction checks
+	# blackout_stale_reason before running it.
+	_add_paid(x, RSThanks.KIND_EXTENSION, STREAM_BLACKOUT_SKU, "a stream blackout", func(_u, d): stream_blackout(d), GATE_STREAM_BLACKOUT_BITS)
 	extension_effects = x
 
 
@@ -340,6 +372,11 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 	# Unknown titles do nothing.
 	var title: String = data.reward_title
 	var e: RSEffects.Entry = reward_effects.find(title)
+	# Generic entries are open (GATE_NONE) except the opt-in ones ("Shut down
+	# stream"): a closed one does nothing.
+	if e != null and not RSEffects.gate_open(e.gate):
+		_log.i("Reward '%s' ignored: %s is off" % [title, e.gate])
+		return
 	if e == null and title == cheer_reward_title():
 		e = _cheer_effect
 	if e == null and RSEffects.gate_open(kevin_reward_effects.gate_for(title)):
@@ -454,8 +491,9 @@ func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> voi
 
 # Adds a paid entry whose run callable credits the viewer first (_thanks_first).
 # `label` is the entry's display label and the banner's "unleashed <label>".
-func _add_paid(t: RSEffects, kind: StringName, key: String, label: String, fn: Callable) -> void:
-	t.add(key, _thanks_first(kind, label, fn), false, null, label)
+# `gate` null = the table's default gate.
+func _add_paid(t: RSEffects, kind: StringName, key: String, label: String, fn: Callable, gate: Variant = null) -> void:
+	t.add(key, _thanks_first(kind, label, fn), false, gate, label)
 
 
 # Wraps a paid run callable (user, data) so the viewer credit banner (RSThanks)
@@ -494,14 +532,25 @@ func on_extension_interaction(data: RSTwitchEventData):
 		_log.i("Extension SKU '%s': duplicate id %s (seq %d), skipped" % [data.product_sku, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Extension: sku='%s' (%d bits)" % [data.product_sku, data.bits])
-	# This SKU map is Kevin's extension products (table default gate KEVIN).
-	if not RSEffects.gate_open(extension_effects.gate_for(data.product_sku)):
-		_log.i("Extension SKU '%s' ignored: kevin_channel_extras is off" % data.product_sku)
+	# This SKU map is Kevin's extension products (table default gate KEVIN),
+	# plus stream_blackout with its own gate.
+	var gate: StringName = extension_effects.gate_for(data.product_sku)
+	if not RSEffects.gate_open(gate):
+		_log.i("Extension SKU '%s' ignored: %s is off" % [data.product_sku, gate])
 		return
 	var e: RSEffects.Entry = extension_effects.find(data.product_sku)
 	if e == null:
 		_log.i("Unmapped SKU '%s' -- add an entry in RSCustom._build_effects()" % data.product_sku)
 		return
+	# Live only: a replayed / stale stream_blackout must never end the stream.
+	# Its id stays in paid_seen (a resend is refused the same way).
+	if data.product_sku == STREAM_BLACKOUT_SKU:
+		var why := blackout_stale_reason(data, Time.get_unix_time_from_system())
+		if not why.is_empty():
+			blackout_refused += 1
+			_log.w("Stream blackout NOT started: the event %s (id %s, seq %d). Only fresh live events can end the stream." % [
+				why, data.relay_event_id, data.relay_seq])
+			return
 	# Viewer credit comes from the run callable itself (_thanks_first), when it starts.
 	_paid_run("extension", e, data)
 
@@ -1006,11 +1055,107 @@ func suggest_no_ads(on_cig_break_activation := true) -> void:
 	RS.twitcher.chat(msg)
 
 
+## "Shut down stream" channel-point reward (gate shut_down_stream_reward_enabled).
 func alert_on_stop_streaming(user: RSUser, data: RSTwitchEventData):
-	RS.alert_scene.initialize_stop_streaming(user, data.user_input)
+	var why := reward_stale_reason(data.created_at, Time.get_unix_time_from_system())
+	if not why.is_empty():
+		blackout_refused += 1
+		_log.w("Shut down stream NOT started: the redemption %s." % why)
+		return
+	var message: String = data.user_input.strip_edges()
+	if message.is_empty():
+		message = "they redeemed %s" % SHUT_DOWN_STREAM_REWARD
+	_start_blackout(blackout_name(user, data), message)
 
 
+## Bits SKU STREAM_BLACKOUT_SKU (gate stream_blackout_bits_enabled), after the
+## freshness check in on_extension_interaction.
+func stream_blackout(data: RSTwitchEventData) -> void:
+	var message := "they bought a stream blackout"
+	if data != null and data.bits > 0:
+		message += " with %d Bits" % data.bits
+	_start_blackout(blackout_name(null, data), message)
+
+
+# Starts the countdown banner (no cancel) that ends in stop_streaming, and makes
+# sure OBS is connecting meanwhile.
+func _start_blackout(who: String, message: String) -> void:
+	blackout_started += 1
+	_log.i("Stream blackout by %s: OBS StopStream when the countdown ends (no cancel)." % who)
+	RS.no_obs_ws.sync_blackout_connection()
+	RS.alert_scene.initialize_stop_streaming(who, message)
+
+
+## The name the blackout banner shows: the event's display name, else its
+## login, else the RSUser's, else RSThanks.NO_NAME ("A viewer").
+static func blackout_name(user: RSUser, data: RSTwitchEventData) -> String:
+	var who := ""
+	if data != null:
+		who = data.display_name.strip_edges()
+		if who.is_empty():
+			who = data.username.strip_edges()
+	if who.is_empty() and user != null:
+		who = user.display_name.strip_edges() if not user.display_name.strip_edges().is_empty() else user.username.strip_edges()
+	return RSThanks.NO_NAME if who.is_empty() else who
+
+
+## Why a stream_blackout relay event must NOT end the stream, or "" when it is
+## a fresh live event. Fail safe: anything not provably fresh is refused.
+##   - relay_replay (delivered with the reconnect backlog before "ready", or
+##     flagged replay/backfill by nivek): refused, whatever its age.
+##   - No usable time: created_at absent and no server ts, or a created_at that
+##     is present but can't be parsed: refused.
+##   - Event time t = created_at when present, else the server ts. Refused when
+##     the relay logged it more than BLACKOUT_MAX_AGE_S after created_at (both
+##     nivek server times), when it is that much older than the newest relay
+##     event seen on the connection (server to server), when it is that old by
+##     the local clock `now`, or more than BLACKOUT_MAX_FUTURE_S in the future.
+static func blackout_stale_reason(data: RSTwitchEventData, now: float) -> String:
+	if data == null:
+		return "has no data"
+	if data.relay_replay:
+		return "was replayed (reconnect backlog, or flagged replay/backfill)"
+	var created := -1.0
+	if not data.created_at.strip_edges().is_empty():
+		created = RSSlots.slots_parse_time(data.created_at)
+		if created < 0.0:
+			return "has an unparseable created_at"
+	var ts := data.relay_ts
+	if created < 0.0 and ts < 0.0:
+		return "has no usable timestamp (no created_at, no server ts)"
+	if created >= 0.0 and ts >= 0.0 and ts - created > BLACKOUT_MAX_AGE_S:
+		return "was relayed %.0f s after it was created" % (ts - created)
+	var t := created if created >= 0.0 else ts
+	if data.relay_newest_ts >= 0.0 and data.relay_newest_ts - t > BLACKOUT_MAX_AGE_S:
+		return "is %.0f s older than the newest relay event" % (data.relay_newest_ts - t)
+	if now - t > BLACKOUT_MAX_AGE_S:
+		return "is %.0f s old" % (now - t)
+	if t - now > BLACKOUT_MAX_FUTURE_S:
+		return "is timestamped %.0f s in the future" % (t - now)
+	return ""
+
+
+## Why a "Shut down stream" redemption must NOT end the stream, or "". These
+## come live from Twitch EventSub (no replay; twitcher drops repeated message
+## ids), so a redemption without redeemed_at is accepted; one whose redeemed_at
+## can't be parsed, is older than BLACKOUT_MAX_AGE_S or more than
+## BLACKOUT_MAX_FUTURE_S in the future (local clock `now`) is refused.
+static func reward_stale_reason(redeemed_at: String, now: float) -> String:
+	if redeemed_at.strip_edges().is_empty():
+		return ""
+	var t := RSSlots.slots_parse_time(redeemed_at)
+	if t < 0.0:
+		return "has an unparseable redeemed_at"
+	if now - t > BLACKOUT_MAX_AGE_S:
+		return "is %.0f s old" % (now - t)
+	if t - now > BLACKOUT_MAX_FUTURE_S:
+		return "is timestamped %.0f s in the future" % (t - now)
+	return ""
+
+
+## End of the blackout countdown (RSAlertOverlay): OBS StopStream.
 func stop_streaming():
+	_log.i("Stream blackout countdown over: stopping the stream in OBS.")
 	RS.no_obs_ws.stop_stream()
 
 

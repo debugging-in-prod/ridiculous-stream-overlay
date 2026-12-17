@@ -28,8 +28,9 @@ func _on_btn_open_cache_cheer_emotes_dir_pressed():
 	OS.shell_open(RS.settings.cache_cheermote)
 
 
+# Only connects while a stream blackout toggle is on (NoOBSWS connection rule).
 func _on_btn_obs_connect_pressed():
-	RS.no_obs_ws.connect_to_obsws(int(RS.settings.obs_websocket_port), RS.settings.obs_websocket_password)
+	RS.no_obs_ws.sync_blackout_connection(true)
 
 
 func _on_btn_obs_req_api_pressed() -> void:

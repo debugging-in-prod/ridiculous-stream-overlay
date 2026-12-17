@@ -13,6 +13,10 @@ const DURATION = 10.0
 @onready var sfx_alert = %sfx_alert
 @onready var vb_cnt: VBoxContainer = %vb_cnt
 
+## Tests only: > 0 runs the stop-stream countdown for this many seconds instead
+## of DURATION. 0 (production): DURATION, 10 s.
+var stop_streaming_duration_override: float = 0.0
+
 
 func _ready():
 	set_process(false)
@@ -23,15 +27,29 @@ func start():
 	vb_cnt.child_exiting_tree.connect(func(_n): visible = vb_cnt.get_child_count() > 1)
 
 
-func initialize_stop_streaming(user: RSUser, message: String) -> void:
+## Stream blackout (RSCustom._start_blackout): countdown banner, then
+## RS.custom.stop_streaming (OBS StopStream). `who` is the viewer's name (the
+## caller resolves the fallback). No cancel button: the stream ends when the
+## countdown does.
+func initialize_stop_streaming(who: String, message: String) -> void:
 	var bbcode := "{user} will forcefully end the strem in {sec_left} s\nbecause {message}."
 	bbcode = RSAlertOverlay.decorate_all_tags(bbcode, PRE, SUF)
 	bbcode = bbcode.format(
-		{"user": user.display_name,
-		"message": message})
+		{"user": RSAlertOverlay.escape_bbcode(who),
+		"message": RSAlertOverlay.escape_bbcode(message)})
 	#var callable : Callable = (func(): print("Shut down activated") )
 	var callable : Callable = RS.custom.stop_streaming
-	instantiate_new_bar(bbcode, callable)
+	instantiate_new_bar(bbcode, callable, stop_streaming_duration(), false)
+
+
+## Seconds of the stop-stream countdown: DURATION unless a test shortened it.
+func stop_streaming_duration() -> float:
+	return stop_streaming_duration_override if stop_streaming_duration_override > 0.0 else DURATION
+
+
+## Viewer text shown literally in a bbcode label: "[" becomes "[lb]".
+static func escape_bbcode(text: String) -> String:
+	return text.replace("[", "[lb]")
 
 
 func initialize_raid(user: RSUser, to_user : RSUser, message: String = "") -> void:
@@ -62,11 +80,12 @@ func raid_selected_username(to_username: String, from_user: RSUser, message: Str
 	initialize_raid(from_user, user_to_raid, message)
 
 
-func instantiate_new_bar(bbcode: String, callable_with_bindings: Callable, duration := DURATION) -> void:
+## `cancellable` false hides the bar's close (cancel) button.
+func instantiate_new_bar(bbcode: String, callable_with_bindings: Callable, duration := DURATION, cancellable := true) -> void:
 	sfx_alert.play()
 	var new_bar := BAR_PACK.instantiate()
 	vb_cnt.add_child(new_bar)
-	new_bar.start(bbcode, callable_with_bindings, duration)
+	new_bar.start(bbcode, callable_with_bindings, duration, cancellable)
 	show()
 
 static func decorate_all_tags(text: String, prefix: String, suffix: String) -> String:

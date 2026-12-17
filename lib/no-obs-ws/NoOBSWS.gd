@@ -25,6 +25,89 @@ var is_state_open : bool:
 	get():
 		return _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
 
+## True once OBS answered our Identify with Identified on the current socket
+## (requests are only accepted from then on). False again when it closes.
+var is_identified := false
+
+# ============================ Stream blackout =================================
+# The OBS connection is used for the stream blackout only (RSCustom: Bits SKU
+# "stream_blackout" and the "Shut down stream" reward, both ending in
+# stop_stream after the 10 s countdown). The rest of this module (start(),
+# start_connection(), the floating-menu OBS buttons) stays disabled, see
+# RSMain.start_everything.
+# Connection rule: connect only after the overlay was started (RSMain startup
+# rule: nothing opens a connection at launch) and only while at least one of
+# RSSettings.stream_blackout_bits_enabled / shut_down_stream_reward_enabled is
+# on (blackout_wanted). sync_blackout_connection() applies that: RSMain calls
+# it from _start_sources, the config window when a toggle or the OBS fields
+# change. With both toggles off nothing connects and an open socket is closed.
+# Secrets: the password and anything derived from it (the Identify
+# authentication string, the base64 secret) are never logged.
+
+## Seconds stop_stream() waits for the connection (and Identified) when it is
+## not up yet at the end of the countdown.
+const STOP_STREAM_CONNECT_WAIT_S := 5.0
+## Sockets opened (connect_to_obsws calls that got as far as connect_to_url).
+## Read by the smoke test.
+var connect_attempts: int = 0
+## StopStream requests sent / not sent because OBS could not be reached.
+var stop_stream_sent: int = 0
+var stop_stream_failed: int = 0
+
+
+## True when at least one stream blackout trigger is switched on.
+static func blackout_wanted(s: RSSettings) -> bool:
+	return s != null and (s.stream_blackout_bits_enabled or s.shut_down_stream_reward_enabled)
+
+
+## ws:// URL for an OBS host and port, or "" when either is unusable. A host
+## without a scheme gets "ws://" (OBS WebSocket listens on plain ws locally).
+static func obs_url(host: String, port: int) -> String:
+	var h := host.strip_edges().trim_suffix("/")
+	if h.is_empty() or port < 1 or port > 65535:
+		return ""
+	if not (h.begins_with("ws://") or h.begins_with("wss://")):
+		h = "ws://" + h
+	return "%s:%d" % [h, port]
+
+
+## True when the OBS host and port are set to something connect_to_obsws can use.
+func has_connection_settings() -> bool:
+	return not obs_url(RS.settings.obs_websocket_url, RS.settings.obs_websocket_port).is_empty()
+
+
+## True while a socket exists (connecting, open or closing).
+func has_socket() -> bool:
+	return _ws != null
+
+
+## Connects or disconnects to match the blackout toggles (see the notes above).
+## `reconnect`: drop an existing socket and connect again (the host, port or
+## password changed). A no-op before the overlay is started.
+func sync_blackout_connection(reconnect: bool = false) -> void:
+	if not RS.overlay_active:
+		return
+	if not blackout_wanted(RS.settings):
+		if _ws != null:
+			_log.i("Stream blackout toggles are off: closing the OBS connection.")
+			disconnect_obs()
+		return
+	if not has_connection_settings():
+		if _ws != null:
+			disconnect_obs()
+		_log.w("Stream blackout is on, but the OBS WebSocket host or port is not set.")
+		return
+	if reconnect or _ws == null:
+		connect_to_obsws(RS.settings.obs_websocket_port, RS.settings.obs_websocket_password)
+
+
+## Closes the socket (if any). Requests still waiting for an answer never get one.
+func disconnect_obs() -> void:
+	is_identified = false
+	if _ws != null:
+		_ws.close()
+		_ws = null
+
 var is_stream_on := true:
 	set(val):
 		is_stream_on = val
@@ -200,11 +283,32 @@ func toggle_brave_mute() -> void:
 	set_input_mute("Brave", is_brave_muted)
 
 
+## Sends OBS StopStream (the end of the stream blackout countdown). If OBS is
+## not connected yet, connects first (only while a blackout toggle is on) and
+## waits up to STOP_STREAM_CONNECT_WAIT_S for Identified.
 func stop_stream() -> void:
+	if not is_identified:
+		if not RS.overlay_active or not blackout_wanted(RS.settings):
+			stop_stream_failed += 1
+			_log.w("StopStream not sent: OBS is not connected and both stream blackout toggles are off (or the overlay is not started).")
+			return
+		if _ws == null:
+			connect_to_obsws(RS.settings.obs_websocket_port, RS.settings.obs_websocket_password)
+		var deadline := Time.get_ticks_msec() + int(STOP_STREAM_CONNECT_WAIT_S * 1000.0)
+		while not is_identified and _ws != null and Time.get_ticks_msec() < deadline:
+			await get_tree().process_frame
+		if not is_identified:
+			stop_stream_failed += 1
+			_log.e("StopStream not sent: could not connect to OBS at %s." % obs_url(RS.settings.obs_websocket_url, RS.settings.obs_websocket_port))
+			return
 	var request_type = "StopStream"
 	var request_data = {}
+	stop_stream_sent += 1
+	_log.i("Sending StopStream to OBS.")
 	var request = make_generic_request(request_type, request_data)
 	await request.response_received
+	var status: Dictionary = request.message.get_data().get("request_status", {}) if request.message != null else {}
+	_log.i("StopStream answered: result=%s code=%s" % [status.get("result", "?"), status.get("code", "?")])
 
 
 func restart_media(media_name) -> void:
@@ -215,17 +319,28 @@ func restart_media(media_name) -> void:
 
 
 # ============================ TheYagich OG code ============================
+# Opens a new socket (an existing one is closed first). An empty password is
+# allowed (OBS with authentication off); if OBS asks for authentication anyway,
+# it rejects the Identify and closes the socket. The password is bound to this
+# socket's auth handler only (rebound on every call, so a changed password is
+# used) and never logged.
 func connect_to_obsws(port: int, password: String = "") -> void:
-	if password.is_empty():
-		_log.e("Websocket password missing.")
+	disconnect_obs()
+	var url := obs_url(RS.settings.obs_websocket_url, port)
+	if url.is_empty():
+		_log.e("OBS WebSocket host or port missing.")
 		return
+	for c: Dictionary in _auth_required.get_connections():
+		_auth_required.disconnect(c["callable"])
+	connect_attempts += 1
 	_ws = WebSocketPeer.new()
-	var err := _ws.connect_to_url("%s:%s" % [RS.settings.obs_websocket_url, port])
+	var err := _ws.connect_to_url(url)
 	if err == OK:
-		if not _auth_required.is_connected(_authenticate):
-			_auth_required.connect(_authenticate.bind(password))
+		_auth_required.connect(_authenticate.bind(password))
+		_log.i("Connecting to %s" % url)
 	else:
-		_log.e("Couldn't connect. Error: %s" % err)
+		_ws = null
+		_log.e("Couldn't connect to %s. Error: %s" % [url, error_string(err)])
 
 
 func make_generic_request(
@@ -302,6 +417,7 @@ func _poll_socket() -> void:
 		WebSocketPeer.STATE_CLOSING:
 			pass
 		WebSocketPeer.STATE_CLOSED:
+			is_identified = false
 			if _ws.get_close_code() == -1:
 				connection_failed.emit()
 			else:
@@ -312,6 +428,9 @@ func _poll_socket() -> void:
 
 func _handle_packet(packet: PackedByteArray) -> void:
 	var message = NoOBSMessage.from_json(packet.get_string_from_utf8())
+	if message == null:
+		_log.w("Dropped an OBS WebSocket frame that is not a valid message.")
+		return
 	_handle_message(message)
 
 
@@ -327,6 +446,7 @@ func _handle_message(message: NoOBSMessage) -> void:
 				_send_message(m)
 
 		NoOBSEnums.WebSocketOpCode.IDENTIFIED:
+			is_identified = true
 			connection_ready.emit()
 			_log.i("Connected.")
 
@@ -390,8 +510,9 @@ func _authenticate(message: NoOBSMessage, password: String) -> void:
 	var m = NoOBSMessage.new()
 	m.op_code = NoOBSEnums.WebSocketOpCode.IDENTIFY
 	m._d["authentication"] = auth_string
-	_log.i("Authentication...")
-	_log.i(m._to_string())
+	# Never log the message itself: its authentication string is derived from
+	# the password (and with the salt/challenge it can be brute-forced offline).
+	_log.i("Authenticating (Identify sent, authentication not logged).")
 	_send_message(m)
 
 

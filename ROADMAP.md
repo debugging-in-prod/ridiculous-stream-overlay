@@ -75,7 +75,11 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   with `CAPTURE_HOLD=<s>` a compositor screenshot can show the real frame.
   Still needs a look by eye on Kevin's Wayland/libdecor setup and on Windows.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
-  code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
+  code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
+  the stream blackout (opt-in `stream_blackout` SKU / `Shut down stream`
+  reward) uses `NoOBSWS` only to send `StopStream`, connecting after Start and
+  only while one of its toggles is on (`NoOBSWS.sync_blackout_connection`).
+  Not yet tried against a real OBS; the smoke test uses a fake OBS v5 server.
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel
   extension in `nivek/twitch-extension/`, in draft mode. The core-api endpoint
   `POST /api/overlay/extension` verifies the signed Bits receipt and pushes an

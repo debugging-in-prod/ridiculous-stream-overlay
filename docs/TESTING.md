@@ -313,7 +313,7 @@ empty `redirect_url` stops `RSTwitcher.start()` and its empty
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; the stream blackout toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true`, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`stream_blackout_defaults`), and both toggles are still false on disk after the saves (`stream_blackout_saved_off`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 06 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 05. |
 | 07 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
@@ -671,7 +671,8 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   that default and the checkbox.
 - `kevin_extras_off` then fires the gated triggers with the extras off: the
   `theyagich` `wb!` chat trigger, the rewards `Beer Nye!`, `smoke chirp` and
-  `Shut down stream`, the `jumpscare` power-up, and the `test_beans` /
+  `Shut down stream` (now off through its own toggle, see Stream blackout
+  below), the `jumpscare` power-up, and the `test_beans` /
   `jumpscare_woman` SKUs. It checks that nothing spawns, shows, plays or
   queues an alert. It also checks that the generic `fart` reward still plays.
   The `kiwi` trigger is deliberately not fired (it would open a browser).
@@ -679,7 +680,44 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   with the extras off. `_run` then sets `RS.settings.kevin_channel_extras = true` (in memory
   only) before `relay_extension_test_beans`. Every later check, including the
   jumpscare, `reward_smoke_chirp`, `reward_beer_nye` and
-  `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
+  `reward_shut_down_stream_alert` (which also turns on its own toggle,
+  `shut_down_stream_reward_enabled`, and checks the bar has no visible cancel
+  button and a 10 s countdown), runs with the extras on.
+
+Stream blackout (`RSCustom` `stream_blackout` SKU and `Shut down stream`
+reward, `NoOBSWS.sync_blackout_connection` / `stop_stream`, see
+[FEATURES.md](FEATURES.md#stream-blackout-obs)). `_test_stream_blackout` runs
+right after `reward_shut_down_stream_alert` against `FakeObsServer`, a fake OBS
+WebSocket v5 server written in GDScript inside `smoke_all.gd` (TCPServer on
+127.0.0.1, port chosen by the OS, `WebSocketPeer.accept_stream`; Hello with an
+authentication challenge + salt, Identify checked against the password, then
+Identified; requests recorded by `requestType` and answered). It never
+touches a real OBS and needs no Python. The countdown is shortened to 0.4 s
+(`RSAlertOverlay.stop_streaming_duration_override`; production 10 s). The OBS
+fields go through the config window's drawer (`apply_obs_fields`) and are
+cleared again at the end; the NoOBSWS / RSCustom loggers are switched on
+(debug) for the block and restored.
+- `stream_blackout_off_no_obs`: both toggles default off; nothing connected at
+  Start; setting the OBS fields connects nothing; a live `stream_blackout` SKU
+  and a `Shut down stream` reward (with `kevin_channel_extras` on) do nothing.
+- `stream_blackout_replay_stale_skipped`: Bits toggle on (a click on the
+  checkbox: connects and authenticates). A replayed event (before `ready`), one
+  flagged `backfill`, a stale `ts`, a stale `created_at`, no timestamp, an
+  unparseable `created_at`, and a stale reward `redeemed_at` are all refused
+  (`blackout_refused` +7): no countdown, no `StopStream`.
+- `stream_blackout_bits_stop_stream`: a fresh live SKU event shows the bar
+  naming the viewer and "1000 Bits", no visible (and disabled) cancel button,
+  Dario's sound, and `StopStream` reaches the fake OBS; the same transaction id
+  again is a `paid_seen` duplicate.
+- `stream_blackout_reward_stop_stream`: reward toggle on, Bits toggle off,
+  `kevin_channel_extras` off: the connection stays, the reward shows the bar
+  without cancel and `StopStream` reaches the fake OBS.
+- `stream_blackout_obs_disconnect`: both toggles off again closes the socket.
+- `stream_blackout_no_secret_logged`: no printed or logged line holds the
+  password, the base64 secret or the Identify authentication string, the
+  capture did see the OBS lines, and no Identify was rejected.
+- `startup_before_start` also checks that no OBS socket exists and nothing
+  tried to connect before Start. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
 Viewer thanks banner (`RSThanks`, `RS.thanks`, see
@@ -901,6 +939,13 @@ the event consumers are not bound there yet.
   fits the window. The detail prints `grid_h` against `old_caption_layout_h`
   (token caption line + separation + token field), i.e. how much taller the
   window was created because of the field.
+- `config_obs_drawer` (runs right after `discord_url_config`, before Start):
+  the stream blackout toggles exist and are off (also `RSSettings` defaults),
+  the "OBS WebSocket" drawer is collapsed by default, the password field is
+  `secret`, and opening then closing the drawer (`btn_obs_drawer` toggled, as
+  a click does) leaves the window size and `natural_height` unchanged with no
+  shown resize recorded (`config_shown_once` checks the whole run after it);
+  open, the content still fits the width.
 - `discord_url_old_settings`: a probe `settings.tres` in the smoke data dir
   written without `discord_url` (older format) loads with every value it holds
   and the default link; saved and re-read it keeps them all plus the new

@@ -31,6 +31,18 @@ var product_sku: String
 # (RSCustom.paid_seen). relay_seq is the per-broadcaster relay log seq.
 var relay_event_id: String
 var relay_seq: int
+# Also set by RSNivekRelay, for live-only effects (RSCustom.blackout_stale_reason):
+# relay_replay is true when the event came with the replayed backlog (before
+# "ready", e.g. after a reconnect) or nivek flagged it replay/backfill;
+# relay_ts is the unix time of its server timestamp `ts` and relay_newest_ts the
+# newest server ts seen on the connection when it was delivered (-1.0 = none).
+# Other effects ignore them, so their replay behaviour is unchanged.
+var relay_replay: bool = false
+var relay_ts: float = -1.0
+var relay_newest_ts: float = -1.0
+# When the event happened, as sent (RFC 3339 string, "" if absent): the
+# payload's created_at, or redeemed_at for a channel-point redemption.
+var created_at: String
 
 
 static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchEventData:
@@ -39,6 +51,7 @@ static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchE
 	if body.has("user_id"): data.user_id = body.user_id as int
 	if body.has("user_login"): data.username = body.user_login
 	if body.has("user_name"): data.display_name = body.user_name
+	if body.get("created_at") is String: data.created_at = body.created_at
 	match _type:
 		"channel.follow":
 			data.followed_at = body.followed_at
@@ -48,6 +61,7 @@ static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchE
 			data.reward_title = body.reward.title
 			data.reward_cost = body.reward.cost as int
 			data.reward_prompt = body.reward.prompt
+			if body.get("redeemed_at") is String: data.created_at = body.redeemed_at
 		"channel.raid":
 			data.from_broadcaster_user_id = body.from_broadcaster_user_id as int
 			data.from_broadcaster_username = body.from_broadcaster_user_login

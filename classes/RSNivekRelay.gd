@@ -10,7 +10,11 @@ class_name RSNivekRelay
 ## EventSub path (RSTwitcher). Unknown kinds are logged and skipped. Every event
 ## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
 ## envelope id and seq (relay_event_id, relay_seq) so paid handlers can dedupe
-## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers). See
+## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers), plus how
+## it arrived (relay_replay: replayed backlog or flagged replay/backfill;
+## relay_ts / relay_newest_ts: server times) so a live-only effect (the stream
+## blackout, RSCustom.blackout_stale_reason) can refuse replayed or stale
+## events. Every other consumer ignores those, so replay behaves as before. See
 ## ~/code/nivek cmd/core-api overlay relay.
 ##
 ## Group goals (kinds "goal" and "goal_unlocked") are full-state frames,
@@ -385,6 +389,10 @@ func _handle_event(event: Variant) -> void:
 	var replay := not _ready_seen
 	var ts := frame_ts(ev)
 	_newest_ts = maxf(_newest_ts, ts)
+	# For live-only effects (the stream blackout): replayed, or flagged by nivek
+	# as a replay/backfill on the envelope or the payload. Set on the
+	# RSTwitchEventData (relay_replay) only; nothing else here changes.
+	var paid_ctx := {"replay": replay or flagged_replay(ev) or flagged_replay(payload), "ts": ts, "newest_ts": _newest_ts}
 
 	match kind:
 		_KIND_CHEER:
@@ -393,7 +401,7 @@ func _handle_event(event: Variant) -> void:
 			# reads for "channel.cheer", so consumers get an identical event shape
 			# whether it came from Twitch directly or via the relay.
 			if typeof(payload) == TYPE_DICTIONARY:
-				cheered.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.cheer", payload), event_id, seq))
+				cheered.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.cheer", payload), event_id, seq, paid_ctx))
 		_KIND_REDEMPTION:
 			# Left to the direct-Twitch path for now (see file header).
 			pass
@@ -401,12 +409,12 @@ func _handle_event(event: Variant) -> void:
 			# nivek's flat PowerUpPayload {power_up_id, power_up_title, bits,
 			# user_*} maps onto RSTwitchEventData via the matching parser case.
 			if typeof(payload) == TYPE_DICTIONARY:
-				power_up_redeemed.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.custom_power_up_redemption.add", payload), event_id, seq))
+				power_up_redeemed.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.custom_power_up_redemption.add", payload), event_id, seq, paid_ctx))
 		_KIND_EXTENSION:
 			# nivek's flat ExtensionPayload {product_sku, bits, user_*} maps onto
 			# RSTwitchEventData via the "extension.bits" parser case.
 			if typeof(payload) == TYPE_DICTIONARY:
-				extension_interaction.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("extension.bits", payload), event_id, seq))
+				extension_interaction.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("extension.bits", payload), event_id, seq, paid_ctx))
 		_KIND_SLOTS:
 			# Passed on as-is with how it arrived (see slots_spun):
 			# RSCustom.on_slots_spun validates the fields, drops duplicates
@@ -453,10 +461,32 @@ func _handle_event(event: Variant) -> void:
 		_persist_cursor()
 
 
-static func _with_relay_ids(data: RSTwitchEventData, event_id: String, seq: int) -> RSTwitchEventData:
+## `ctx` (optional): {replay: bool, ts: float, newest_ts: float}, copied onto
+## relay_replay / relay_ts / relay_newest_ts.
+static func _with_relay_ids(data: RSTwitchEventData, event_id: String, seq: int, ctx: Dictionary = {}) -> RSTwitchEventData:
 	data.relay_event_id = event_id
 	data.relay_seq = seq
+	data.relay_replay = ctx.get("replay", false) == true
+	data.relay_ts = float(ctx.get("ts", -1.0))
+	data.relay_newest_ts = float(ctx.get("newest_ts", -1.0))
 	return data
+
+
+## True when nivek marked an envelope or payload as replayed / backfilled
+## (any of REPLAY_FLAGS set to true, "true" or 1). Not a Dictionary: false.
+const REPLAY_FLAGS: Array[String] = ["replay", "replayed", "is_replay", "backfill", "is_backfill"]
+static func flagged_replay(d: Variant) -> bool:
+	if typeof(d) != TYPE_DICTIONARY:
+		return false
+	var dict: Dictionary = d
+	for k: String in REPLAY_FLAGS:
+		var v: Variant = dict.get(k)
+		if v == null:
+			continue
+		if (v is bool and v) or (v is String and (v as String).strip_edges().to_lower() == "true") \
+				or ((v is int or v is float) and float(v) == 1.0):
+			return true
+	return false
 
 
 ## Emits the slots spins held during a replay, in order, as replay events judged

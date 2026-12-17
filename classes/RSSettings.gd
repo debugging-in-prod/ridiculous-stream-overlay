@@ -154,9 +154,25 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 # no-OBS-ws settings
 @export var obs_use_module := true
 @export var obs_autoconnect : bool
+## OBS WebSocket (v5) host, e.g. "localhost", "127.0.0.1" or "ws://127.0.0.1"
+## (NoOBSWS.obs_url adds "ws://" when no scheme is given). Set in the config
+## window's "OBS WebSocket" drawer. Only used for the stream blackout below.
 @export var obs_websocket_url : String
 @export var obs_websocket_port : int
+## Never logged or shown in clear: the config window's field is secret.
 @export var obs_websocket_password : String
+
+# Stream blackout: ends the stream through OBS (StopStream) after the 10 s
+# countdown banner (RSAlertOverlay.initialize_stop_streaming, no cancel). Two
+# separate opt-ins, both off by default; NoOBSWS only connects while at least
+# one is on (NoOBSWS.blackout_wanted). A settings.tres written before these
+# existed has no key for them and loads them as false: no migration needed.
+## Bits trigger: Twitch Extension SKU "stream_blackout" via the nivek relay
+## (RSCustom.STREAM_BLACKOUT_SKU). Only fresh live events can fire it.
+@export var stream_blackout_bits_enabled := false
+## Channel-point reward "Shut down stream" (RSCustom.SHUT_DOWN_STREAM_REWARD).
+## Gated by this toggle only (not kevin_channel_extras).
+@export var shut_down_stream_reward_enabled := false
 
 # Nivek overlay relay (durable cheer feed). Leave blank to keep cheers on the
 # direct-Twitch path. When both are set, RSNivekRelay becomes the cheer source.
