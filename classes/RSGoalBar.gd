@@ -7,10 +7,18 @@ class_name RSGoalBar
 ##
 ## Frames are full state, never deltas: the bar draws the latest one. For the
 ## same goal id a frame with a lower current than the one shown is ignored; a
-## different goal id replaces the goal shown. "cancelled" hides the bar at once.
-## "unlocked" fills the bar, holds it for hold_s() (UNLOCKED_HOLD_S) and then
-## fades it out. A goal that finished that way (or was cancelled) is not brought
-## back by a later frame for it, e.g. nivek's seq-0 state frame on reconnect.
+## different goal id replaces the goal shown with a freshly built bar (empty
+## fill, no leftover fade or flash from the old one). "cancelled" hides the bar
+## at once. "unlocked" fills the bar, holds it for at least hold_s()
+## (UNLOCKED_HOLD_S) and for as long as the unlock effect still plays
+## (RSGoalUnlock.is_busy(), at most max_hold_s()), then fades it out. A goal
+## that finished that way, was cancelled, or was replaced by a new goal while
+## unlocked is not brought back by a later frame for it, e.g. nivek's seq-0
+## state frame on reconnect. nivek's seq-0 state frame for an unlocked goal the
+## bar is not holding (e.g. after an overlay restart within nivek's 10 minute
+## GoalStateUnlockedWindow) is stored and finishes that goal, but is never
+## drawn: a completed bar only shows as the continuation of its unlock (issue
+## #59).
 ## The bar never shows before the first goal frame (no empty frame).
 ## A replayed frame older than REPLAY_STALE_S is stored but never drawn (no
 ## hold, no moment) and hides whatever the bar showed; an unlocked one is also
@@ -76,8 +84,15 @@ const FADE_IN_S := 0.25
 const FADE_OUT_S := 0.5
 const FLASH_S := 0.6
 const PULSE_SCALE := 1.08
-## Seconds an unlocked goal stays on screen before it fades out.
-const UNLOCKED_HOLD_S := 15.0
+## Seconds an unlocked goal stays on screen at least before it fades out (also
+## when no unlock effect runs). Longer while the unlock effect still plays.
+const UNLOCKED_HOLD_S := 6.0
+## Upper bound for the unlocked hold while waiting for the unlock effect: two
+## queued chaos bundles with their watchdog margin fit (RSGoalUnlock QUEUE_CAP,
+## CHAOS_S + WATCHDOG_MARGIN_S).
+const UNLOCKED_MAX_HOLD_S := 45.0
+## How often the unlocked hold checks whether the unlock effect is over.
+const EFFECT_POLL_S := 0.25
 ## A goal_unlocked whose server ts is older than this plays no unlock moment.
 const UNLOCK_STALE_S := 120.0
 ## A replayed goal frame whose server ts is older than this is stored but never
@@ -97,6 +112,9 @@ var ignored := 0
 var unlock_moments := 0
 var suppressed := 0
 var stale_replays := 0
+## nivek seq-0 state frames for an unlocked goal the bar was not holding:
+## stored and finished, never drawn (no completed bar after a restart).
+var state_unlocked_skipped := 0
 ## Tests only: > 0 replaces UNLOCKED_HOLD_S.
 var hold_override := 0.0
 
@@ -193,6 +211,12 @@ static func is_stale_replay(meta: Dictionary) -> bool:
 		and Time.get_unix_time_from_system() - ts > REPLAY_STALE_S
 
 
+## True for nivek's post-ready state frame: not replayed and no log position
+## (seq 0, id "goal_state:<id>:<current>"). Live sequenced frames have seq > 0.
+static func is_state_frame(meta: Dictionary) -> bool:
+	return not bool(meta.get("replay", false)) and int(meta.get("seq", 0)) <= 0
+
+
 ## Sets RS.settings.goal_bar_position (unknown -> top_left) and moves the bar
 ## if it is showing. Does not mark settings dirty: the config panel does that.
 func set_position_preset(preset: String) -> void:
@@ -249,9 +273,21 @@ func current_region() -> Rect2:
 	return region(preset_or_default(RS.settings.goal_bar_position), get_viewport().get_visible_rect().size)
 
 
-## Seconds an unlocked goal stays up: hold_override, else UNLOCKED_HOLD_S.
+## Seconds an unlocked goal stays up at least: hold_override, else
+## UNLOCKED_HOLD_S.
 func hold_s() -> float:
 	return hold_override if hold_override > 0.0 else UNLOCKED_HOLD_S
+
+
+## Seconds an unlocked goal stays up at most while the unlock effect plays.
+func max_hold_s() -> float:
+	return maxf(hold_s(), UNLOCKED_MAX_HOLD_S)
+
+
+## True while RSGoalUnlock plays (or queues) an unlock effect: the unlocked bar
+## stays up until it is over, so the celebration is not cut short.
+func unlock_effect_busy() -> bool:
+	return is_instance_valid(RS.goal_unlock) and RS.goal_unlock.is_busy()
 
 
 ## Removes the bar from the screen (the stored goal is kept).
@@ -320,6 +356,11 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 		ignored += 1
 		_log.i("Goal %d already finished, frame ignored" % id)
 		return false
+	# A new goal replaces an unlocked one: the completed goal is done for good,
+	# so no later frame for it (replay, state frame) can bring its bar back.
+	if not same and not _goal.is_empty() and is_unlocked() and current_goal_id() != PREVIEW_ID:
+		_finished_ids[current_goal_id()] = true
+		_log.i("Goal %d (unlocked) replaced by goal %d, finished" % [current_goal_id(), id])
 	_goal = {"id": id, "title": str(data.get("title", "")), "current": current, "target": target,
 		"status": status, "effect_key": str(data.get("effect_key", ""))}
 	# Optional, goal_unlocked frames from newer nivek only (RSNivekRelay
@@ -348,6 +389,17 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 		hide_now()
 		_log.i("Goal %d: replayed frame older than %.0f s, state stored, not drawn" % [id, REPLAY_STALE_S])
 		return true
+	if not force and status == STATUS_UNLOCKED and is_state_frame(meta) and _holding_id != id:
+		# nivek's seq-0 state frame (sent after every ready) still names a goal
+		# for 10 minutes after it unlocked. Unless the bar is holding that
+		# unlock right now, the completed goal is not drawn again (e.g. after an
+		# overlay restart, which forgets _finished_ids): done, hidden, stored.
+		state_unlocked_skipped += 1
+		_finished_ids[id] = true
+		_cancel_hold()
+		hide_now()
+		_log.i("Goal %d: state frame for an unlocked goal not on screen, finished, not drawn" % id)
+		return true
 	if not force and not RS.settings.goal_bar_enabled:
 		suppressed += 1
 		if status == STATUS_UNLOCKED:
@@ -363,9 +415,10 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 
 
 # Builds the bar if needed and moves it to the stored goal. A new goal (not
-# same) starts the fill from empty; the fill always tweens.
+# same) gets a freshly built bar (no fade-out, flash or pulse of the previous
+# goal carries over) whose fill starts from empty; the fill always tweens.
 func _draw(same: bool) -> void:
-	if not is_showing():
+	if not is_showing() or not same:
 		_build()
 		same = false
 	var id := current_goal_id()
@@ -483,15 +536,22 @@ func _cancel_hold() -> void:
 	_holding_id = PREVIEW_ID - 1
 
 
-# Unlocked: keep the full bar up for hold_s(), then fade it out and hide it.
-# Tree timers, not tweens, so a bar freed early never leaves this waiting.
+# Unlocked: keep the full bar up for hold_s() and then for as long as the
+# unlock effect still plays (capped at max_hold_s()), then fade it out and hide
+# it. Tree timers, not tweens, so a bar freed early never leaves this waiting.
+# A new goal or a cancel bumps _hold_gen and ends this quietly.
 func _hold_then_hide(id: int) -> void:
 	_hold_gen += 1
 	var gen := _hold_gen
 	_holding_id = id
+	var t0 := Time.get_ticks_msec()
 	await get_tree().create_timer(hold_s()).timeout
 	if gen != _hold_gen:
 		return
+	while unlock_effect_busy() and float(Time.get_ticks_msec() - t0) / 1000.0 < max_hold_s():
+		await get_tree().create_timer(EFFECT_POLL_S).timeout
+		if gen != _hold_gen:
+			return
 	_finished_ids[id] = true
 	_holding_id = PREVIEW_ID - 1
 	if not is_showing():
