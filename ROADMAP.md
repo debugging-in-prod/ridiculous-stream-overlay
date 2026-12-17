@@ -129,6 +129,18 @@ Shipped (merged to `main`):
   tiers (e.g. a bigger effect for 7-7-7), a settings/dashboard page for the
   slots options (bet, payout, unit name live in nivek), and an optional
   channel-point reward that buys currency.
+- Roulette wheel widget for nivek relay kind `roulette` (feat/roulette-wheel;
+  nivek picks the pocket and settles the bet, the overlay only animates it):
+  `RSRoulette`, a procedurally drawn European single-zero wheel on the right
+  edge below the slots corner that lands the server's pocket under the
+  pointer, with name, bet, pocket/colour and payout; deduped by `spin_id`,
+  spins older than 30 s dropped, queue of one, slots spin/win sounds reused.
+  "Roulette wheel widget" toggle (default on; old `settings.tres` load it
+  on), in the scene so the config window is sized with it before it is
+  shown. Unknown relay kinds are still ignored, so the nivek and overlay PRs
+  can merge in either order. Smoke checks `roulette_*`,
+  `relay_unknown_kinds`; upgrade check `roulette_widget_default`. Not yet run
+  (written without running Godot) or seen by eye on Windows or Linux.
 - Configurable `!discord` link (feat/discord-url): "Discord invite" field in
   the config window, stored as `RSSettings.discord_url` in `settings.tres`.
   Default `https://discord.gg/4YhKaHkcMb` (the link that was hard-coded), so
@@ -181,8 +193,9 @@ viewer clicks a redeem in the Twitch Extension (panel under the stream)
   which keeps hosting cheap.
 - Current extension redeems: jumpscare and beans (both behind
   `kevin_channel_extras` today).
-- Slots: a chatter's spin is decided and paid in nivek, which pushes a `slots`
-  event through the relay; the overlay only shows the result.
+- Slots and roulette: a chatter's spin is decided and paid in nivek, which
+  pushes a `slots` / `roulette` event through the relay; the overlay only
+  shows the result.
 
 ## 4. Milestones
 

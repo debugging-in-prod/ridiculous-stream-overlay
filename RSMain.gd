@@ -32,6 +32,8 @@ var nivek_relay: RSNivekRelay
 var event_alerts: RSEventAlerts
 var cheer: RSCheer
 var slots: RSSlots
+# Roulette wheel widget for the relay's "roulette" spins (RSRoulette).
+var roulette: RSRoulette
 # Viewer credit banner for cheers, power-ups and extension purchases (RSThanks).
 var thanks: RSThanks
 # Group goal bar for the relay's "goal" / "goal_unlocked" frames (RSGoalBar).
@@ -190,7 +192,7 @@ func start_everything() -> void:
 	add_child(nivek_relay)
 	user_mng.start()
 	# Split out of RSCustom. Created before custom.start() so its forwarders
-	# always resolve. custom / slots / goal_bar / goal_unlock are started with the
+	# always resolve. custom / slots / roulette / goal_bar / goal_unlock are started with the
 	# sources in _start_sources(); cheer and thanks only load assets / log here.
 	event_alerts = RSEventAlerts.new()
 	event_alerts.name = &"RSEventAlerts"
@@ -201,6 +203,9 @@ func start_everything() -> void:
 	slots = RSSlots.new()
 	slots.name = &"RSSlots"
 	$Modules.add_child(slots)
+	roulette = RSRoulette.new()
+	roulette.name = &"RSRoulette"
+	$Modules.add_child(roulette)
 	thanks = RSThanks.new()
 	thanks.name = &"RSThanks"
 	$Modules.add_child(thanks)
@@ -274,6 +279,7 @@ func _start_sources() -> void:
 	nivek_relay.start()
 	custom.start()
 	slots.start()
+	roulette.start()
 	goal_bar.start()
 	goal_unlock.start()
 	shoutout_mng.start()

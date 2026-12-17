@@ -662,6 +662,30 @@ data.
     and advance the cursor.
   - `slots_cursor`: the persisted cursor follows a played `slots` event and then
     an unknown event kind.
+- Roulette wheel widget (relay kind `roulette`, `RSRoulette`), right after the
+  slots checks, at `roulette_seconds_scale = 0.1` (a win ~0.75 s, a loss
+  ~0.63 s; about 5 s for all of them):
+  - `roulette_lands`: `RSRoulette.target_angle` puts every one of the 37
+    pockets under the pointer from four start angles (5 to 6 turns); the
+    order holds 0..36 once with 0 first; 18 red, 18 black, 0 green. Then
+    pockets 0 and 26 (losses) and 17 (a win) through relay frames: one layer
+    with the spin's metas, the pocket under the pointer when the wheel stops
+    is the one sent (`roulette_marks.landed` and the wheel's own angle), labels
+    show the name, bet, "<pocket> <COLOR>" and `+360 coins` / `-10 coins`,
+    spin/win sound counters, layer freed after the run, sounds loaded.
+  - `roulette_dedupe`, `roulette_queue`, `roulette_stale` (live: relayed
+    120 s after `created_at` dropped; replay: held until `ready`, a 120 s old
+    spin dropped and a fresh one played), `roulette_disabled` (default on, the
+    toggle sits right under the slots toggle; off hides a running wheel at once
+    and skips new spins, still deduped once back on; cursor advances),
+    `roulette_malformed` (13 payloads without `spin_id`, with a bad pocket or
+    result, plus four non-object `data` values: nothing spawns, no error,
+    cursor advances; the clamping in `roulette_parse` and `bet_text` on fixed
+    values).
+  - `relay_unknown_kinds`: unknown kinds (`roulette_v2`, `ROULETTE`, empty,
+    numeric, null, ...) with all kinds of `data`, one frame without kind or
+    data, and an unknown frame replayed before `ready`: no relay signal fires,
+    no widget, no error, and the cursor moves past every one.
 
 Not covered, and why: see the "Headless" column in [FEATURES.md](FEATURES.md).
 In short: anything that needs OBS, Twitch chat/API, a browser or external
