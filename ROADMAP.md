@@ -56,27 +56,24 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   creates the config window hidden, sizes it to its content
   (`RSWinConfig.fit_to_content`) and shows it once at that size; it also drops
   #51's flat-top override and #52's backing, so the band draws as at 44d70fa.
-  Smoke checks `config_shown_once` (never resized while shown, except by the
-  Twitch note's steps below) and `config_top_edge`. Not yet confirmed by eye
-  on Wayland or Windows.
-  Twitch connect note (PR #54, Kevin's call): no fixed blank spacer under the
-  Connect button. The note takes its own line while it shows and the config
-  window grows by that line (note height + 8 px VBox separation, as the VBox
-  lays it out in whole pixels, so within 1 px: 31 px for the 23.75 px note on
-  4.6.1), then shrinks back by exactly the change it made once the fade has
-  finished, back to exactly its old height. That is the one sanctioned resize
-  of the shown config window: one height-only size set per transition, in the
-  same call as the note's show/hide (so no frame shows the note laid out in
-  the old size or a left-over blank line), never during the fade; hiding the
-  window gives the line back while it is hidden (Godot destroys a hidden
-  native sub-window, `Window::set_visible`). Resizing a shown window is what
-  the strip came with, so this needs a look by eye on Kevin's Wayland/libdecor
-  setup (no strip under the title bar or at the bottom after the grow and the
-  shrink); `tests/run_capture.sh` states `connected` / `error` / `faded` (also
-  with `CAPTURE_DRIVER=wayland`) check what Godot renders, not what the
-  compositor shows; with `CAPTURE_HOLD=<s>` the run holds each state after
-  `CAPTURE_READY` so a compositor screenshot can show the real frame. If the strip comes back with the note, the fallback is an
-  overlay note that takes no layout space (no resize at all).
+  Smoke checks `config_shown_once` (never resized while shown, no exceptions)
+  and `config_top_edge`. Not yet confirmed by eye on Wayland or Windows.
+  Twitch connect result (`feat/config-twitch-in-button`, Kevin's call,
+  replaces PR #54's under-button note): the result is the Connect button's
+  own text, "Connected!" in green or "Connect failed: <reason>" in red, whose
+  font colour fades into the button's normal font colour over about 3 s; then
+  the button reads "Reconnect with Twitcher" (or "Connect with Twitcher" after
+  a failure with no saved sign-in). PR #54's note grew the shown config
+  window by its line (~31 px) and shrank it back, a resize of the shown window,
+  which is what the see-through strip came with; that note and all its
+  grow/shrink logic are gone. The config window now never resizes after it is
+  shown, with no exceptions, and the button has a fixed minimum width with
+  clipped/ellipsized text, so nothing moves. `tests/run_capture.sh` states
+  `fresh` / `saved` / `connected` / `error` / `settled` (also with
+  `CAPTURE_DRIVER=wayland`; `connected` / `error` held mid-fade) check that
+  the window and the button rect equal the fresh ones in what Godot renders;
+  with `CAPTURE_HOLD=<s>` a compositor screenshot can show the real frame.
+  Still needs a look by eye on Kevin's Wayland/libdecor setup and on Windows.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`).
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel

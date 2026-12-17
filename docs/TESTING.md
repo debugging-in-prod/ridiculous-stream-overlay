@@ -8,7 +8,7 @@ There are four automated headless tests and one manual checklist:
 | `tests/laser_stress.tscn` | Regression test for the beans + laser physics hang (issue #9 / PR #10) | `STRESS_OK` | ~30 s |
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
 | `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
-| `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (Xvfb with X11, or Wayland with `CAPTURE_DRIVER=wayland`), optionally in a Twitch state (`fresh`, `saved`, `connected`, `error`, `faded`); fails if any captured pixel is not opaque. See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
+| `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (Xvfb with X11, or Wayland with `CAPTURE_DRIVER=wayland`), optionally in a Twitch state (`fresh`, `saved`, `connected`, `error`, `settled`); fails if any captured pixel is not opaque, or if the window size or the Twitch button's rect differ from the plain fresh layout. See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
 All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
@@ -740,18 +740,14 @@ overlay, because they need it still not started (startup rule, see the
 STARTUP RULE notes in `RSMain.gd`). They end with the overlay started. The
 checks before them (`config_window`, `settings_*`) also run before Start, so
 the event consumers are not bound there yet.
-- `config_shown_once` (runs right after `config_twitch_note`): regression check
-  for the see-through strip under the config window's title bar on Wayland.
-  From launch on (the smoke scene connects `win_config.size_changed` before
-  `RS.start_everything()` resumes) until this check, the config window changed
-  size while it was shown only by the Twitch note's own steps: every shown
-  resize, as a from -> to pair, must match, in order, an entry of
-  `RSWinConfig.twitch_note_resizes` (the note's one grow when it enters the
-  layout and one shrink when it leaves; the shrink made while the window is
-  hidden is recorded but not observed). Those entries must be height-only and
-  alternate grow / shrink by the same amount, ending back at the start
-  (`twitch_note_grow` 0). Any other shown resize fails; the matcher is also run
-  on a made-up resize to prove it catches one. The size is recorded when the
+- `config_shown_once` (runs right after `config_twitch_button`): regression
+  check for the see-through strip under the config window's title bar on
+  Wayland. From launch on (the smoke scene connects `win_config.size_changed`
+  before `RS.start_everything()` resumes) until this check, the config window
+  never changed size while it was shown, with no exceptions: any shown resize
+  fails, including during the Twitch connect results `config_twitch_button`
+  shows (the under-button note of PR #54 and its sanctioned grow/shrink are
+  gone). The size is recorded when the
   window is shown (`visibility_changed`) and a later `size_changed` counts only
   if it reports a different size: showing a window emits one `size_changed`
   with an unchanged size (Godot's `Viewport::_set_size` fires when the viewport
@@ -763,40 +759,38 @@ the event consumers are not bound there yet.
   the late height fit. Headless the window is embedded, so this proves what
   the scripts do; what a compositor draws next to a native title bar needs a
   look on Wayland.
-- `config_twitch_note` (runs right after `config_window`, before Start): the
-  Twitch button and its connect note, with no network (RSTwitcher test seams
-  `authorize_hook` / `saved_sign_in_hook`; no `auth.conf` is read or written).
+- `config_twitch_button` (runs right after `config_window`, before Start): the
+  Twitch button and the connect result shown inside it, with no network
+  (RSTwitcher test seams `authorize_hook` / `saved_sign_in_hook`; no
+  `auth.conf` is read or written). Every fade is driven deterministically: the
+  result's tween is paused and stepped with `custom_step`.
   The button reads "Connect with Twitcher" with no saved sign-in and
   "Reconnect with Twitcher" with a saved one at launch (`refresh_twitch_button`,
-  as `start()` runs it) and after a stubbed successful sign-in.
-  `RSTwitcher.cache_has_sign_in` finds a fake section in a fake cache file in
-  the throwaway dir (and not a missing section or file). A stubbed success
-  shows the note "Connected!" (green), a stubbed failure "Connect failed:
-  <reason>" (red); right after, the note is at full alpha. Stepping its tween
-  (`TWITCH_NOTE_HOLD_S` + half of `TWITCH_NOTE_FADE_S`) leaves it partly
-  faded, then alpha 0 and out of the layout. There is no spacer
-  (`sp_twitch_note` is gone): with no note, the note label is hidden, a direct
-  VBox child right under the button, so it takes no space (no blank line). For
-  the success and the error note: shown, it sits one VBox separation (8 px)
-  below the button and the window grows by its line (note height +
-  separation) within 1 px, in one recorded resize (`twitch_note_resizes`),
-  width unchanged; `twitch_note_grow` is the window's actual height change
-  (read back after the size set) and the content is clipped by at most 1 px.
-  The 1 px tolerance is Godot's: `BoxContainer` sums and lays out its
-  children's minimum sizes as whole pixels (4.6 `box_container.cpp`,
-  `get_minimum_size` / `_resort`), so a 23.75 px note moves the rows below it
-  by 23 + 8 = 31 px, and the window grows by that 31 (on 4.6.1 headless:
-  830 -> 861). Every Control that started above the note keeps its rect,
-  every one at or below it moves down by the line (within 1 px), and the
-  panel / scroll / margin / VBox containers get that much taller. Half way
-  into the fade the window and every rect are unchanged, for both notes; at
-  the end the window is back at exactly its original height in one more
-  resize (the shrink gives back the recorded actual change) and every rect is
-  back. A note replacing one that is showing (success, then
-  a failed attempt) resizes nothing. The note ignores the mouse. Hiding the
-  window drops a showing note (tween killed) and gives its line back while
-  hidden, no note shows while it is hidden, and showing it again keeps its
-  height. The old status labels are gone: no `lb_twitch_status` /
+  as `start()` runs it). `RSTwitcher.cache_has_sign_in` finds a fake section in
+  a fake cache file in the throwaway dir (and not a missing section or file).
+  Fixed size: `clip_text` on, `text_overrun_behavior` ellipsis, no autowrap,
+  and a minimum width (`twitch_button_min_width`) at least as wide as the
+  longest of "Connect with Twitcher", "Reconnect with Twitcher" and
+  "Connected!". No under-button note or spacer: no `lb_twitch_note` /
+  `sp_twitch_note` node or property, no `twitch_note_grow` /
+  `twitch_note_resizes`, and `hs_twitch` is the row right under the button.
+  A stubbed success: the button reads "Connected!" in green
+  (`TWITCH_RESULT_OK_COLOR` on `font_color` and the hover / pressed /
+  hover-pressed / focus colours; the disabled colour is never overridden), half
+  way through `TWITCH_RESULT_FADE_S` (3 s) its font colour is half way to the
+  theme's, and at the end it reads "Reconnect with Twitcher" with no colour
+  override left (theme colours) and no tween. A stubbed failure: red
+  "Connect failed: <reason>" (full text also in the tooltip), same fade, then
+  "Connect with Twitcher"; the same failure with a saved sign-in settles to
+  "Reconnect with Twitcher". A long error (wider than the button) is cut with
+  an ellipsis and moves nothing. Pressing the button while a result shows
+  drops it: while the (stubbed, one-frame) sign-in runs the button is
+  disabled, reads its normal label and uses the theme's colours. Hiding the
+  window drops a showing result (tween killed, normal label), none shows while
+  it is hidden. Throughout, the window keeps exactly its size (sampled after
+  every step and on every `size_changed`), the button keeps its minimum size,
+  and every visible Control under the panel (the button and its neighbouring
+  rows) keeps its rect. The old status labels are gone: no `lb_twitch_status` /
   `lb_relay_status` node or property, and no Label or Button shows "Not
   connected.", "Signed in. Chat and events connect when the overlay starts.",
   "Connects when the overlay starts.", "Connected." or "Connecting...".
@@ -854,9 +848,10 @@ the event consumers are not bound there yet.
   the main window (not held, not minimized), lifts the render gate, starts Twitch and the relay, and binds the consumers (summary
   loaded, Preview enabled). The backlog then plays: one slots run, one probe
   run, cursor at the last backlog seq. A reconnect that re-sends the same
-  backlog plays nothing again (`events_skipped` + 2). A Twitch note shown just
-  before the press is dropped (tween killed, `twitch_note_grow` 0) and the
-  config window is back at its height (`twitch_note_cleared`).
+  backlog plays nothing again (`events_skipped` + 2). A Twitch connect result
+  showing in the button just before the press is dropped (tween stopped,
+  normal label, no colour override) and the config window kept its size
+  (`twitch_result_cleared`).
 - `startup_reopen`: floating menu "settings" reopens the config with "Save &
   Return" while the overlay keeps running (a follow still shows an alert). X
   returns to the overlay without saving (an edited token field is reverted,
@@ -873,13 +868,14 @@ summary reads `SMOKE summary: 78 features OK`). That is the 69 from before,
 less `config_late_fit` (removed with the late height fit), plus
 `config_shown_once`, `config_warning_band`, `config_top_edge`,
 `config_opaque`, `main_window_hold_policy`, the four `startup_*` checks and
-`config_twitch_note`.
+`config_twitch_button` (which replaced `config_twitch_note`, so the count is
+unchanged).
 
 The config window lost the Twitch status label and the relay status label
-(one to two lines each) and has no spacer under the Twitch button, so its
-natural height, and the heights `thanks_settings` prints, are smaller than
-before. It is taller by one note line (note height + 8 px separation, in
-the VBox's whole pixels) only while the connect note shows.
+(one to two lines each) and has no spacer or note under the Twitch button, so
+its natural height, and the heights `thanks_settings` prints, are smaller than
+before. Its height never changes after it is shown: the connect result is the
+button's own text.
 
 ### Config window capture on a real display
 
@@ -891,15 +887,19 @@ position, size and whether it is native, the theme's "panel" top edges, the
 config window's opacity flags, its panel rect vs the window and viewport size,
 the minimum alpha of the top 16 rows Godot rendered, and for every run (with
 or without a state) one line
-`CAPTURE state=<state|none> height=<config window height> min_alpha_all=<a>`
-with the minimum alpha over the whole captured viewport. The image is the
+`CAPTURE state=<state|none> height=<h> window=<size> button_rect=<rect> button_size=<size> min_alpha_all=<a> ...`
+with the config window's height and size, the Twitch button's rect and size,
+the minimum alpha over the whole captured viewport, the button's text, font
+colour and fade, and the plain fresh height, window and button rect it is
+compared with. The image is the
 config window's own viewport, so a strip the compositor shows outside it
 (ROADMAP.md, band under the title bar; a stale surface region after a resize)
 is not in it.
 It saves the config window's image to the `--capture=<path>` user argument and
 ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise, also when the
-minimum alpha of the top rows or of the whole viewport is below 1, or the
-image height differs from the window height). Wrapper (throwaway data dir,
+minimum alpha of the top rows or of the whole viewport is below 1, the image
+height differs from the window height, or the window height/size or the
+button rect differ from the plain fresh layout). Wrapper (throwaway data dir,
 relay env vars unset; X11 driver by default, which needs `DISPLAY`, e.g. from
 `xvfb-run`; `CAPTURE_DRIVER=wayland` uses the Wayland driver and needs
 `WAYLAND_DISPLAY`, i.e. a Wayland session or a nested/headless compositor):
@@ -911,22 +911,25 @@ CAPTURE_DRIVER=wayland bash tests/run_capture.sh <godot> /tmp/config.png
 
 An optional third argument (or `CAPTURE_STATE`) renders the config window in
 one Twitch state, for screenshots, through the same RSTwitcher test seams as
-`config_twitch_note` (no network, no `auth.conf` read or written): `fresh` (no
-saved sign-in, "Connect with Twitcher"), `saved` (a saved sign-in at launch,
-"Reconnect with Twitcher"), `connected` (stubbed success: "Reconnect with
-Twitcher" and the "Connected!" note, its fade paused so the capture shows it
-at full alpha), `error` (stubbed failure: the "Connect failed: ..." note) or
-`faded` (the "Connected!" note shown, then its tween stepped through
-`TWITCH_NOTE_HOLD_S` + `TWITCH_NOTE_FADE_S`, so it has faded and left the
-layout before the capture). It prints a `CAPTURE state=... grew_by=...
-note_resizes=...` line and fails if the button or note is not as expected or
-the height is wrong: `fresh` / `saved` keep the height, `connected` / `error`
-grow by the note's line within 1 px in one note resize (and
-`twitch_note_grow` equals that actual change), `faded` is back at exactly the
-original height after one grow and one shrink.
+`config_twitch_button` (no network, no `auth.conf` read or written): `fresh`
+(no saved sign-in, "Connect with Twitcher"), `saved` (a saved sign-in at
+launch, "Reconnect with Twitcher"), `connected` (stubbed success: the button
+reads "Connected!" in green, held mid-fade), `error` (stubbed failure: red
+"Connect failed: ..." in the button, held mid-fade) or `settled` (stubbed
+success, fade stepped to the end: "Reconnect with Twitcher" in the theme's
+colours). The mid-fade captures are deterministic: the result's tween is
+paused at once and stepped with `custom_step` to `CAPTURE_FADE_AT` (0.3) of
+the way to the normal font colour, and stays paused through the settle frames
+and any hold. Before applying the state the run records the plain fresh
+layout (no saved sign-in, "Connect with Twitcher"; for `saved` it checks the
+launch label first, then shows the fresh one for the measurement) and
+prints it as `CAPTURE fresh base ...`. It fails if the button's text or colour
+is not as expected for the state, or if the window height/size or the button
+rect differ from that fresh layout (the config window never resizes after it
+is shown, and the button's size does not depend on its text).
 
 ```sh
-for s in fresh saved connected error faded; do
+for s in fresh saved connected error settled; do
   xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config-$s.png $s
 done
 ```
@@ -936,8 +939,9 @@ anything outside Godot's viewport), set `CAPTURE_HOLD` to a number of seconds
 (default 0, which keeps the CI behaviour). Once the state is reached and drawn
 the run prints `CAPTURE_READY state=<state|none> height=<h>` (flushed; on a
 release build also on stderr) and keeps the window unchanged for that long (the
-note's tween stays paused in `connected` / `error`; the run fails if the window
-changes size or hides during the hold). Take the screenshot with the
+result's fade stays paused in `connected` / `error`; the run fails if the
+window changes size or hides, or the button's text or fade changes, during the
+hold). Take the screenshot with the
 compositor's own tool after that line (e.g. `grim` on Wayland, `import` on
 X11); the run then saves the viewport PNG, checks the alpha as above and
 prints `CAPTURE_OK`. The hold is added to `CAPTURE_TIMEOUT`.

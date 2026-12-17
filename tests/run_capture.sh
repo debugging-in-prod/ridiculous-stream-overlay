@@ -8,8 +8,10 @@
 #     GODOT   path to a Godot 4.6 binary (default: $GODOT, then godot4/godot on PATH)
 #     OUT     where to write the PNG (default: ./config_capture.png)
 #     STATE   optional Twitch state to render: fresh, saved, connected, error or
-#             faded (default: $CAPTURE_STATE, else none; see
-#             tests/config_capture.gd)
+#             settled (default: $CAPTURE_STATE, else none; see
+#             tests/config_capture.gd). connected/error hold the result in the
+#             Twitch button mid-fade (tween paused and stepped), settled steps
+#             it to the end.
 #
 # Environment (all optional):
 #   CAPTURE_DRIVER   display driver: x11 (default; needs DISPLAY, e.g. from
@@ -26,9 +28,12 @@
 #                    real window (with its title bar/frame) after that line,
 #                    e.g. CAPTURE_HOLD=6. Works the same on X11 and Wayland.
 #
-# Every run prints "CAPTURE state=<state|none> height=<h> min_alpha_all=<a>"
-# (the config window height and the lowest alpha over the whole captured
-# viewport) and fails if min_alpha_all < 1.
+# Every run prints "CAPTURE state=<state|none> height=<h> window=<size>
+# button_rect=<rect> button_size=<size> min_alpha_all=<a> ..." (the config
+# window height and size, the Twitch button's rect and size, and the lowest
+# alpha over the whole captured viewport) and fails if min_alpha_all < 1, or if
+# the window height/size or the button rect differ from the plain fresh layout
+# recorded in the same run before the state is applied.
 #
 # Same isolation as tests/run_smoke.sh: a fresh throwaway user data dir
 # (XDG_DATA_HOME, RSO_SMOKE_DATA_DIR) and the relay env vars unset, so real

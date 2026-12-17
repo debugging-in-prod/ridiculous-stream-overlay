@@ -3,7 +3,8 @@ class_name RSWinConfig
 
 @onready var lb_twitch_login: Label = %lb_twitch_login
 ## "Connect with Twitcher", or "Reconnect with Twitcher" once a sign-in is saved
-## (refresh_twitch_button). The connect result shows briefly in lb_twitch_note.
+## (refresh_twitch_button). The connect result shows briefly as the button's own
+## text ("Connected!" green / "Connect failed: ..." red, show_twitch_result).
 @onready var btn_connect_twitch: Button = %btn_connect_twitch
 ## Its status (env/file override, no token, relay state) is the tooltip
 ## (refresh_relay_status); there is no status label under it.
@@ -42,9 +43,9 @@ func _init() -> void:
 	# window while it is on screen at launch: a script resize of the shown native
 	# window left a see-through strip between the title bar and the panel on
 	# Wayland (regression from the late height fit, absent at 44d70fa, where the
-	# window kept the size it was mapped with). The one exception is the Twitch
-	# connect note: one grow when it shows, one shrink once it has faded
-	# (_set_twitch_note_in_layout, recorded in twitch_note_resizes).
+	# window kept the size it was mapped with). No exceptions: the Twitch connect
+	# result shows inside the fixed-width button (show_twitch_result), so nothing
+	# ever needs a new window size.
 	visible = false
 
 
@@ -56,9 +57,8 @@ func _ready() -> void:
 	# 44d70fa: don't override them.
 	_wrap_in_scroll()
 	# Closing or hiding the window (X, Save & Start, Save & Return) drops the
-	# Twitch connect note and its fade and gives its line back (on the hidden
-	# window).
-	visibility_changed.connect(_on_visibility_changed_note)
+	# Twitch connect result and its fade: the button reads its normal label.
+	visibility_changed.connect(_on_visibility_changed_twitch_result)
 
 
 func _wrap_in_scroll() -> void:
@@ -85,7 +85,7 @@ func start() -> void:
 	ck_slots_widget.set_pressed_no_signal(RS.settings.slots_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	# Sized to all of this by fit_to_content(), before the window is first shown.
-	_build_twitch_note()
+	_setup_twitch_button()
 	_build_settings_warning()
 	_build_thanks_controls()
 	_build_goal_bar_controls()
@@ -98,7 +98,7 @@ func start() -> void:
 	# (RS.settings.broadcaster_name -- see RSTwitcher.apply_chat_identity) and,
 	# in the button text, whether a sign-in is saved. connected_to_twitch /
 	# connect_failed also fire for the connect at Start (auto_connect or a saved
-	# sign-in); the note shows for those only while this window is open.
+	# sign-in); the button shows their result only while this window is open.
 	RS.twitcher.connected_to_twitch.connect(_on_twitch_connected)
 	RS.twitcher.connect_failed.connect(_on_twitch_connect_failed)
 	refresh_twitch_identity()
@@ -133,11 +133,10 @@ func save_and_start() -> void:
 		apply_device_token()
 	else:
 		RS.save_settings()
-	# Hiding the window drops the Twitch note (_on_visibility_changed_note) while
-	# it is hidden, so the window gives the note's line back off screen, not as a
-	# resize right before it disappears. The call after is a no-op safety net.
+	# Hiding the window drops a Twitch connect result that is still fading
+	# (_on_visibility_changed_twitch_result). The call after is a no-op safety net.
 	RS.enter_overlay_mode()
-	clear_twitch_note()
+	clear_twitch_result()
 
 
 ## X while the overlay is running: what was not saved is dropped. The device
@@ -159,37 +158,33 @@ func toggle() -> void:
 #region Twitch connection
 const TWITCH_CONNECT_TEXT := "Connect with Twitcher"
 const TWITCH_RECONNECT_TEXT := "Reconnect with Twitcher"
-const TWITCH_NOTE_OK_TEXT := "Connected!"
-const TWITCH_NOTE_ERROR_PREFIX := "Connect failed: "
-## The note stays fully visible this long, then fades out over TWITCH_NOTE_FADE_S
-## in place, and only then leaves the layout (show_twitch_note).
-const TWITCH_NOTE_HOLD_S := 3.0
-const TWITCH_NOTE_FADE_S := 0.6
-## The theme has no success/error colours; a readable green and red on the dark
-## panel (same kind of fixed tint as lb_settings_warning).
-const TWITCH_NOTE_OK_COLOR := Color(0.45, 0.88, 0.5)
-const TWITCH_NOTE_ERROR_COLOR := Color(1.0, 0.47, 0.42)
+const TWITCH_RESULT_OK_TEXT := "Connected!"
+const TWITCH_RESULT_ERROR_PREFIX := "Connect failed: "
+## The connect result is the button's own text, in green (success) or red
+## (failure); its font colour fades from that into the button's normal font
+## colour over this long, then the button reads its normal label again.
+const TWITCH_RESULT_FADE_S := 3.0
+## The theme has no success/error colours; a readable green and red on the
+## button (same kind of fixed tint as lb_settings_warning).
+const TWITCH_RESULT_OK_COLOR := Color(0.45, 0.88, 0.5)
+const TWITCH_RESULT_ERROR_COLOR := Color(1.0, 0.47, 0.42)
+## The button font colours the result tints: every state but disabled, so the
+## result reads the same under hover, press and focus, and the disabled look
+## (while a connect runs) stays the theme's. Removed again when the result ends.
+const TWITCH_RESULT_COLOR_NAMES: Array[StringName] = [&"font_color", &"font_hover_color",
+	&"font_pressed_color", &"font_hover_pressed_color", &"font_focus_color"]
 
-## The connect note ("Connected!" / "Connect failed: ..."), built in code
-## (_build_twitch_note) and placed in the VBox right under btn_connect_twitch.
-## Hidden, and so out of the layout (no blank line), except while a note shows:
-## then it takes its line in the layout and the window grows by the space it
-## takes (its height plus one VBox separation, in the VBox's whole pixels, so
-## within 1 px of that; _set_twitch_note_in_layout). One line: a long reason is cut with an
-## ellipsis, so its height never depends on the text. Ignores the mouse.
-var lb_twitch_note: Label
-## The note's hold + fade (null when no note is fading).
-var twitch_note_tween: Tween
-## Pixels the window actually grew by for the note (its height read back after
-## the size set, minus the height before), given back when it leaves the layout
-## (0 while no note is in the layout, or when there was no room to grow, see
-## _twitch_note_grow_room).
-var twitch_note_grow: int = 0
-## Every resize the note made, in order, as [from: Vector2i, to: Vector2i]. These
-## are the only sanctioned resizes of the shown config window (one grow when the
-## note enters the layout, one shrink when it leaves); the smoke check
-## config_shown_once fails on any other.
-var twitch_note_resizes: Array = []
+## The result the button shows now ("" while it shows its normal label).
+var twitch_result_text: String = ""
+var twitch_result_ok := false
+## The result's fade (null when no result is showing).
+var twitch_result_tween: Tween
+## How far the fade is: 0 = the full green/red, 1 = the theme's colours.
+var twitch_result_fade: float = 1.0
+var _twitch_result_from := Color.WHITE
+## StringName -> Color: the theme's own colour for each of
+## TWITCH_RESULT_COLOR_NAMES, read before the result tinted them.
+var _twitch_result_to: Dictionary = {}
 var _twitch_connecting := false
 
 
@@ -197,10 +192,8 @@ func _on_btn_connect_twitch_pressed() -> void:
 	if _twitch_connecting:
 		return
 	_twitch_connecting = true
+	clear_twitch_result()
 	btn_connect_twitch.disabled = true
-	# A note already showing keeps its line (blank) until the result replaces it:
-	# no shrink and grow again in between.
-	_blank_twitch_note()
 	var ok: bool = false
 	if RS.overlay_active:
 		# connect_to_twitch() applies the chat identity, runs the OAuth setup, and
@@ -214,201 +207,174 @@ func _on_btn_connect_twitch_pressed() -> void:
 	_twitch_connecting = false
 	btn_connect_twitch.disabled = false
 	refresh_twitch_identity()
-	refresh_twitch_button()
 	if ok:
-		show_twitch_note(TWITCH_NOTE_OK_TEXT, true)
+		show_twitch_result(TWITCH_RESULT_OK_TEXT, true)
 	else:
-		show_twitch_note(twitch_error_text(RS.twitcher.last_connect_error), false)
+		show_twitch_result(twitch_error_text(RS.twitcher.last_connect_error), false)
 
 
 ## "Connect failed: <reason>", one short line (the reason comes from
-## RSTwitcher and never holds a token or secret).
+## RSTwitcher and never holds a token or secret). The button cuts what doesn't
+## fit with an ellipsis; the full text is in its tooltip while it shows.
 static func twitch_error_text(reason: String) -> String:
 	var r := reason.strip_edges()
 	if r.is_empty():
 		r = "unknown error"
-	return TWITCH_NOTE_ERROR_PREFIX + r.left(60)
+	return TWITCH_RESULT_ERROR_PREFIX + r.left(60)
 
 
-## Connect at Start or from elsewhere while this window is open: same note as
-## the button. The button's own attempt shows its note itself.
+## Connect at Start or from elsewhere while this window is open: same result
+## as the button's. The button's own attempt shows its result itself.
 func _on_twitch_connected() -> void:
 	refresh_twitch_button()
 	if not _twitch_connecting:
-		show_twitch_note(TWITCH_NOTE_OK_TEXT, true)
+		show_twitch_result(TWITCH_RESULT_OK_TEXT, true)
 
 
 func _on_twitch_connect_failed(reason: String) -> void:
 	refresh_twitch_button()
 	if not _twitch_connecting:
-		show_twitch_note(twitch_error_text(reason), false)
+		show_twitch_result(twitch_error_text(reason), false)
 
 
-## "Reconnect with Twitcher" once a sign-in is saved (user://auth.conf) or was
-## made this session, "Connect with Twitcher" otherwise
-## (RSTwitcher.has_saved_sign_in). The tooltip says what the button does now.
+## The button's normal label: "Reconnect with Twitcher" once a sign-in is saved
+## (user://auth.conf) or was made this session, "Connect with Twitcher"
+## otherwise (RSTwitcher.has_saved_sign_in).
+func twitch_button_label() -> String:
+	return TWITCH_RECONNECT_TEXT if RS.twitcher.has_saved_sign_in() else TWITCH_CONNECT_TEXT
+
+
+## The button text: the connect result while one shows, else the normal label.
+## The tooltip says what the button does now (and holds the full error text
+## while an error shows, since the button may cut it).
 func refresh_twitch_button() -> void:
+	# Also called when the window hides (clear_twitch_result), which can happen
+	# while the app shuts down and RS.twitcher is already gone.
+	if not is_node_ready() or not is_instance_valid(RS.twitcher):
+		return
+	var showing: bool = is_twitch_result_showing()
+	btn_connect_twitch.text = twitch_result_text if showing else twitch_button_label()
+	var tip: String = "Reconnects Twitch chat and events." if RS.overlay_active \
+		else "Signs in to Twitch. Chat and events connect when the overlay starts."
+	if showing and not twitch_result_ok:
+		tip = twitch_result_text + "\n" + tip
+	btn_connect_twitch.tooltip_text = tip
+
+
+func is_twitch_result_showing() -> bool:
+	return not twitch_result_text.is_empty()
+
+
+## Makes the button's size independent of its text, so no label or result can
+## move anything: one line, text that doesn't fit is cut with an ellipsis
+## (clip_text / text_overrun_behavior also take the text out of the button's
+## minimum width), and a fixed minimum width that fits the longest normal label
+## (twitch_button_min_width). Its height is one font line plus the style
+## padding, the same for every text. Called from start(), before
+## fit_to_content() measures the window.
+func _setup_twitch_button() -> void:
+	var b := btn_connect_twitch
+	b.autowrap_mode = TextServer.AUTOWRAP_OFF
+	b.clip_text = true
+	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	b.custom_minimum_size.x = twitch_button_min_width()
+
+
+## Width that shows "Connect with Twitcher", "Reconnect with Twitcher" and
+## "Connected!" uncut: the widest of them in the button's font plus the widest
+## style padding, rounded up (+2 px of slack for font rounding).
+func twitch_button_min_width() -> int:
+	var b := btn_connect_twitch
+	var font: Font = b.get_theme_font(&"font")
+	var font_size: int = b.get_theme_font_size(&"font_size")
+	var text_w: float = 0.0
+	for t: String in [TWITCH_CONNECT_TEXT, TWITCH_RECONNECT_TEXT, TWITCH_RESULT_OK_TEXT]:
+		text_w = maxf(text_w, font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
+	var pad: float = 0.0
+	for sb: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed", &"disabled", &"focus"]:
+		if b.has_theme_stylebox(sb):
+			pad = maxf(pad, b.get_theme_stylebox(sb).get_minimum_size().x)
+	return ceili(text_w + pad) + 2
+
+
+## Shows `text` as the button's own text, green when `ok`, red otherwise, then
+## fades its font colour into the button's normal font colour over
+## TWITCH_RESULT_FADE_S, then the button reads its normal label again
+## (_on_twitch_result_faded). Only the text and font colours change: the
+## button's size doesn't depend on its text (_setup_twitch_button), so nothing
+## moves and the window is never resized. Not shown while this window is hidden.
+## A result replacing one that is showing restarts the fade.
+func show_twitch_result(text: String, ok: bool) -> void:
+	clear_twitch_result()
+	if not visible or not is_node_ready():
+		return
+	var b := btn_connect_twitch
+	# No overrides now (clear_twitch_result), so these are the theme's colours.
+	_twitch_result_to.clear()
+	for n: StringName in TWITCH_RESULT_COLOR_NAMES:
+		_twitch_result_to[n] = b.get_theme_color(n)
+	_twitch_result_from = TWITCH_RESULT_OK_COLOR if ok else TWITCH_RESULT_ERROR_COLOR
+	twitch_result_text = text
+	twitch_result_ok = ok
+	set_twitch_result_fade(0.0)
+	refresh_twitch_button()
+	twitch_result_tween = b.create_tween()
+	twitch_result_tween.tween_method(set_twitch_result_fade, 0.0, 1.0, TWITCH_RESULT_FADE_S)
+	twitch_result_tween.tween_callback(_on_twitch_result_faded)
+
+
+## Tints the button's font colours `t` of the way from the result colour (0) to
+## the theme's (1). One bulk override, so the button gets one theme change.
+func set_twitch_result_fade(t: float) -> void:
+	twitch_result_fade = clampf(t, 0.0, 1.0)
+	if _twitch_result_to.is_empty():
+		return
+	var b := btn_connect_twitch
+	b.begin_bulk_theme_override()
+	for n: StringName in TWITCH_RESULT_COLOR_NAMES:
+		b.add_theme_color_override(n, _twitch_result_from.lerp(_twitch_result_to[n], twitch_result_fade))
+	b.end_bulk_theme_override()
+
+
+## The current colour of the button text (its font_color now).
+func twitch_result_color() -> Color:
+	return btn_connect_twitch.get_theme_color(&"font_color")
+
+
+## End of the fade (the colours are the theme's by now): back to the normal
+## label. The finishing tween is let go, not killed from inside its callback.
+func _on_twitch_result_faded() -> void:
+	twitch_result_tween = null
+	_end_twitch_result()
+
+
+## Drops the result at once (its fade stopped, the normal label and the
+## theme's colours back). Hiding the window does this.
+func clear_twitch_result() -> void:
+	if twitch_result_tween != null and twitch_result_tween.is_valid():
+		twitch_result_tween.kill()
+	twitch_result_tween = null
+	_end_twitch_result()
+
+
+func _end_twitch_result() -> void:
+	twitch_result_text = ""
+	twitch_result_ok = false
+	twitch_result_fade = 1.0
+	_twitch_result_to.clear()
 	if not is_node_ready():
 		return
-	btn_connect_twitch.text = TWITCH_RECONNECT_TEXT if RS.twitcher.has_saved_sign_in() else TWITCH_CONNECT_TEXT
-	btn_connect_twitch.tooltip_text = "Reconnects Twitch chat and events." if RS.overlay_active \
-		else "Signs in to Twitch. Chat and events connect when the overlay starts."
+	var b := btn_connect_twitch
+	b.begin_bulk_theme_override()
+	for n: StringName in TWITCH_RESULT_COLOR_NAMES:
+		b.remove_theme_color_override(n)
+	b.end_bulk_theme_override()
+	refresh_twitch_button()
 
 
-func _build_twitch_note() -> void:
-	if lb_twitch_note != null:
-		return
-	var vb := btn_connect_twitch.get_parent() as Container
-	lb_twitch_note = Label.new()
-	lb_twitch_note.name = &"lb_twitch_note"
-	lb_twitch_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# One line, never wider than the VBox: clip_text keeps the label's minimum
-	# width at 0, so a long reason is cut with an ellipsis instead of widening the
-	# content, and its height stays one line whatever the text.
-	lb_twitch_note.autowrap_mode = TextServer.AUTOWRAP_OFF
-	lb_twitch_note.clip_text = true
-	lb_twitch_note.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	lb_twitch_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lb_twitch_note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lb_twitch_note.visible = false
-	lb_twitch_note.modulate.a = 0.0
-	vb.add_child(lb_twitch_note)
-	vb.move_child(lb_twitch_note, btn_connect_twitch.get_index() + 1)
-
-
-## Shows `text` under the Twitch button (green when `ok`, red otherwise) for
-## TWITCH_NOTE_HOLD_S, then fades it out over TWITCH_NOTE_FADE_S while it keeps
-## its line, then takes it out of the layout. Not shown while this window is
-## hidden. The window grows once when the note enters the layout and shrinks
-## once when it leaves (_set_twitch_note_in_layout); a note replacing one that
-## is still showing (success, then an error) keeps the line and resizes nothing.
-func show_twitch_note(text: String, ok: bool) -> void:
-	_stop_twitch_note_tween()
-	if lb_twitch_note == null:
-		return
+func _on_visibility_changed_twitch_result() -> void:
 	if not visible:
-		clear_twitch_note()
-		return
-	lb_twitch_note.text = text
-	lb_twitch_note.add_theme_color_override(&"font_color", TWITCH_NOTE_OK_COLOR if ok else TWITCH_NOTE_ERROR_COLOR)
-	lb_twitch_note.modulate.a = 1.0
-	_set_twitch_note_in_layout(true)
-	twitch_note_tween = lb_twitch_note.create_tween()
-	twitch_note_tween.tween_interval(TWITCH_NOTE_HOLD_S)
-	twitch_note_tween.tween_property(lb_twitch_note, ^"modulate:a", 0.0, TWITCH_NOTE_FADE_S)
-	twitch_note_tween.tween_callback(_on_twitch_note_faded)
-
-
-## End of the fade: only now does the note leave the layout (one shrink). The
-## finishing tween is let go, not killed from inside its own callback.
-func _on_twitch_note_faded() -> void:
-	twitch_note_tween = null
-	lb_twitch_note.modulate.a = 0.0
-	_set_twitch_note_in_layout(false)
-
-
-## Drops the note at once (out of the layout, the window back to its height)
-## and stops its fade. Hiding the window does this while it is hidden.
-func clear_twitch_note() -> void:
-	_stop_twitch_note_tween()
-	if lb_twitch_note != null:
-		lb_twitch_note.modulate.a = 0.0
-		_set_twitch_note_in_layout(false)
-
-
-## Stops the fade and makes the note invisible but keeps its line, so the next
-## show_twitch_note reuses it without a resize.
-func _blank_twitch_note() -> void:
-	_stop_twitch_note_tween()
-	if lb_twitch_note != null:
-		lb_twitch_note.modulate.a = 0.0
-
-
-func _stop_twitch_note_tween() -> void:
-	if twitch_note_tween != null and twitch_note_tween.is_valid():
-		twitch_note_tween.kill()
-	twitch_note_tween = null
-
-
-## Puts the note in or out of the layout and resizes the window for it in the
-## same call, so no frame is drawn with the note laid out in the old size (a
-## scrollbar for a frame) or with a blank line left over.
-## The space it takes is measured with content_height(), the measure
-## fit_to_content() sizes the window with: a container's minimum size is
-## invalidated synchronously when a child is shown or hidden, so no layout pass
-## is needed. That space is whole pixels and can be up to 1 px less than the
-## label's own height + separation: BoxContainer sums and lays out its
-## children's minimum sizes as integers (Godot 4.6 box_container.cpp,
-## get_minimum_size / _resort), so a 23.75 px note line moves the rows below it
-## by 23 + 8 = 31 px and the label overhangs 0.75 px into the separation gap.
-## The window grows by that measured space (twitch_note_grow_px rounds any
-## fraction left from padding up). twitch_note_grow stores the size change the
-## window actually made (read back after the set, in case the window clamps it)
-## and the shrink gives back exactly that, so the window returns to exactly its
-## old height. The window keeps its width and position and grows downward.
-## This is the one sanctioned resize of the config window after it was first
-## shown (see _init): a single size set per transition, never during the fade.
-## Hiding the window runs the shrink while it is hidden (its native window is
-## gone then), so it reopens at its normal height.
-func _set_twitch_note_in_layout(in_layout: bool) -> void:
-	if lb_twitch_note.visible == in_layout:
-		return
-	if in_layout:
-		var before_h: float = content_height_f()
-		lb_twitch_note.show()
-		var want: int = _twitch_note_grow_room(twitch_note_grow_px(content_height_f() - before_h))
-		twitch_note_grow = 0
-		if want > 0:
-			var from_h: int = size.y
-			_resize_for_twitch_note(from_h + want)
-			twitch_note_grow = size.y - from_h
-	else:
-		lb_twitch_note.hide()
-		if twitch_note_grow != 0:
-			_resize_for_twitch_note(size.y - twitch_note_grow)
-		twitch_note_grow = 0
-
-
-## How much of `step` (the note's line) the window grows by: all of it, unless
-## the window is maximized or fullscreen (not resized; the scroll container takes
-## the line) or growing downward would pass the bottom of the usable screen area
-## (then only what fits; the content scrolls).
-func _twitch_note_grow_room(step: int) -> int:
-	if step <= 0 or mode != Window.MODE_WINDOWED:
-		return 0
-	var max_h: int = _twitch_note_max_height()
-	if max_h <= 0:
-		return step
-	return clampi(max_h - size.y, 0, step)
-
-
-## Tallest the window may get without passing the bottom of the usable screen
-## area (0: no screen information, e.g. headless). Wayland gives no window
-## position, so the cap there is the output height, as in
-## RSUtl.fit_and_center_window_to_display.
-func _twitch_note_max_height() -> int:
-	var deco_h: int = get_size_with_decorations().y - size.y
-	if DisplayServer.get_name() == "Wayland":
-		var screen_h: int = DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()).y
-		return screen_h - deco_h if screen_h > 0 else 0
-	var usable := DisplayServer.screen_get_usable_rect(current_screen)
-	if usable.size.y <= 0:
-		return 0
-	return usable.end.y - get_position_with_decorations().y - deco_h
-
-
-## One size set (height only), recorded in twitch_note_resizes.
-func _resize_for_twitch_note(height: int) -> void:
-	var from: Vector2i = size
-	if height == from.y:
-		return
-	size = Vector2i(from.x, height)
-	twitch_note_resizes.append([from, size])
-
-
-func _on_visibility_changed_note() -> void:
-	if not visible:
-		clear_twitch_note()
+		clear_twitch_result()
 
 
 ## Shows the Twitch login whose chat will be connected -- the broadcaster the
@@ -669,14 +635,6 @@ func content_height_f() -> float:
 	if scr_config.has_theme_stylebox(&"panel"):
 		h += scr_config.get_theme_stylebox(&"panel").get_minimum_size().y
 	return h
-
-
-## Whole pixels the window asks to grow by for a content-height step of `step`
-## px: rounded up, so no sub-pixel part of the content is clipped (a hair of
-## float noise above a whole number does not add a pixel). The shrink gives back
-## what the window actually grew by (twitch_note_grow), not this value.
-static func twitch_note_grow_px(step: float) -> int:
-	return ceili(step - 0.01)
 
 
 ## Minimum width of the scrolled content (the margin container).
