@@ -478,6 +478,23 @@ data.
   `summary.user_interactions.get(user_id, null)` as before and the sorts use
   the points and messages as before. Restores the summary, the known users
   and the list. No saved user files are read or written.
+- `chat_context_menu` (after `menu_panel_toggles`): the chat panel's
+  `%context_menu_chat` (`instances/objects/context_menu_chat.tscn`, a
+  `PopupMenu`) must not be saved as `visible = true` (file text, and a fresh
+  instance not in the tree is hidden), must be hidden when the smoke script's
+  `_ready` runs and must not have been shown before the check. It then shows
+  the chat panel and opens the menu twice through the real path (a chat entry
+  wired like `RSPnlChat.put_chat_entry`, sent a left-button release on its
+  username label, so `_on_chat_entry_username_pressed` populates it and calls
+  `popup_on_parent`): visible, with the four `ContextMenuChat.Items` (text and
+  icon) and the pressed user; after `hide()` it is hidden and `popup_hide`
+  fired. No error may be logged during the opens and hides (`capture_all`;
+  warnings are counted in the detail, not failed). No item is pressed (no
+  Twitch calls). Restores the hidden, empty menu and the chat panel's
+  visibility. Headless runs embed the popup in the root viewport, so this
+  can't reproduce a Wayland startup error; it only proves the scene no longer
+  asks for the popup to be shown when it enters the tree, and that the menu
+  still opens and closes.
 - `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
   for the check only (in smoke the cheer source is twitcher) and feeds anonymous
   relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the

@@ -4,7 +4,6 @@
 
 [node name="context_menu_chat" type="PopupMenu"]
 auto_translate_mode = 1
-visible = true
 unfocusable = true
 script = ExtResource("1_avwyu")
 

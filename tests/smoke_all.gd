@@ -111,7 +111,25 @@ func _ready() -> void:
 	# config window while it is shown, from launch on (config_shown_once).
 	RS.win_config.size_changed.connect(_on_config_size_changed)
 	RS.win_config.visibility_changed.connect(_on_config_visibility_changed)
+	# chat_context_menu: the chat panel's context menu as the app left it at
+	# launch, and every time it is shown before the check opens it itself.
+	var chat_menu: PopupMenu = RS.pnl_chat.get_node("%context_menu_chat")
+	_chat_menu_startup_visible = chat_menu.visible
+	chat_menu.visibility_changed.connect(_on_chat_menu_visibility_changed)
 	_run.call_deferred()
+
+
+## chat_context_menu: %context_menu_chat.visible when this script's _ready ran
+## (after RS and the chat panel are ready, before any interaction).
+var _chat_menu_startup_visible := true
+## chat_context_menu: times the menu was shown from launch until the check
+## disconnects the counter (the check's own opens are not counted).
+var _chat_menu_shows_before_check := 0
+
+
+func _on_chat_menu_visibility_changed() -> void:
+	if RS.pnl_chat.get_node("%context_menu_chat").visible:
+		_chat_menu_shows_before_check += 1
 
 
 ## Size changes of the config window while it was shown, as [from, to]
@@ -332,6 +350,7 @@ func _run() -> void:
 	await _test_startup_start()
 	await _test_overlay_mode()
 	await _test_panels()
+	await _test_chat_context_menu(user)
 	await _test_eventsub_parse()
 
 	# --- Kevin's channel extras: off by default, gated triggers must stay silent ---
@@ -1581,6 +1600,128 @@ func _test_panels() -> void:
 		ok = ok and toggled and restored
 		results.append("%s=%s" % [c[0], toggled and restored])
 	_report("menu_panel_toggles", ok, " ".join(results))
+
+
+## Opens the chat panel's context menu the way a username press does: a chat
+## entry wired as RSPnlChat.put_chat_entry wires it, sent a left-button release on
+## its username label. Returns the entry (in %vb_messages; the caller frees it).
+func _chat_menu_press_username(user: RSUser) -> EntryChatMessage:
+	var entry: EntryChatMessage = preload("res://instances/entries/entry_chat_message.tscn").instantiate()
+	entry.username_pressed.connect(RS.pnl_chat._on_chat_entry_username_pressed)
+	# No t_message: EntryChatMessage._ready returns early (no lookups, no badges).
+	RS.pnl_chat.get_node("%vb_messages").add_child(entry)
+	entry.user = user
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	entry._on_lb_username_gui_input(release)
+	return entry
+
+
+## Item ids of the menu in order, or the reason it is not populated as
+## ContextMenuChat.populate leaves it.
+func _chat_menu_items_problem(menu: ContextMenuChat, user: RSUser) -> String:
+	var want: Array = ContextMenuChat.Items.values()
+	var got: Array = []
+	for i: int in menu.item_count:
+		got.append(menu.get_item_id(i))
+	if got != want:
+		return "item ids %s, want %s" % [got, want]
+	for i: int in menu.item_count:
+		if menu.get_item_text(i).is_empty() or menu.get_item_icon(i) == null:
+			return "item %d has no text or icon" % i
+	if menu.user != user:
+		return "menu.user is not the pressed user"
+	return ""
+
+
+func _test_chat_context_menu(user: RSUser) -> void:
+	_begin()
+	const NAME := "chat_context_menu"
+	const SCENE := "res://instances/objects/context_menu_chat.tscn"
+	var chat: RSPnlChat = RS.pnl_chat
+	var menu: ContextMenuChat = chat.get_node("%context_menu_chat")
+	# Stop counting launch-time shows; the opens below are the check's own.
+	if menu.visibility_changed.is_connected(_on_chat_menu_visibility_changed):
+		menu.visibility_changed.disconnect(_on_chat_menu_visibility_changed)
+	var problems := PackedStringArray()
+
+	# --- the scene no longer saves the popup as visible ---
+	var f := FileAccess.open(SCENE, FileAccess.READ)
+	var scene_text := f.get_as_text() if f else ""
+	if scene_text.is_empty():
+		problems.append("cannot read %s" % SCENE)
+	elif scene_text.contains("visible = true"):
+		problems.append("%s still contains 'visible = true'" % SCENE)
+	var fresh: Node = load(SCENE).instantiate() # not added to the tree: the saved state only
+	var fresh_visible: bool = fresh.get("visible") == true
+	fresh.free()
+	if fresh_visible:
+		problems.append("a fresh instance of the scene is visible before entering the tree")
+
+	# --- startup, before any interaction ---
+	if _chat_menu_startup_visible:
+		problems.append("menu visible at startup")
+	if _chat_menu_shows_before_check > 0:
+		problems.append("menu shown %d time(s) before the check" % _chat_menu_shows_before_check)
+	if menu.visible:
+		problems.append("menu visible before the check opened it")
+
+	# --- open, hide, open again, hide (the chat panel shown, as when clicked) ---
+	var saved_chat_visible: bool = chat.visible
+	chat.visible = true
+	await get_tree().process_frame
+	var hides := [0]
+	var on_hide := func() -> void: hides[0] += 1
+	menu.popup_hide.connect(on_hide)
+	var entries: Array[EntryChatMessage] = []
+	_logger.take_all()
+	_logger.capture_all = true
+	for round_i: int in 2:
+		entries.append(_chat_menu_press_username(user))
+		await get_tree().process_frame
+		if not menu.visible:
+			problems.append("open %d: menu not visible after the username press" % (round_i + 1))
+		var items_problem := _chat_menu_items_problem(menu, user)
+		if not items_problem.is_empty():
+			problems.append("open %d: %s" % [round_i + 1, items_problem])
+		menu.hide()
+		await get_tree().process_frame
+		if menu.visible:
+			problems.append("hide %d: menu still visible" % (round_i + 1))
+		if hides[0] != round_i + 1:
+			problems.append("hide %d: popup_hide emitted %d time(s) in total" % [round_i + 1, hides[0]])
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var errors := PackedStringArray()
+	var warnings := 0
+	for line: String in logged:
+		if line.begins_with("WARNING"):
+			warnings += 1
+		else:
+			errors.append(line)
+	if not errors.is_empty():
+		problems.append("%d error(s) logged during open/hide, first: %s" % [errors.size(), errors[0]])
+
+	# --- restore: hidden, never-populated menu, chat panel as it was ---
+	menu.popup_hide.disconnect(on_hide)
+	if menu.visible:
+		menu.hide()
+	menu.clear(true)
+	menu.user = null
+	for e: EntryChatMessage in entries:
+		e.free()
+	chat.visible = saved_chat_visible
+	await get_tree().process_frame
+	if menu.visible or chat.visible != saved_chat_visible or menu.item_count != 0:
+		problems.append("not restored (menu.visible=%s chat.visible=%s items=%d)" % [menu.visible, chat.visible, menu.item_count])
+
+	_report(NAME, problems.is_empty(),
+		"scene_hidden=%s startup_hidden=%s opened_and_hidden_twice=%s errors=%d warnings=%d%s" % [
+		not fresh_visible and not scene_text.contains("visible = true"),
+		not _chat_menu_startup_visible and _chat_menu_shows_before_check == 0,
+		hides[0] == 2, errors.size(), warnings,
+		"" if problems.is_empty() else " | " + "; ".join(problems)])
 
 
 func _test_eventsub_parse() -> void:
