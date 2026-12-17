@@ -13,6 +13,8 @@ class_name RSPhysicsScene
 @onready var sfx_pluck: AudioStreamPlayer = %sfx_pluck
 
 const SHARD_BODIES_CAP = 2500
+## Seconds zero_g() takes to ramp gravity back to default after its hold.
+const GRAVITY_RAMP_S := 5.0
 
 
 var laser_scene
@@ -21,6 +23,8 @@ var default_gravity: float
 var duration = 30.0 #s
 var is_closing := false
 var is_nuking := false
+## Tests only: replaces GRAVITY_RAMP_S (the smoke test shortens it).
+var gravity_ramp_s := GRAVITY_RAMP_S
 var _relative_mouse_vel: Vector2
 
 var obj_count : int = 0 :
@@ -206,7 +210,7 @@ func zero_g() -> void:
 	var tw = create_tween()
 	tw.tween_callback(shake_bodies)
 	tw.tween_callback(shake_bodies).set_delay(duration)
-	tw.tween_method(interpolate_gravity, 0, default_gravity, 5.0)
+	tw.tween_method(interpolate_gravity, 0, default_gravity, gravity_ramp_s)
 
 func interpolate_gravity(new_gravity: float):
 	var space: RID = bodies.get_world_2d().space

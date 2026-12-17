@@ -4282,7 +4282,21 @@ func _unlock_restore(saved: Dictionary) -> void:
 	RS.goal_bar.apply_settings()
 	RS.goal_unlock.seconds_scale = 1.0
 	RS.goal_unlock.beans_override = 0
+	RS.goal_unlock.queue.gap_s = RSGoalUnlock.QUEUE_GAP_S
+	RS.physic_scene.gravity_ramp_s = RSPhysicsScene.GRAVITY_RAMP_S
 	RS.thanks.seconds_override = 0.0
+
+
+## Chaos checks only (undone by _unlock_restore): the queue's gap after a bundle
+## and zero-G's gravity ramp back (unscaled 5 s otherwise, which the chaos checks
+## would sit out three times) are shortened. Neither is what these checks test.
+const CHAOS_TEST_QUEUE_GAP_S := 0.1
+const CHAOS_TEST_GRAVITY_RAMP_S := 0.3
+
+
+func _chaos_test_timing() -> void:
+	RS.goal_unlock.queue.gap_s = CHAOS_TEST_QUEUE_GAP_S
+	RS.physic_scene.gravity_ramp_s = CHAOS_TEST_GRAVITY_RAMP_S
 
 
 ## The snow material's "rows" (SNOW_BOOST raises it while chaos owns the snow).
@@ -4309,8 +4323,10 @@ func _fire_visible() -> bool:
 ## CHAOS_BEANS 840 under the cap, waves of <= WAVE_MAX at full size, shakes
 ## stronger than !shake. The same unlock again (relay frame, then the handler
 ## directly) runs nothing; with the setting off an unlock runs nothing. Nuke
-## lockout: with is_nuking set, every physics step (beans, zero-G, shake, fire)
-## is skipped and no body spawns. Gravity is back to default before the end.
+## lockout (scaled to 0.05 = 0.8 s): with is_nuking set, every physics step
+## (beans, zero-G, shake, fire) is skipped and no body spawns. Gravity is back to
+## default before the end. Wave / bean / impulse counts are read at the first
+## bundle's end (the lockout run resets them). Timing hooks: _chaos_test_timing.
 func _test_goal_unlock_chaos() -> void:
 	_begin()
 	var u: RSGoalUnlock = RS.goal_unlock
@@ -4324,6 +4340,7 @@ func _test_goal_unlock_chaos() -> void:
 	RS.nivek_relay._ready_seen = true
 	u.seconds_scale = 0.15
 	u.beans_override = 27
+	_chaos_test_timing()
 	var finished: Array[String] = []
 	var on_finished := func(k: String) -> void: finished.append(k)
 	u.effect_finished.connect(on_finished)
@@ -4366,7 +4383,8 @@ func _test_goal_unlock_chaos() -> void:
 		and u.is_fire_showing() and _fire_visible() and finished.is_empty()
 	var done: bool = await _until(func(): return finished.size() == 1 and not u.is_busy(), u.chaos_s() + 3.0)
 	var secs := (Time.get_ticks_msec() - t0) / 1000.0
-	var bounded: bool = done and finished[0] == RSGoalUnlock.KEY_CHAOS and secs <= u.chaos_s() + 1.0
+	var chaos_secs := u.chaos_s()
+	var bounded: bool = done and finished[0] == RSGoalUnlock.KEY_CHAOS and secs <= chaos_secs + 1.0
 	var want := PackedStringArray(["speed_lines", "snow", "beans",
 		"beans", "beans", "shake", "beans",
 		"zero_g", "beans", "beans", "shake",
@@ -4376,19 +4394,24 @@ func _test_goal_unlock_chaos() -> void:
 	var steps_ok: bool = u.last_steps == want and u.last_skipped.is_empty()
 	var steps_desc := ",".join(u.last_steps)
 	# Waves: one per STEP_BEANS entry, each <= WAVE_MAX, adding up to the target.
+	# Recorded now, at the bundle's end: the nuke lockout run below starts a new
+	# bundle, which resets last_wave_sizes / last_beans_spawned / last_shake_pulses.
+	var wave_sizes := u.last_wave_sizes.duplicate()
+	var spawned := u.last_beans_spawned
+	var pulses := u.last_shake_pulses
 	var wave_sum := 0
 	var wave_max := 0
-	for n: int in u.last_wave_sizes:
+	for n: int in wave_sizes:
 		wave_sum += n
 		wave_max = maxi(wave_max, n)
-	var waves_ok: bool = u.last_wave_sizes.size() == waves and wave_sum == 27 \
-		and wave_max <= RSGoalUnlock.WAVE_MAX and u.last_beans_spawned == 27
+	var waves_ok: bool = wave_sizes.size() == waves and wave_sum == 27 \
+		and wave_max <= RSGoalUnlock.WAVE_MAX and spawned == 27
 	var shakes := 0
 	for s: String in u.last_steps:
 		if s == "shake":
 			shakes += 1
 	# At 2.4 s the last one or two shakes (80 / 90 %) are cut short by the end.
-	var shakes_ok: bool = shakes == 9 and u.last_shake_pulses >= 6 * RSGoalUnlock.SHAKE_PULSES
+	var shakes_ok: bool = shakes == 9 and pulses >= 6 * RSGoalUnlock.SHAKE_PULSES
 	var cleared: bool = not u.is_speed_lines_showing() and not RS.manadono_snow.visible \
 		and not u.is_snow_boosted() and is_equal_approx(_snow_rows(), rows0) \
 		and not u.is_fire_showing() and not _fire_visible()
@@ -4410,6 +4433,8 @@ func _test_goal_unlock_chaos() -> void:
 
 	ps.is_nuking = true
 	var nb := _bodies()
+	# Every physics step is skipped either way; a 0.8 s bundle is enough.
+	u.seconds_scale = 0.05
 	u.play(RSGoalUnlock.KEY_CHAOS)
 	var nuke_done: bool = await _until(func(): return finished.size() == 2 and not u.is_busy(), u.chaos_s() + 3.0)
 	ps.is_nuking = false
@@ -4429,17 +4454,23 @@ func _test_goal_unlock_chaos() -> void:
 		and gravity_back and speed_mat_ok,
 		"calm=%s consts=%s (beans %d, %d waves of <= %d) started_via_registry=%s visuals_on=%s zero_g=%s late_on=%s ended_in=%.2fs (bundle %.2fs) bounded=%s steps=%s(%s) waves=%s spawned=%d (%s) shakes=%d impulses=%d (%s) cleared=%s bodies %d -> %d (cap %d)=%s duplicate_no_rerun=%s off_runs_nothing=%s nuke_lockout=%s (skipped %d) gravity_back=%s speed_mat_ok=%s (shader_material=%s noise_tex=%s line_alpha=%.2f)" % [
 		calm, consts_ok, RSGoalUnlock.CHAOS_BEANS, waves, full_wave, started, visuals_on, zero_g, late_on,
-		secs, u.chaos_s(), bounded, steps_desc, steps_ok, u.last_wave_sizes, u.last_beans_spawned, waves_ok,
-		shakes, u.last_shake_pulses, shakes_ok, cleared, b0, b1,
+		secs, chaos_secs, bounded, steps_desc, steps_ok, wave_sizes, spawned, waves_ok,
+		shakes, pulses, shakes_ok, cleared, b0, b1,
 		ps.SHARD_BODIES_CAP, bodies_ok, no_rerun, off_ok, lockout, locked, gravity_back,
 		speed_mat_ok, speed_mat != null, speed_noise_ok, speed_alpha])
 
 
-## stop_now mid-bundle (scaled to 0.25 = 4 s, 360 beans = 40 per wave, so waves
-## are still spawning when the fire starts at 45 %): stopped right after the
-## fire shows, speed lines, snow, snow boost and fire are gone at once, no more
-## beans or shake impulses follow, effect_finished is not emitted, the queue
-## frees up, and gravity comes back on zero-G's own schedule.
+## stop_now mid-bundle (scaled to 0.15 = 2.4 s, 216 beans = 24 per wave, 0.72 s
+## each, so the waves from 16-32 % are still spawning when the fire starts at
+## 45 %; the last one until 32 % + 0.72 s): stopped right after the fire shows,
+## speed lines, snow, snow boost and fire are gone at once, no more beans or
+## shake impulses follow (checked at least STOP_QUIET_S after the stop, once the
+## queue is free), effect_finished is not emitted, the queue frees up, and
+## gravity comes back on zero-G's own schedule. The beans this check spawned are
+## removed after it, so the later checks don't carry the extra bodies.
+const STOP_QUIET_S := 0.3
+
+
 func _test_goal_unlock_chaos_stop() -> void:
 	_begin()
 	var u: RSGoalUnlock = RS.goal_unlock
@@ -4448,35 +4479,50 @@ func _test_goal_unlock_chaos_stop() -> void:
 	var calm: bool = await _until(func(): return not ps.is_nuking and not RS.manadono_snow.visible and not u.is_busy() \
 		and is_equal_approx(_gravity(), ps.default_gravity), 15.0)
 	RS.settings.goal_unlock_effects_enabled = true
-	u.seconds_scale = 0.25
-	u.beans_override = 360
+	u.seconds_scale = 0.15
+	var beans := 216
+	u.beans_override = beans
+	_chaos_test_timing()
 	var finished: Array[String] = []
 	var on_finished := func(k: String) -> void: finished.append(k)
 	u.effect_finished.connect(on_finished)
 	var rows0 := _snow_rows()
+	var bodies_before := {}
+	for b in ps.bodies.get_children():
+		bodies_before[b] = true
 
 	var accepted: bool = u.play(RSGoalUnlock.KEY_CHAOS)
 	var fire_on: bool = await _until(func(): return u.is_fire_showing() and _fire_visible(), u.chaos_s())
 	var spawned_at_stop := u.last_beans_spawned
-	var mid_waves: bool = spawned_at_stop > 0 and spawned_at_stop < 360
+	var mid_waves: bool = spawned_at_stop > 0 and spawned_at_stop < beans
 	u.stop_now()
+	var stop_ms := Time.get_ticks_msec()
 	var pulses_at_stop := u.last_shake_pulses
 	var cleared: bool = not u.is_speed_lines_showing() and not RS.manadono_snow.visible \
 		and not u.is_snow_boosted() and is_equal_approx(_snow_rows(), rows0) \
 		and not u.is_fire_showing() and not _fire_visible()
-	await _wait(0.5)
+	var freed: bool = await _until(func(): return not u.is_busy(), u.chaos_s() + 2.0)
+	var quiet_left: float = STOP_QUIET_S - float(Time.get_ticks_msec() - stop_ms) / 1000.0
+	if quiet_left > 0.0:
+		await _wait(quiet_left)
+	var quiet_s: float = float(Time.get_ticks_msec() - stop_ms) / 1000.0
 	var halted: bool = u.last_beans_spawned == spawned_at_stop and u.last_shake_pulses == pulses_at_stop \
 		and not _fire_visible() and not u.is_speed_lines_showing()
-	var freed: bool = await _until(func(): return not u.is_busy(), u.chaos_s() + 2.0)
 	var no_finish: bool = finished.is_empty()
 	var gravity_back: bool = await _until(func(): return is_equal_approx(_gravity(), ps.default_gravity), 12.0)
 	u.effect_finished.disconnect(on_finished)
 	_unlock_restore(saved)
+	var removed := 0
+	for b in ps.bodies.get_children():
+		if not bodies_before.has(b) and not b.is_queued_for_deletion():
+			b.queue_free()
+			removed += 1
+	await get_tree().process_frame
 	_report("goal_unlock_chaos_stop", calm and accepted and fire_on and mid_waves and cleared and halted \
 		and freed and no_finish and gravity_back,
-		"calm=%s accepted=%s fire_on=%s stopped_mid_waves=%s (%d of 360 beans) cleared=%s halted=%s (beans %d, impulses %d) queue_free=%s no_effect_finished=%s gravity_back=%s" % [
-		calm, accepted, fire_on, mid_waves, spawned_at_stop, cleared, halted, u.last_beans_spawned,
-		u.last_shake_pulses, freed, no_finish, gravity_back])
+		"calm=%s accepted=%s fire_on=%s stopped_mid_waves=%s (%d of %d beans) cleared=%s halted=%s (beans %d, impulses %d, %.2fs after stop) queue_free=%s no_effect_finished=%s gravity_back=%s (removed %d bodies after)" % [
+		calm, accepted, fire_on, mid_waves, spawned_at_stop, beans, cleared, halted, u.last_beans_spawned,
+		u.last_shake_pulses, quiet_s, freed, no_finish, gravity_back, removed])
 
 
 ## Body cap: with room for only 10 more bodies (obj_count raised by a fake
@@ -4492,6 +4538,7 @@ func _test_goal_unlock_chaos_cap() -> void:
 	RS.settings.goal_unlock_effects_enabled = true
 	u.seconds_scale = 0.1
 	u.beans_override = 27
+	_chaos_test_timing()
 	var finished: Array[String] = []
 	var on_finished := func(k: String) -> void: finished.append(k)
 	u.effect_finished.connect(on_finished)

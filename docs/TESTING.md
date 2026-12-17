@@ -732,14 +732,25 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   (`effect_finished`); speed lines, snow, snow boost (rows restored) and fire
   are cleared; bodies were added and stay within `SHARD_BODIES_CAP`. The same
   unlock again (relay frame, then the handler directly) runs nothing, and with
-  the setting off an unlock runs nothing. Nuke lockout: with `is_nuking` set,
-  all 21 physics steps (beans, zero-G, shakes, fire) are skipped, no body
-  spawns, no shake impulse, no fire. Gravity is back to default before it ends.
-- `goal_unlock_chaos_stop`: a 4 s bundle (`seconds_scale` 0.25) with 360 beans
-  (40 per wave) is stopped with `stop_now()` as soon as its fire shows, while
-  waves are still spawning. Speed lines, snow, snow boost and fire are gone at
-  once, no bean or shake impulse follows within 0.5 s, `effect_finished` is
-  not emitted, the queue frees up, and gravity comes back.
+  the setting off an unlock runs nothing. Nuke lockout (bundle scaled to
+  0.8 s): with `is_nuking` set, all 21 physics steps (beans, zero-G, shakes,
+  fire) are skipped, no body spawns, no shake impulse, no fire. Gravity is back
+  to default before it ends. The wave, bean and impulse counts are recorded at
+  the end of the first bundle (the lockout run resets them), and the report
+  prints those recorded values.
+- `goal_unlock_chaos_stop`: a 2.4 s bundle (`seconds_scale` 0.15) with 216
+  beans (24 per wave, 0.72 s each) is stopped with `stop_now()` as soon as its
+  fire shows (45 %), while the later waves are still spawning. Speed lines,
+  snow, snow boost and fire are gone at once, no bean or shake impulse follows
+  (checked once the queue is free, at least 0.3 s after the stop),
+  `effect_finished` is not emitted, the queue frees up, and gravity comes back.
+  The beans it spawned are removed afterwards, so the later checks don't carry
+  the extra bodies.
+- The three chaos checks shorten the goal unlock queue's gap to 0.1 s
+  (`queue.gap_s`) and zero-G's gravity ramp back to 0.3 s
+  (`RSPhysicsScene.gravity_ramp_s`, `GRAVITY_RAMP_S` 5 s otherwise); both are
+  restored after each check. Neither is what they test, and the unscaled 5 s
+  ramp made the suite overrun the 90 s watchdog.
 - `goal_unlock_chaos_cap`: `obj_count` is raised by a fake offset to leave room
   for 10 bodies; a 27-bean bundle (scaled to 1.6 s) gives out exactly 10
   beans over its waves and `obj_count` never passes `SHARD_BODIES_CAP`; the
