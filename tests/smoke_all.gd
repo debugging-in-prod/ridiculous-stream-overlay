@@ -32,8 +32,13 @@ const LB_RIGIDBODY_SCRIPT := preload("res://instances/objects/lb_rigidbody.gd")
 # a win then lasts ~1 s, a loss ~0.7 s.
 const SLOTS_TEST_SCALE := 0.2
 # Roulette runs are shortened to this fraction (RSRoulette.roulette_seconds_scale):
-# a win then lasts ~0.75 s, a loss ~0.63 s.
-const ROULETTE_TEST_SCALE := 0.1
+# a win then lasts ~75 ms, a loss ~63 ms. Checks that only count runs, queue and
+# free use it; roulette_lands uses _roulette_land_scale instead.
+const ROULETTE_TEST_SCALE := 0.01
+# roulette_lands reads the wheel and labels after the wheel stops, so each of its
+# spins is scaled to keep the stopped wheel on screen this long (~4.5 frames at
+# max_fps 60): a loss then lasts ~0.24 s, a win ~0.18 s.
+const ROULETTE_LAND_HOLD_S := 0.075
 
 
 ## Collects errors raised while a feature runs. Called from any thread.
@@ -2943,8 +2948,9 @@ func _test_slots_cursor() -> void:
 
 # ============================ roulette ========================================
 # All roulette checks feed relay frames through RSNivekRelay._on_message (no
-# network), like the slots checks, and run at ROULETTE_TEST_SCALE. Each check
-# waits until no roulette layer is left before it reports.
+# network), like the slots checks, and run at ROULETTE_TEST_SCALE (roulette_lands
+# at _roulette_land_scale). Each check waits until no roulette layer is left
+# before it reports.
 
 ## Live roulette layers: group RSRoulette.ROULETTE_GROUP, not queued for deletion.
 func _roulette_layers() -> Array[Node]:
@@ -2976,6 +2982,13 @@ func _roulette_body(pocket: int, result: String, created_at: String = "") -> Dic
 		"unit_name": "coins",
 		"created_at": created_at if not created_at.is_empty() else _slots_time(),
 	}
+
+
+## Scale for one roulette_lands spin: the part after the wheel stops (reveal,
+## hold, fade out) lasts ROULETTE_LAND_HOLD_S.
+func _roulette_land_scale(win: bool) -> float:
+	var r: RSRoulette = RS.roulette
+	return ROULETTE_LAND_HOLD_S / (r.run_seconds(win) - RSRoulette.ROULETTE_IN - RSRoulette.ROULETTE_SPIN)
 
 
 ## Waits until no roulette run is playing or queued and no layer is left.
@@ -3018,11 +3031,12 @@ func _test_roulette_lands() -> void:
 		and RSRoulette.pocket_color(15) == "black" and reds == 18 and blacks == 18
 	var static_ok: bool = bad.is_empty() and order_ok and colors_ok
 
-	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
 	var live_ok := true
 	var details := PackedStringArray()
 	for pocket: int in [0, 26, 17]:
 		var win := pocket == 17
+		var k := _roulette_land_scale(win)
+		r.roulette_seconds_scale = k
 		var body := _roulette_body(pocket, "win" if win else "loss")
 		var spin_id := str(body["spin_id"])
 		var runs0: int = r.roulette_runs
@@ -3035,7 +3049,7 @@ func _test_roulette_lands() -> void:
 		var meta_ok: bool = layer != null and layer.layer == RSRoulette.ROULETTE_LAYER \
 			and str(layer.get_meta("roulette_spin_id", "")) == spin_id \
 			and int(layer.get_meta("roulette_pocket", -1)) == pocket
-		var run_s: float = r.run_seconds(win) * ROULETTE_TEST_SCALE + 2.0
+		var run_s: float = r.run_seconds(win) * k + 2.0
 		var landed_ok: bool = await _until(func(): return r.roulette_marks.has("landed"), run_s)
 		var landed: int = int(r.roulette_marks.get("landed", -1))
 		var wheel_pocket := -1
