@@ -419,9 +419,16 @@ Work items:
     Replayed goal frames are held and only the newest state applies at
     `ready`; nivek's seq-0 state frame never touches the cursor. Unlocked:
     full bar, a visual unlock moment once per goal (live and fresh only),
-    15 s hold, fade out. Settings `goal_bar_enabled` (on), `goal_bar_position`
+    hold, fade out. Settings `goal_bar_enabled` (on), `goal_bar_position`
     (`top_left` / `mid_left`). Smoke: `goal_bar_frames`, `goal_bar_unlock`,
     `goal_bar_replay_seq0`, `goal_bar_settings`.
+    Issue #59 (`fix/goal-bar-clear-on-unlock`, overlay only, nivek unchanged):
+    the completed bar now holds at least 6 s and until the unlock effect is
+    over (capped at 45 s), then clears; a new goal always gets a freshly built
+    bar and finishes a replaced unlocked goal; nivek's seq-0 state frame for an
+    unlocked goal not on screen (sent for 10 minutes after the unlock, e.g.
+    after an overlay restart) is no longer drawn. Smoke:
+    `goal_bar_clear_on_unlock`. Not yet seen by eye on a real stream.
   - B5, done (`feat/goal-unlock-chaos`): `RSGoalUnlock` (`RS.goal_unlock`)
     runs the goal's `effect_key` on `RSGoalBar.unlock_moment` through its own
     registry table (gate `goal_unlock_effects_enabled`, queue `goal_unlock`).

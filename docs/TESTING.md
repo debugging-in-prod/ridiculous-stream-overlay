@@ -810,6 +810,17 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
 - `goal_unlock_settings`: both toggles sit right below the goal bar rows, set
   their field, leave settings dirty with the debounce running, default on,
   are under 400 px wide, and the content fits the scroll width.
+- `goal_bar_clear_on_unlock` (issue #59, runs last): goal 931 created at
+  0 / 500 and unlocked live with the generic celebration (1 s) and a 0.3 s
+  minimum hold: the bar shows `UNLOCKED!`, is still up after the minimum hold
+  while the celebration plays, and is gone (no goal layer) once it finished.
+  A simulated reconnect re-sending 931's frames, then its seq-0 state frame,
+  keep the bar hidden with no second unlock moment; a seq-0 state frame for an
+  unlocked goal never seen (932, an overlay restart) is stored, not drawn.
+  New goal 933 shows a fresh bar (`0 / 300`, empty blue fill), then
+  `120 / 300` with the fill at 40 %. New goal 935 arriving while unlocked goal
+  934's bar fades out gets a rebuilt, fully visible bar; 934's state frame
+  and a replay of its frames leave 935 on screen.
 
 The config window has two more rows since the goal bar, and two more since the
 goal unlock toggles, so the measured heights printed by `thanks_settings` are
