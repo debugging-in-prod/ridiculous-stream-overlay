@@ -796,7 +796,10 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   offset is removed again.
 - `goal_unlock_generic`: an unknown `effect_key` and an empty one each play
   the celebration (snow, scaled to 1 s), are counted as unknown, run no chaos,
-  and the snow is off again after each. `resolve_key` is checked.
+  and the snow is off again after each. `resolve_key` is checked. It starts
+  only once the goal unlock queue's gap after the previous check's bundle is
+  over (`RSEffects.Queue.gap_left_s()`; the queue is idle, not `is_busy()`,
+  during that gap), since its first unlock is read right after the push.
 - `goal_unlock_thanks` (effects off, banners 0.3 s): `top_contributor`
   named, anonymous, empty name, absent, malformed, and below
   `thanks_min_bits` show the expected main and second lines in order. A stale

@@ -161,8 +161,17 @@ class Queue:
 		gap_s = maxf(p_gap_s, 0.0)
 
 	## True while a run is playing, sitting out its gap, or triggers are waiting.
+	## Not while idle inside the gap after its last run: see gap_left_s().
 	func is_busy() -> bool:
 		return _busy
+
+	## Seconds of the gap after the last run that are still left (<= 0 = over,
+	## or no run yet): a trigger pushed now waits this long before it starts.
+	## Read-only; tests use it to start from a queue that runs a push at once.
+	func gap_left_s() -> float:
+		if _last_end_ms < 0 or gap_s <= 0.0:
+			return 0.0
+		return gap_s - float(Time.get_ticks_msec() - _last_end_ms) / 1000.0
 
 	func waiting_count() -> int:
 		return _waiting.size()

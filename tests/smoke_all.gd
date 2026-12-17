@@ -4940,11 +4940,15 @@ func _test_goal_unlock_chaos_cap() -> void:
 ## Unknown effect_key and empty effect_key -> the generic celebration (snow for
 ## celebration_s(), scaled to 1 s), each logged as unknown, no chaos run, the
 ## snow off again after each; resolve_key is case / space tolerant and exact.
+## Calm also waits out the queue's gap after the previous check's bundle: the
+## queue is idle (not is_busy()) during that gap, but a push then only starts
+## once the gap is over, and the first unlock is checked right after the push.
 func _test_goal_unlock_generic() -> void:
 	_begin()
 	var u: RSGoalUnlock = RS.goal_unlock
 	var saved := _unlock_save()
-	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy(), 15.0)
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0, 15.0)
 	RS.settings.goal_bar_enabled = true
 	RS.settings.goal_unlock_effects_enabled = true
 	RS.settings.goal_unlock_thanks_enabled = false
