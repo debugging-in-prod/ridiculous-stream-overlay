@@ -261,13 +261,13 @@ check_settings_rewritten() {
 	[[ "$(sha "$f")" != "${BEFORE[$f]}" ]] \
 		|| fail "settings.tres was not rewritten (same bytes as the fixture)"
 	# upgrade_check.gd counts RSLoader saves that moved the tmp file over
-	# settings.tres (debounced + close request).
+	# settings.tres (debounced + close request + Discord invite field).
 	saves="$(grep -oE '^UPGRADE saves_ok=[0-9]+' "$LOG" | tail -n 1 | grep -oE '[0-9]+$')"
 	[[ -n "$saves" ]] && (( saves >= 2 )) \
 		|| fail "expected >= 2 saves through tmp + rename, log says '${saves}'"
 	for line in 'client_id = "fixture-client-id-not-real"' 'client_secret = "fixture-client-secret-not-real"' \
 			'nivek_device_token = "fixture-device-token-not-real"' 'broadcaster_id = "000000001"' \
-			'kevin_channel_extras = true' 'thanks_min_bits = 9'; do
+			'kevin_channel_extras = true' 'thanks_min_bits = 9' 'discord_url = "https://discord.gg/fixtureUpgrade"'; do
 		grep -qxF "$line" "$f" || fail "saved settings.tres lacks: ${line%% =*}"
 	done
 	compgen -G "$SETTINGS_DIR/settings.tres.unreadable-*" >/dev/null && fail "a backup was written for a readable file"
