@@ -4,8 +4,9 @@ class_name RSNivekRelay
 ## Consumes the nivek overlay relay over a websocket and re-emits its events:
 ## cheers as the same RSTwitchEventData signal the rest of the app already
 ## listens to (see RSTwitcher.cheered), power-ups and Extension interactions as
-## RSTwitchEventData too, and slot machine spins (kind "slots") as the raw
-## payload Dictionary (slots_spun). Redemption frames are received so the cursor
+## RSTwitchEventData too, and slot machine spins (kind "slots") and roulette
+## spins (kind "roulette") as raw payload Dictionaries (slots_spun,
+## roulette_spun). Redemption frames are received so the cursor
 ## advances, but NOT emitted here -- redemptions stay on the direct Twitch
 ## EventSub path (RSTwitcher). Unknown kinds are logged and skipped. Every event
 ## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
@@ -74,6 +75,15 @@ signal extension_interaction(data: RSTwitchEventData)
 ## drive them directly.
 signal slots_spun(data: Dictionary, ctx: Dictionary)
 
+## A roulette spin a chatter made through nivek (kind "roulette"). nivek picks
+## the pocket and settles the bet first; the overlay only animates it. `data`
+## is the raw payload {spin_id, user, bet_type, bet_value, pocket, color,
+## result, bet, payout, new_balance, unit_name, created_at}; `ctx` is the same
+## {replay, ts, newest_ts} as slots_spun, and replayed spins are held until the
+## backlog is over the same way. Field checks, dedupe by spin_id and the 30 s
+## cut-off are done by the consumer (RSRoulette.on_roulette_spun).
+signal roulette_spun(data: Dictionary, ctx: Dictionary)
+
 ## A group goal's full state (kind "goal"): `data` is goal_parse's normalised
 ## {id: int, title: String, current: int, target: int, status: String,
 ## effect_key: String}; `meta` is {replay: bool, seq: int (0 for the post-ready
@@ -106,6 +116,7 @@ const _KIND_REDEMPTION := "redemption"
 const _KIND_POWER_UP := "power_up"
 const _KIND_EXTENSION := "extension"
 const _KIND_SLOTS := "slots"
+const _KIND_ROULETTE := "roulette"
 const _KIND_GOAL := "goal"
 const _KIND_GOAL_UNLOCKED := "goal_unlocked"
 ## Goal statuses nivek sends (goal_parse rejects anything else).
@@ -134,6 +145,8 @@ var _newest_ts: float = -1.0
 # judged against the newest ts of the WHOLE replay, not just the events before
 # it. Their seq is already in the cursor; only the animation waits.
 var _replayed_slots: Array[Dictionary] = []
+# Roulette spins replayed before "ready", held like _replayed_slots.
+var _replayed_roulette: Array[Dictionary] = []
 # Goal frames replayed before "ready": only the newest state ({data, meta}, see
 # _hold_replayed_goal) and the newest goal_unlocked are kept; emitted together
 # by _flush_replayed_goal when the backlog is over. {} when none.
@@ -196,6 +209,7 @@ func restart() -> void:
 		_ws.queue_free()
 		_ws = null
 	_flush_replayed_slots()
+	_flush_replayed_roulette()
 	_flush_replayed_goal()
 	_reset_connection_state()
 	status_changed.emit()
@@ -317,6 +331,7 @@ func _on_closed() -> void:
 	# Closed mid-replay: their seqs are already in the cursor, so judge the held
 	# spins now with what this connection saw rather than lose them silently.
 	_flush_replayed_slots()
+	_flush_replayed_roulette()
 	_flush_replayed_goal()
 	status_changed.emit()
 
@@ -335,6 +350,7 @@ func _on_message(bytes: PackedByteArray) -> void:
 			_newest_ts = maxf(_newest_ts, frame_ts(frame))
 			_log.i("nivek relay caught up (ready) at seq %d" % _last_seq)
 			_flush_replayed_slots()
+			_flush_replayed_roulette()
 			_flush_replayed_goal()
 			status_changed.emit()
 		_MSG_EVENT:
@@ -419,6 +435,16 @@ func _handle_event(event: Variant) -> void:
 				_replayed_slots.append({"data": payload, "ts": ts})
 			else:
 				slots_spun.emit(payload, {"replay": false, "ts": ts, "newest_ts": _newest_ts})
+		_KIND_ROULETTE:
+			# Same as slots: passed on as-is (RSRoulette.on_roulette_spun checks
+			# the fields, dedupes by spin_id and drops stale spins); a replayed
+			# spin is held until the backlog is over. The cursor advances either way.
+			if typeof(payload) != TYPE_DICTIONARY:
+				_log.w("nivek relay: roulette event without an object payload (seq %d), ignored" % seq)
+			elif replay:
+				_replayed_roulette.append({"data": payload, "ts": ts})
+			else:
+				roulette_spun.emit(payload, {"replay": false, "ts": ts, "newest_ts": _newest_ts})
 		_KIND_GOAL, _KIND_GOAL_UNLOCKED:
 			# Full state, never a delta (see goal_updated). No envelope-id dedupe
 			# here or in RSCustom.paid_seen: ids are "goal:<id>:<current>",
@@ -470,6 +496,17 @@ func _flush_replayed_slots() -> void:
 	for entry: Dictionary in held:
 		var data: Dictionary = entry["data"]
 		slots_spun.emit(data, {"replay": true, "ts": entry["ts"], "newest_ts": _newest_ts})
+
+
+## Emits the roulette spins held during a replay, like _flush_replayed_slots.
+func _flush_replayed_roulette() -> void:
+	if _replayed_roulette.is_empty():
+		return
+	var held := _replayed_roulette
+	_replayed_roulette = []
+	for entry: Dictionary in held:
+		var data: Dictionary = entry["data"]
+		roulette_spun.emit(data, {"replay": true, "ts": entry["ts"], "newest_ts": _newest_ts})
 
 
 ## A goal payload normalised to {id: int, title: String, current: int,

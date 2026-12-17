@@ -103,6 +103,11 @@ const RS_SFX_FOLDER = "sfx/"
 ## Slot machine widget for nivek relay "slots" spins (RSCustom.on_slots_spun).
 ## Off only hides the animation: nivek settles every spin either way.
 @export var slots_widget_enabled := true
+## Roulette wheel widget for nivek relay "roulette" spins (RSRoulette).
+## Off only hides the animation: nivek settles every spin either way. A
+## settings.tres written before this field existed has no key for it and loads
+## with this default (on); no migration needed.
+@export var roulette_widget_enabled := true
 # Kevin's own channel behaviour: chat text triggers (kiwi, theyagich "wb!",
 # dawdle), the first-message-of-session handler (needs OBS), the channel-specific
 # channel-point reward titles, the custom Power-up titles and the Twitch
