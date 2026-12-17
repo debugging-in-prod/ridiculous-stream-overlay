@@ -650,10 +650,8 @@ data.
   - `slots_cursor`: the persisted cursor follows a played `slots` event and then
     an unknown event kind.
 - Roulette wheel widget (relay kind `roulette`, `RSRoulette`), right after the
-  slots checks. `roulette_lands` scales each spin so the stopped wheel stays
-  on screen ~75 ms (a loss ~0.24 s, a win ~0.18 s); the others run at
-  `roulette_seconds_scale = 0.01` (a run ~65 ms); about 1 s of spinning for
-  all of them:
+  slots checks, at `roulette_seconds_scale = 0.1` (a win ~0.75 s, a loss
+  ~0.63 s; about 5 s for all of them):
   - `roulette_lands`: `RSRoulette.target_angle` puts every one of the 37
     pockets under the pointer from four start angles (5 to 6 turns); the
     order holds 0..36 once with 0 first; 18 red, 18 black, 0 green. Then
