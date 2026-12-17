@@ -9,6 +9,12 @@ class_name RSWinConfig
 ## Its status (env/file override, no token, relay state) is the tooltip
 ## (refresh_relay_status); there is no status label under it.
 @onready var ln_device_token: LineEdit = %ln_device_token
+## "Discord invite": the link !discord posts (RSSettings.discord_url). Shares
+## the two-column grid gc_fields with the device token ("Device token" caption
+## to its left, where the token's caption used to take a line of its own), so it
+## adds no separate caption line. Committed like the token: Enter, or the
+## primary button; X while running drops an unsaved edit.
+@onready var ln_discord_url: LineEdit = %ln_discord_url
 @onready var ck_chat_notifications: CheckButton = %ck_chat_notifications
 @onready var ck_names_on_screen: CheckButton = %ck_names_on_screen
 @onready var ck_event_alerts: CheckButton = %ck_event_alerts
@@ -91,6 +97,7 @@ func start() -> void:
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
+	ln_discord_url.text = RS.settings.discord_url
 	if RS.nivek_relay:
 		RS.nivek_relay.status_changed.connect(refresh_relay_status)
 	refresh_relay_status()
@@ -129,6 +136,8 @@ func _on_btn_primary_pressed() -> void:
 ## reconnects a running relay), closes this window and enters overlay mode. The
 ## first time, that starts the overlay (RSMain._activate_overlay).
 func save_and_start() -> void:
+	# Written by the save below (one save for both fields).
+	_take_discord_url()
 	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
 		apply_device_token()
 	else:
@@ -144,6 +153,7 @@ func save_and_start() -> void:
 ## clicked and are saved by the debounced autosave, as before.)
 func discard_unsaved() -> void:
 	ln_device_token.text = RS.settings.nivek_device_token
+	ln_discord_url.text = RS.settings.discord_url
 #endregion
 
 
@@ -436,6 +446,31 @@ func relay_status_text() -> String:
 	if not relay.started:
 		return "Device token for the peanutbudderbot relay."
 	return "Relay connected." if relay.is_ready() else "Relay connecting..."
+#endregion
+
+
+#region Discord invite
+func _on_ln_discord_url_text_submitted(_new_text: String) -> void:
+	apply_discord_url()
+
+
+## Saves the Discord invite field (trimmed) to RS.settings.discord_url now.
+## Blank is kept as blank: !discord then posts nothing (RSCustom.discord).
+func apply_discord_url() -> void:
+	_take_discord_url()
+	RS.save_settings()
+
+
+## Copies the trimmed field into RS.settings.discord_url (no save) and shows
+## the trimmed text. True when the setting changed.
+func _take_discord_url() -> bool:
+	var url: String = ln_discord_url.text.strip_edges()
+	if ln_discord_url.text != url:
+		ln_discord_url.text = url
+	if url == RS.settings.discord_url:
+		return false
+	RS.settings.discord_url = url
+	return true
 #endregion
 
 

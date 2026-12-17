@@ -48,6 +48,11 @@ const EVENT_ALERT_COLOR_RAID := RSEventAlerts.EVENT_ALERT_COLOR_RAID
 const EVENT_ALERT_COLOR_SUB := RSEventAlerts.EVENT_ALERT_COLOR_SUB
 
 const CHEER_REWARD_TITLE := RSCheer.CHEER_REWARD_TITLE
+## !discord posts this followed by RS.settings.discord_url (discord_reply).
+const DISCORD_REPLY_PREFIX := "Join Discord: "
+## Test hook: when valid, discord() passes its chat reply here instead of
+## sending it with RS.twitcher.chat (tests/smoke_all.gd, discord_command).
+var chat_hook: Callable = Callable()
 const CHEER_LAYER := RSCheer.CHEER_LAYER
 const CHEER_GROUP := RSCheer.CHEER_GROUP
 const CHEER_DROP := RSCheer.CHEER_DROP
@@ -615,9 +620,28 @@ func discord(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
+	var msg: String = discord_reply()
+	if msg.is_empty():
+		# Blank "Discord invite" in the config window: the command is off.
+		_log.i("!discord: no Discord invite URL set, nothing posted.")
+		return
 	RS.play_sfx("", null, PackedStringArray(), "discord")
-	var msg = "Join Discord: https://discord.gg/4YhKaHkcMb"
-	RS.twitcher.chat(msg)
+	if chat_hook.is_valid():
+		chat_hook.call(msg)
+	else:
+		RS.twitcher.chat(msg)
+
+
+## The !discord reply for the saved invite URL (RSSettings.discord_url).
+func discord_reply() -> String:
+	return discord_reply_for(RS.settings.discord_url if RS.settings else RSSettings.DISCORD_URL_DEFAULT)
+
+
+## "Join Discord: <url>" with the URL trimmed; "" when the URL is blank (the
+## command posts nothing then).
+static func discord_reply_for(url: String) -> String:
+	var u := url.strip_edges()
+	return "" if u.is_empty() else DISCORD_REPLY_PREFIX + u
 
 
 func c_source(
