@@ -31,6 +31,9 @@ const LB_RIGIDBODY_SCRIPT := preload("res://instances/objects/lb_rigidbody.gd")
 # Slots runs are shortened to this fraction (RSCustom.slots_seconds_scale):
 # a win then lasts ~1 s, a loss ~0.7 s.
 const SLOTS_TEST_SCALE := 0.2
+# Roulette runs are shortened to this fraction (RSRoulette.roulette_seconds_scale):
+# a win then lasts ~0.75 s, a loss ~0.63 s.
+const ROULETTE_TEST_SCALE := 0.1
 
 
 ## Collects errors raised while a feature runs. Called from any thread.
@@ -95,6 +98,7 @@ var _failures: int = 0
 var _count: int = 0
 var _seq: int = 1000
 var _slots_n: int = 0
+var _roulette_n: int = 0
 var _t0: int
 
 
@@ -382,6 +386,14 @@ func _run() -> void:
 	await _test_slots_disabled()
 	await _test_slots_malformed()
 	await _test_slots_cursor()
+	# Roulette wheel widget (relay kind "roulette"); generic, extras on or off.
+	await _test_roulette_lands()
+	await _test_roulette_dedupe()
+	await _test_roulette_queue()
+	await _test_roulette_stale()
+	await _test_roulette_disabled()
+	await _test_roulette_malformed()
+	await _test_relay_unknown_kinds()
 	var zero_g_started: bool = await _test_zero_g_start()
 	await _test_shake()
 	await _test_menu_laser()
@@ -1443,9 +1455,10 @@ func _test_startup_start() -> void:
 		and not RS.twitcher.received_chat_message.is_connected(c.on_chat) \
 		and not relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and not relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
+		and not relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
 		and not relay.goal_updated.is_connected(RS.goal_bar.on_goal_updated) \
 		and RS.summary_mng.summary == null
-	var nothing_drawn: bool = _slots_layers().is_empty() and _event_alerts().is_empty() \
+	var nothing_drawn: bool = _slots_layers().is_empty() and _roulette_layers().is_empty() and _event_alerts().is_empty() \
 		and _thanks_layers().is_empty() and _goal_layers().is_empty() and not RS.goal_bar.is_showing()
 	var preview_off: bool = wc.btn_thanks_preview != null and wc.btn_thanks_preview.disabled
 	_report("startup_before_start", boot_state and render_ok and held_ok and not_started and unbound and nothing_drawn and preview_off,
@@ -1499,6 +1512,7 @@ func _test_startup_start() -> void:
 		and RS.twitcher.received_chat_message.is_connected(c.on_chat) \
 		and relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
+		and relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
 		and RS.summary_mng.summary != null and not wc.btn_thanks_preview.disabled
 	# custom.start() built the effect tables at Start; the probe is generic.
 	c.extension_effects.add(PROBE, func(_u, _d): probe_runs[0] += 1, false, RSEffects.GATE_NONE)
@@ -2925,6 +2939,384 @@ func _test_slots_cursor() -> void:
 		and RS.nivek_relay._last_seq == unknown_seq and freed
 	_report("slots_cursor", ok, "after_slots=%s (sent %d) after_unknown=%s (sent %d) freed=%s" % [
 		after_slots, slots_seq, after_unknown, unknown_seq, freed])
+
+
+# ============================ roulette ========================================
+# All roulette checks feed relay frames through RSNivekRelay._on_message (no
+# network), like the slots checks, and run at ROULETTE_TEST_SCALE. Each check
+# waits until no roulette layer is left before it reports.
+
+## Live roulette layers: group RSRoulette.ROULETTE_GROUP, not queued for deletion.
+func _roulette_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(RSRoulette.ROULETTE_GROUP):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+## A payload shaped like nivek's roulette contract with a new spin_id and,
+## unless given, a fresh created_at. A win is a straight bet on the pocket
+## (bet 10, payout 360); a loss is a bet on the other colour (or red for 0).
+func _roulette_body(pocket: int, result: String, created_at: String = "") -> Dictionary:
+	_roulette_n += 1
+	var color := RSRoulette.pocket_color(pocket)
+	var bet_type := "straight" if result == "win" else ("black" if color == "red" else "red")
+	return {
+		"spin_id": "smoke-roulette-%d" % _roulette_n,
+		"user": "RsoSmokeUser",
+		"bet_type": bet_type,
+		"bet_value": str(pocket) if bet_type == "straight" else "",
+		"pocket": pocket,
+		"color": color,
+		"result": result,
+		"bet": 10,
+		"payout": 360 if result == "win" else 0,
+		"new_balance": 500,
+		"unit_name": "coins",
+		"created_at": created_at if not created_at.is_empty() else _slots_time(),
+	}
+
+
+## Waits until no roulette run is playing or queued and no layer is left.
+func _roulette_idle(timeout_s: float = 6.0) -> bool:
+	var r: RSRoulette = RS.roulette
+	return await _until(func(): return not r.is_running() and not r.is_queued() and _roulette_layers().is_empty(), timeout_s)
+
+
+## The wheel lands the server-picked pocket under the pointer. Static: every
+## pocket from several start angles (target_angle / pocket_at_pointer, at least
+## ROULETTE_TURNS full turns, less than one more), the 37-pocket European order
+## (each of 0..36 once, 0 first) and colours (0 green, 18 red, 18 black). Live:
+## pockets 0, 26 (loss) and 17 (win) through relay frames: one layer with the
+## spin's metas, the pocket under the pointer when the wheel stops is the sent
+## one, labels show the user, the bet, "<pocket> <COLOR>" and on the win
+## "+360 coins"; the layer is freed after the run.
+func _test_roulette_lands() -> void:
+	_begin()
+	var r: RSRoulette = RS.roulette
+	var idle_before: bool = await _roulette_idle()
+	var bad := PackedStringArray()
+	for p in RSRoulette.ROULETTE_POCKETS:
+		for from: float in [0.0, 1.234, -7.5, TAU * 3.3]:
+			var a := RSRoulette.target_angle(p, from)
+			var min_a: float = from + TAU * RSRoulette.ROULETTE_TURNS - 0.0001
+			if RSRoulette.pocket_at_pointer(a) != p or a < min_a or a > min_a + TAU + 0.0002:
+				bad.append("%d@%.2f" % [p, from])
+	var order: Array[int] = RSRoulette.ROULETTE_ORDER.duplicate()
+	order.sort()
+	var order_ok: bool = order.size() == 37 and RSRoulette.ROULETTE_ORDER[0] == 0
+	for i in order.size():
+		order_ok = order_ok and order[i] == i
+	var reds := 0
+	var blacks := 0
+	for p in 37:
+		match RSRoulette.pocket_color(p):
+			"red": reds += 1
+			"black": blacks += 1
+	var colors_ok: bool = RSRoulette.pocket_color(0) == "green" and RSRoulette.pocket_color(32) == "red" \
+		and RSRoulette.pocket_color(15) == "black" and reds == 18 and blacks == 18
+	var static_ok: bool = bad.is_empty() and order_ok and colors_ok
+
+	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
+	var live_ok := true
+	var details := PackedStringArray()
+	for pocket: int in [0, 26, 17]:
+		var win := pocket == 17
+		var body := _roulette_body(pocket, "win" if win else "loss")
+		var spin_id := str(body["spin_id"])
+		var runs0: int = r.roulette_runs
+		var spin_sfx0: int = r.roulette_spin_sfx_plays
+		var win_sfx0: int = r.roulette_win_sfx_plays
+		_relay_frame("roulette", body)
+		var started: bool = await _until(func(): return r.roulette_runs == runs0 + 1 and _roulette_layers().size() == 1 \
+			and str(r.roulette_marks.get("spin_id", "")) == spin_id, 1.0)
+		var layer: CanvasLayer = _roulette_layers()[0] as CanvasLayer if started else null
+		var meta_ok: bool = layer != null and layer.layer == RSRoulette.ROULETTE_LAYER \
+			and str(layer.get_meta("roulette_spin_id", "")) == spin_id \
+			and int(layer.get_meta("roulette_pocket", -1)) == pocket
+		var run_s: float = r.run_seconds(win) * ROULETTE_TEST_SCALE + 2.0
+		var landed_ok: bool = await _until(func(): return r.roulette_marks.has("landed"), run_s)
+		var landed: int = int(r.roulette_marks.get("landed", -1))
+		var wheel_pocket := -1
+		var labels_ok := false
+		if is_instance_valid(layer):
+			var wheel := layer.get_node_or_null("Roulette/wheel") as RSRoulette.RouletteWheel
+			wheel_pocket = RSRoulette.pocket_at_pointer(wheel.angle) if wheel != null else -1
+			var lb_name := layer.get_node_or_null("Roulette/lb_roulette_name") as Label
+			var lb_bet := layer.get_node_or_null("Roulette/lb_roulette_bet") as Label
+			var lb_result := layer.get_node_or_null("Roulette/lb_roulette_result") as Label
+			var lb_amount := layer.get_node_or_null("Roulette/lb_roulette_amount") as Label
+			var color := RSRoulette.pocket_color(pocket).to_upper()
+			labels_ok = lb_name != null and lb_name.text == "RsoSmokeUser" \
+				and lb_bet != null and lb_bet.text.begins_with("10 coins on ") \
+				and lb_result != null and lb_result.text == "%d %s" % [pocket, color] \
+				and lb_amount != null and lb_amount.text == ("+360 coins" if win else "-10 coins")
+		var freed: bool = await _roulette_idle(run_s)
+		var sfx_ok: bool = r.roulette_spin_sfx_plays == spin_sfx0 + 1 \
+			and r.roulette_win_sfx_plays == win_sfx0 + (1 if win else 0)
+		var ok: bool = started and meta_ok and landed_ok and landed == pocket and wheel_pocket == pocket \
+			and labels_ok and freed and sfx_ok
+		live_ok = live_ok and ok
+		details.append("%d:%s(landed %d wheel %d meta=%s labels=%s sfx=%s freed=%s)" % [
+			pocket, "ok" if ok else "FAIL", landed, wheel_pocket, meta_ok, labels_ok, sfx_ok, freed])
+	r.roulette_seconds_scale = 1.0
+	var sfx_loaded: bool = r._spin_sfx != null and r._win_sfx != null
+	_report("roulette_lands", idle_before and static_ok and live_ok and sfx_loaded,
+		"static=%s (bad %s order=%s colors=%s) sfx_loaded=%s live: %s" % [
+		static_ok, ",".join(bad.slice(0, 5)), order_ok, colors_ok, sfx_loaded, " ".join(details)])
+
+
+## The same spin_id twice spins once (roulette_duplicates); a resend after the
+## run is still ignored; the seen set stays bounded.
+func _test_roulette_dedupe() -> void:
+	_begin()
+	var r: RSRoulette = RS.roulette
+	var idle_before: bool = await _roulette_idle()
+	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
+	var runs0: int = r.roulette_runs
+	var dup0: int = r.roulette_duplicates
+	var body := _roulette_body(5, "loss")
+	_relay_frame("roulette", body)
+	var seq := _relay_frame("roulette", body)
+	var one_run: bool = r.roulette_runs == runs0 + 1 and r.roulette_duplicates == dup0 + 1 \
+		and _roulette_layers().size() == 1 and not r.is_queued()
+	var cursor_ok: bool = RS.nivek_relay._last_seq == seq
+	var freed: bool = await _roulette_idle(r.run_seconds(false) * ROULETTE_TEST_SCALE + 2.0)
+	_relay_frame("roulette", body)
+	var late_ignored: bool = r.roulette_runs == runs0 + 1 and r.roulette_duplicates == dup0 + 2 \
+		and _roulette_layers().is_empty()
+	var bounded: bool = r._seen.size() <= RSRoulette.ROULETTE_SEEN_CAP
+	r.roulette_seconds_scale = 1.0
+	_report("roulette_dedupe", idle_before and one_run and cursor_ok and freed and late_ignored and bounded,
+		"one_run=%s runs=%d duplicates=%d cursor=%s freed=%s late_replay_ignored=%s seen=%d" % [
+		one_run, r.roulette_runs - runs0, r.roulette_duplicates - dup0, cursor_ok, freed, late_ignored, r._seen.size()])
+
+
+## Queue of one: a second spin waits, a third replaces it (roulette_dropped);
+## the newest plays after the first, never two layers at once.
+func _test_roulette_queue() -> void:
+	_begin()
+	var r: RSRoulette = RS.roulette
+	var idle_before: bool = await _roulette_idle()
+	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
+	var runs0: int = r.roulette_runs
+	var dropped0: int = r.roulette_dropped
+	var first := _roulette_body(1, "loss")
+	var second := _roulette_body(2, "loss")
+	var third := _roulette_body(3, "loss")
+	_relay_frame("roulette", first)
+	_relay_frame("roulette", second)
+	var queued: bool = r.is_queued() and r.pending_spin_id() == str(second["spin_id"])
+	_relay_frame("roulette", third)
+	var replaced: bool = r.roulette_dropped == dropped0 + 1 and r.pending_spin_id() == str(third["spin_id"]) \
+		and _roulette_layers().size() == 1 and r.roulette_runs == runs0 + 1
+	var max_layers := [0]
+	var next_id := [""]
+	var second_started := func() -> bool:
+		var live := _roulette_layers()
+		max_layers[0] = maxi(max_layers[0], live.size())
+		if r.roulette_runs != runs0 + 2:
+			return false
+		if live.size() == 1:
+			next_id[0] = str(live[0].get_meta("roulette_spin_id", ""))
+		return true
+	var run_s: float = r.run_seconds(false) * ROULETTE_TEST_SCALE + 2.0
+	var ran: bool = await _until(second_started, run_s)
+	var freed: bool = await _roulette_idle(run_s)
+	r.roulette_seconds_scale = 1.0
+	var ok: bool = idle_before and queued and replaced and ran and next_id[0] == str(third["spin_id"]) \
+		and max_layers[0] <= 1 and freed and r.roulette_runs == runs0 + 2
+	_report("roulette_queue", ok, "queued=%s third_replaced=%s queued_ran=%s newest=%s max_layers=%d runs=%d dropped=%d freed=%s" % [
+		queued, replaced, ran, next_id[0] == str(third["spin_id"]), max_layers[0], r.roulette_runs - runs0,
+		r.roulette_dropped - dropped0, freed])
+
+
+## Stale spins (> 30 s) are dropped: live, a spin the relay logged 120 s after
+## its created_at; replayed (held until "ready"), one 120 s older than the
+## newest relay ts, while a fresh replayed spin in the same backlog plays.
+## Every frame advances the cursor.
+func _test_roulette_stale() -> void:
+	_begin()
+	var r: RSRoulette = RS.roulette
+	var relay: RSNivekRelay = RS.nivek_relay
+	var idle_before: bool = await _roulette_idle()
+	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
+	var runs0: int = r.roulette_runs
+	var stale0: int = r.roulette_stale
+	relay._ready_seen = true
+	relay._newest_ts = -1.0
+	var seq_late := _relay_frame("roulette", _roulette_body(7, "loss", _slots_time(-120)), _slots_time(0))
+	var live_dropped: bool = r.roulette_stale == stale0 + 1 and r.roulette_runs == runs0 \
+		and _roulette_layers().is_empty() and relay._last_seq == seq_late
+	relay._ready_seen = false
+	relay._newest_ts = -1.0
+	var old_t := _slots_time(-120)
+	_relay_frame("roulette", _roulette_body(8, "loss", old_t), old_t)
+	var fresh_t := _slots_time(0)
+	var seq_fresh := _relay_frame("roulette", _roulette_body(9, "loss", fresh_t), fresh_t)
+	var held: bool = relay._replayed_roulette.size() == 2 and r.roulette_runs == runs0 \
+		and relay._last_seq == seq_fresh
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	var replay_ok: bool = relay._replayed_roulette.is_empty() and r.roulette_stale == stale0 + 2 \
+		and r.roulette_runs == runs0 + 1
+	var freed: bool = await _roulette_idle(r.run_seconds(false) * ROULETTE_TEST_SCALE + 2.0)
+	relay._ready_seen = true
+	relay._newest_ts = -1.0
+	r.roulette_seconds_scale = 1.0
+	var cursor_ok: bool = _slots_cursor_file() == str(seq_fresh)
+	_report("roulette_stale", idle_before and live_dropped and held and replay_ok and freed and cursor_ok,
+		"live_late_dropped=%s replay_held=%s old_dropped_fresh_played=%s freed=%s cursor=%s stale=%d runs=%d" % [
+		live_dropped, held, replay_ok, freed, cursor_ok, r.roulette_stale - stale0, r.roulette_runs - runs0])
+
+
+## "Roulette wheel widget" (config window, default on). Off hides a running
+## wheel at once and skips new spins (no layer, no sound), which are still
+## remembered (no replay once back on) and still advance the cursor.
+func _test_roulette_disabled() -> void:
+	_begin()
+	var r: RSRoulette = RS.roulette
+	var wc: RSWinConfig = RS.win_config
+	var idle_before: bool = await _roulette_idle()
+	var default_on: bool = RS.settings.roulette_widget_enabled and wc.ck_roulette_widget.button_pressed \
+		and wc.ck_roulette_widget.get_parent() == wc.ck_slots_widget.get_parent() \
+		and wc.ck_roulette_widget.get_index() == wc.ck_slots_widget.get_index() + 1
+	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
+	_relay_frame("roulette", _roulette_body(11, "loss"))
+	var was_running: bool = r.is_running() and _roulette_layers().size() == 1
+	wc._on_ck_roulette_widget_toggled(false)
+	var hidden_now: bool = RS.settings.roulette_widget_enabled == false and not r.is_running() \
+		and _roulette_layers().is_empty() and not r.is_queued()
+	var runs0: int = r.roulette_runs
+	var suppressed0: int = r.roulette_suppressed
+	var dup0: int = r.roulette_duplicates
+	var sfx0: int = r.roulette_spin_sfx_plays
+	var body := _roulette_body(12, "win")
+	var seq := _relay_frame("roulette", body)
+	await get_tree().process_frame
+	var skipped: bool = r.roulette_suppressed == suppressed0 + 1 and r.roulette_runs == runs0 \
+		and _roulette_layers().is_empty() and r.roulette_spin_sfx_plays == sfx0
+	var cursor_ok: bool = RS.nivek_relay._last_seq == seq and _slots_cursor_file() == str(seq)
+	wc._on_ck_roulette_widget_toggled(true)
+	_relay_frame("roulette", body)
+	await get_tree().process_frame
+	var still_deduped: bool = r.roulette_duplicates == dup0 + 1 and r.roulette_runs == runs0 \
+		and _roulette_layers().is_empty()
+	var back_on: bool = RS.settings.roulette_widget_enabled == true
+	var idle_after: bool = await _roulette_idle(1.0)
+	r.roulette_seconds_scale = 1.0
+	_report("roulette_disabled", idle_before and default_on and was_running and hidden_now and skipped and cursor_ok \
+		and still_deduped and back_on and idle_after,
+		"default_on=%s was_running=%s toggle_off_hides=%s new_spin_skipped=%s cursor=%s deduped_after_reenable=%s back_on=%s idle=%s" % [
+		default_on, was_running, hidden_now, skipped, cursor_ok, still_deduped, back_on, idle_after])
+
+
+## Payloads that break the contract spawn nothing, raise no error, are counted
+## in roulette_invalid and still advance the cursor; a non-object payload is
+## dropped by the relay itself. Fields that can be clamped are (roulette_parse):
+## colour taken from the pocket, unknown bet_type -> "", negative amounts -> 0,
+## "lose" -> "loss", numeric strings / whole floats accepted, text cut.
+func _test_roulette_malformed() -> void:
+	_begin()
+	var r: RSRoulette = RS.roulette
+	var idle_before: bool = await _roulette_idle()
+	var runs0: int = r.roulette_runs
+	var invalid0: int = r.roulette_invalid
+	var cases: Array[Dictionary] = []
+	var no_id := _roulette_body(4, "loss")
+	no_id.erase("spin_id")
+	cases.append(no_id)
+	for bad_pocket: Variant in [37, -1, "x", 3.5, null, [4], {"n": 4}, 1.0e20]:
+		var b := _roulette_body(4, "loss")
+		b["pocket"] = bad_pocket
+		cases.append(b)
+	var no_pocket := _roulette_body(4, "loss")
+	no_pocket.erase("pocket")
+	cases.append(no_pocket)
+	var bad_result := _roulette_body(4, "loss")
+	bad_result["result"] = "maybe"
+	cases.append(bad_result)
+	var no_result := _roulette_body(4, "loss")
+	no_result.erase("result")
+	cases.append(no_result)
+	cases.append({})
+	for body in cases:
+		_relay_frame("roulette", body)
+	for raw: Variant in ["oops", [1, 2], 7, null]:
+		_seq += 1
+		var frame := {"type": "event", "event": {"seq": _seq, "kind": "roulette", "data": raw}}
+		RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
+	await get_tree().process_frame
+	var all_invalid: bool = r.roulette_invalid == invalid0 + cases.size()
+	var nothing: bool = r.roulette_runs == runs0 and _roulette_layers().is_empty() and not r.is_queued()
+	var cursor_ok: bool = RS.nivek_relay._last_seq == _seq and _slots_cursor_file() == str(_seq)
+
+	var clamp_in := {"spin_id": "  clamp-1 ", "user": "x".repeat(60), "bet_type": "corner", "bet_value": "17",
+		"pocket": "17", "color": "green", "result": "LOSE", "bet": -5, "payout": -1, "new_balance": "12",
+		"unit_name": 3, "created_at": 42}
+	var c := RSRoulette.roulette_parse(clamp_in)
+	var clamp_ok: bool = not c.is_empty() and c["spin_id"] == "clamp-1" and c["pocket"] == 17 \
+		and c["color"] == "black" and c["result"] == "loss" and c["bet_type"] == "" and c["bet"] == 0 \
+		and c["payout"] == 0 and c["new_balance"] == 12 and str(c["user"]).length() <= RSRoulette.ROULETTE_TEXT_MAX \
+		and c["unit_name"] == "3"
+	var f := RSRoulette.roulette_parse({"spin_id": "clamp-2", "pocket": 0.0, "result": "win", "color": "red"})
+	var float_ok: bool = not f.is_empty() and f["pocket"] == 0 and f["color"] == "green" and f["user"] == "" \
+		and f["bet_type"] == "" and f["bet"] == 0 and f["created_at"] == ""
+	var text_ok: bool = RSRoulette.bet_text("straight", "17", 10, "coins") == "10 coins on 17" \
+		and RSRoulette.bet_text("red", "", 5, "coins") == "5 coins on red" \
+		and RSRoulette.bet_text("", "", 5, "coins") == "5 coins" \
+		and RSRoulette.bet_text("odd", "", 0, "coins") == "on odd"
+	_report("roulette_malformed", idle_before and all_invalid and nothing and cursor_ok and clamp_ok and float_ok and text_ok,
+		"invalid=%d/%d nothing_spawned=%s cursor=%s clamped=%s float_pocket=%s bet_text=%s" % [
+		r.roulette_invalid - invalid0, cases.size(), nothing, cursor_ok, clamp_ok, float_ok, text_ok])
+
+
+## Event kinds this overlay doesn't know (a newer nivek, or one merged before
+## this overlay) are logged and skipped safely: no signal, no widget, no error,
+## and the cursor still moves past them (live and replayed).
+func _test_relay_unknown_kinds() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var r: RSRoulette = RS.roulette
+	var emits := [0]
+	var count1 := func(_a: Variant) -> void: emits[0] += 1
+	var count2 := func(_a: Variant, _b: Variant) -> void: emits[0] += 1
+	var one_arg: Array[Signal] = [relay.cheered, relay.power_up_redeemed, relay.extension_interaction]
+	var two_args: Array[Signal] = [relay.roulette_spun, relay.slots_spun, relay.goal_updated, relay.goal_unlocked]
+	for sig in one_arg:
+		sig.connect(count1)
+	for sig in two_args:
+		sig.connect(count2)
+	var roulette0: int = r.roulette_runs + r.roulette_invalid + r.roulette_duplicates
+	var slots0: int = RS.slots.slots_runs + RS.slots.slots_invalid
+	var kinds: Array = ["roulette_v2", "ROULETTE", "", "smoke_future_kind", 42, null, "slots_roulette"]
+	var datas: Array = [{"pocket": 5, "spin_id": "u1"}, [1, 2, 3], "text", null, 3.5, {}, {"spin_id": "u2"}]
+	var last := 0
+	for i in kinds.size():
+		_seq += 1
+		var ev := {"seq": _seq, "kind": kinds[i], "data": datas[i]}
+		relay._on_message(JSON.stringify({"type": "event", "event": ev}).to_utf8_buffer())
+		last = _seq
+	# One without data or kind at all, and a replayed unknown frame.
+	_seq += 1
+	relay._on_message(JSON.stringify({"type": "event", "event": {"seq": _seq}}).to_utf8_buffer())
+	relay._ready_seen = false
+	_seq += 1
+	relay._on_message(JSON.stringify({"type": "event", "event": {"seq": _seq, "kind": "smoke_future_kind", "data": {}}}).to_utf8_buffer())
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	last = _seq
+	await get_tree().process_frame
+	for sig in one_arg:
+		sig.disconnect(count1)
+	for sig in two_args:
+		sig.disconnect(count2)
+	var silent: bool = emits[0] == 0 and r.roulette_runs + r.roulette_invalid + r.roulette_duplicates == roulette0 \
+		and RS.slots.slots_runs + RS.slots.slots_invalid == slots0 \
+		and _roulette_layers().is_empty() and _slots_layers().is_empty() \
+		and relay._replayed_roulette.is_empty() and relay._replayed_slots.is_empty()
+	var cursor_ok: bool = relay._last_seq == last and _slots_cursor_file() == str(last) and relay.is_ready()
+	_report("relay_unknown_kinds", silent and cursor_ok, "emits=%d nothing_spawned=%s cursor=%s (sent %d, at %d)" % [
+		emits[0], silent, cursor_ok, last, relay._last_seq])
 
 
 func _gravity() -> float:
