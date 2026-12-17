@@ -359,7 +359,10 @@ func _toggle_mic_mute(user: RSUser) -> void:
 
 
 func on_followed(data: RSTwitchEventData):
+	# Follow-alert chain trace (username only); RSEventAlerts.show_event_alert logs the alert steps.
+	_log.i("on_followed: user=%s" % data.username)
 	show_event_alert(&"follow", "%s just followed!" % _event_name(data.display_name, data.username), EVENT_ALERT_COLOR_FOLLOW)
+	_log.i("on_followed: destructibles_names(%s) called (names_on_screen_enabled=%s)" % [data.username, RS.settings.names_on_screen_enabled])
 	destructibles_names(data.username)
 func on_raided(data: RSTwitchEventData):
 	var raider_username = data.from_broadcaster_username

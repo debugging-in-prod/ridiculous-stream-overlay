@@ -45,6 +45,11 @@ class SmokeLogger extends Logger:
 	## in _all (settings_retired_max_messages: a load must log nothing).
 	var capture_all := false
 	var _all: PackedStringArray = []
+	## While true, every non-error message printed on the main thread (print,
+	## print_rich, i.e. TwitchLogger info lines) is kept in _prints
+	## (follow_alert_logging).
+	var capture_prints := false
+	var _prints: PackedStringArray = []
 
 	func _log_error(function: String, file: String, line: int, code: String, rationale: String,
 			_editor_notify: bool, error_type: int, script_backtraces: Array[ScriptBacktrace]) -> void:
@@ -69,6 +74,10 @@ class SmokeLogger extends Logger:
 		_mutex.unlock()
 
 	func _log_message(message: String, error: bool) -> void:
+		if capture_prints and not error and OS.get_thread_caller_id() == OS.get_main_thread_id():
+			_mutex.lock()
+			_prints.append(message.strip_edges())
+			_mutex.unlock()
 		if capture_all and error and OS.get_thread_caller_id() == OS.get_main_thread_id():
 			_mutex.lock()
 			_all.append("MESSAGE " + message.strip_edges())
@@ -78,6 +87,13 @@ class SmokeLogger extends Logger:
 		_mutex.lock()
 		var out := _all.duplicate()
 		_all.clear()
+		_mutex.unlock()
+		return out
+
+	func take_prints() -> PackedStringArray:
+		_mutex.lock()
+		var out := _prints.duplicate()
+		_prints.clear()
 		_mutex.unlock()
 		return out
 
@@ -418,6 +434,7 @@ func _run() -> void:
 	await _test_eventsub_events_dispatch()
 	await _test_event_alerts()
 	await _test_event_alerts_gift_bomb()
+	await _test_follow_alert_logging()
 	await _test_alert_stop_streaming()
 	await _test_summary_start()
 	await _test_user_list_no_summary()
@@ -4064,6 +4081,78 @@ func _test_event_alerts() -> void:
 	RS.settings.names_on_screen_enabled = true
 	_report("event_alerts", ok and freed and suppressed, "%s (names off) freed_after_hold=%s disabled_suppresses=%s" % [
 		" ".join(results), freed, suppressed])
+
+
+## Prints logged while `fire` runs (synchronously), via SmokeLogger.capture_prints.
+func _capture_prints(fire: Callable) -> PackedStringArray:
+	_logger.take_prints()
+	_logger.capture_prints = true
+	fire.call()
+	_logger.capture_prints = false
+	return _logger.take_prints()
+
+
+## Index of the first line at or after `from` containing `needle`, or -1.
+func _line_index(lines: PackedStringArray, needle: String, from: int) -> int:
+	for i in range(maxi(from, 0), lines.size()):
+		if lines[i].contains(needle):
+			return i
+	return -1
+
+
+func _test_follow_alert_logging() -> void:
+	# One channel.follow must log every step of the follow-to-alert chain at info,
+	# in order (RSTwitcher, RSCustom, RSEventAlerts loggers on in project.godot),
+	# and with event_alerts_enabled=false the skip must be logged. The whole chain
+	# runs synchronously inside on_event (names off), so no waiting is needed.
+	_begin()
+	for n in _event_alerts():
+		n.queue_free()
+	await get_tree().process_frame
+	var names_was: bool = RS.settings.names_on_screen_enabled
+	var alerts_was: bool = RS.settings.event_alerts_enabled
+	RS.settings.names_on_screen_enabled = false
+	RS.settings.event_alerts_enabled = true
+	var follow := {"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+		"followed_at": "2026-01-01T00:00:00Z"}
+	var lines := _capture_prints(func(): _eventsub("channel.follow", follow))
+	var steps := [
+		"Follow received: channel.follow user=%s" % SMOKE_USER,
+		"on_followed: user=%s" % SMOKE_USER,
+		"show_event_alert(follow) called: RsoSmokeUser just followed!",
+		"Event alert (follow) banner added in slot 0 (0 other live)",
+		"Event alert (follow) sfx 'discord' play called: playing=",
+		"on_followed: destructibles_names(%s) called" % SMOKE_USER,
+	]
+	var at := -1
+	var missing := ""
+	for step: String in steps:
+		var i := _line_index(lines, step, at + 1)
+		if i < 0:
+			missing = step
+			break
+		at = i
+	var in_order: bool = missing.is_empty()
+	for n in _event_alerts():
+		n.queue_free()
+	await get_tree().process_frame
+	RS.settings.event_alerts_enabled = false
+	var off_lines := _capture_prints(func(): _eventsub("channel.follow", follow))
+	var skip_i := _line_index(off_lines, "Event alert (follow) skipped: event_alerts_enabled is off", 0)
+	var skip_logged: bool = skip_i >= 0 and _line_index(off_lines, "Event alert (follow) banner added", 0) < 0 \
+		and _line_index(off_lines, "on_followed: destructibles_names(", skip_i + 1) > skip_i
+	RS.settings.event_alerts_enabled = alerts_was
+	RS.settings.names_on_screen_enabled = names_was
+	var leak := false
+	# The chain's own lines must name the user only, never the user id.
+	for line: String in lines + off_lines:
+		var chain_line: bool = line.contains("Follow received:") or line.contains("on_followed:") \
+			or line.contains("show_event_alert(follow)") or line.contains("Event alert (follow)")
+		if chain_line and line.contains(str(SMOKE_USER_ID)):
+			leak = true
+	_report("follow_alert_logging", in_order and skip_logged and not leak,
+		"chain_logged_in_order=%s%s disabled_skip_logged=%s user_id_in_log=%s (%d+%d lines)" % [
+		in_order, "" if in_order else " (missing: '%s')" % missing, skip_logged, leak, lines.size(), off_lines.size()])
 
 
 func _test_event_alerts_gift_bomb() -> void:
