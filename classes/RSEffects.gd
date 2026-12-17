@@ -109,7 +109,9 @@ class Pending:
 ##   the event id and seq; `dropped` + 1, `last_dropped_desc`) and run()
 ##   returns DROPPED, so a paid handler can release the event id for a resend.
 ## - gap_s: minimum pause between the end of one run and the start of the
-##   next, also when the queue went idle less than gap_s ago.
+##   next, also when the queue went idle less than gap_s ago. The pause is the
+##   gap_s in force when the run ended: changing gap_s later (tests shorten it
+##   and put it back) never stretches or shortens a pause already under way.
 ## - Age: an entry's max_age_s (cosmetic entries only) skips a trigger that
 ##   waited longer than that since it was queued (logged, `stale` + 1). Age is
 ##   measured from enqueue time on the local clock: relay frames carry no
@@ -150,7 +152,9 @@ class Queue:
 	var last_dropped_desc: String = ""
 	var _waiting: Array[Pending] = []
 	var _busy: bool = false
-	var _last_end_ms: int = -1
+	## Ticks (msec) before which the next run may not start: the last run's end
+	## plus the gap_s of that moment (-1 = no run yet).
+	var _gap_until_ms: int = -1
 	## Token of the current (or last) run, and of the last run that is over.
 	var _token: int = 0
 	var _done_token: int = 0
@@ -189,8 +193,8 @@ class Queue:
 		_busy = true
 		while not _waiting.is_empty():
 			var p: Pending = _waiting.pop_front()
-			if _last_end_ms >= 0 and gap_s > 0.0:
-				var wait_s: float = gap_s - float(Time.get_ticks_msec() - _last_end_ms) / 1000.0
+			if _gap_until_ms >= 0:
+				var wait_s: float = float(_gap_until_ms - Time.get_ticks_msec()) / 1000.0
 				if wait_s > 0.0:
 					await RS.get_tree().create_timer(wait_s).timeout
 			var age_s: float = float(Time.get_ticks_msec() - p.queued_ms) / 1000.0
@@ -215,7 +219,7 @@ class Queue:
 						func() -> void: _on_watchdog(token, p, started_ms))
 				while _done_token != token:
 					await run_finished
-			_last_end_ms = Time.get_ticks_msec()
+			_gap_until_ms = Time.get_ticks_msec() + int(gap_s * 1000.0)
 		_busy = false
 
 	# The effect, awaited to its end in its own coroutine. A coroutine returns its

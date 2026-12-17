@@ -789,7 +789,11 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   (`queue.gap_s`) and zero-G's gravity ramp back to 0.3 s
   (`RSPhysicsScene.gravity_ramp_s`, `GRAVITY_RAMP_S` 5 s otherwise); both are
   restored after each check. Neither is what they test, and the unscaled 5 s
-  ramp made the suite overrun the 90 s watchdog.
+  ramp made the suite overrun the 90 s watchdog. A queue's gap is fixed when
+  its run ends (`RSEffects.Queue`), so putting the 0.5 s gap back does not
+  stretch the gap after the last chaos run: `goal_unlock_generic` starts right
+  after `goal_unlock_chaos_cap` (now about 0.5 s later, with the short ramp)
+  and checks that its first celebration starts at once.
 - `goal_unlock_chaos_cap`: `obj_count` is raised by a fake offset to leave room
   for 10 bodies; a 27-bean bundle (scaled to 1.6 s) gives out exactly 10
   beans over its waves and `obj_count` never passes `SHARD_BODIES_CAP`; the
