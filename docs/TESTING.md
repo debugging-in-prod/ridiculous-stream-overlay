@@ -178,7 +178,10 @@ Prerequisites for the laser stress run:
 - Not on co1n: see the warning above about its Flatpak build.
 
 Options (environment variables):
-- `SMOKE_TIMEOUT`: watchdog in seconds, default 90.
+- `SMOKE_TIMEOUT`: watchdog in seconds, default 90. The full smoke suite
+  must stay well under it (aim for <= 85 s in its summary line on a normal
+  Linux box): shorten a new check's timings or end its waits on a condition
+  instead of raising the watchdog.
 - `SMOKE_LOG`: log path. By default a temp file, whose path is printed.
 - `SMOKE_KEEP_DATA=1`: keep the throwaway data dir.
 
@@ -727,7 +730,7 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
 - `goal_bar_unlock`: an unlocked frame plus a fresh live `goal_unlocked` with
   an unknown `effect_key` play one unlock moment (`unlock_moment` emitted with
   the key, text `UNLOCKED!`, ratio 1); a duplicate `goal_unlocked` plays
-  nothing; the bar hides after the shortened hold (`hold_override` 0.5 s); a
+  nothing; the bar hides after the shortened hold (`hold_override` 0.2 s); a
   later seq-0 state frame for the finished goal does not bring it back.
 - `goal_bar_replay_seq0`: a simulated reconnect replays goal 904 (10, 50) and
   goal 905 unlocked + its `goal_unlocked` before `ready`: nothing is drawn
@@ -795,12 +798,12 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   beans over its waves and `obj_count` never passes `SHARD_BODIES_CAP`; the
   offset is removed again.
 - `goal_unlock_generic`: an unknown `effect_key` and an empty one each play
-  the celebration (snow, scaled to 1 s), are counted as unknown, run no chaos,
+  the celebration (snow, scaled to 0.5 s), are counted as unknown, run no chaos,
   and the snow is off again after each. `resolve_key` is checked. It starts
   only once the goal unlock queue's gap after the previous check's bundle is
   over (`RSEffects.Queue.gap_left_s()`; the queue is idle, not `is_busy()`,
   during that gap), since its first unlock is read right after the push.
-- `goal_unlock_thanks` (effects off, banners 0.3 s): `top_contributor`
+- `goal_unlock_thanks` (effects off, banners 0.1 s): `top_contributor`
   named, anonymous, empty name, absent, malformed, and below
   `thanks_min_bits` show the expected main and second lines in order. A stale
   live unlock (ts 600 s old), a replayed unlock and an unlock with
@@ -811,16 +814,20 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   their field, leave settings dirty with the debounce running, default on,
   are under 400 px wide, and the content fits the scroll width.
 - `goal_bar_clear_on_unlock` (issue #59, runs last): goal 931 created at
-  0 / 500 and unlocked live with the generic celebration (1 s) and a 0.3 s
-  minimum hold: the bar shows `UNLOCKED!`, is still up after the minimum hold
-  while the celebration plays, and is gone (no goal layer) once it finished.
+  0 / 500 and unlocked live with the generic celebration (0.6 s) and a 0.15 s
+  minimum hold (`timing_ok` checks the celebration outlasts the sample point):
+  the bar shows `UNLOCKED!`, is still up 0.15 s after the minimum hold while
+  the celebration plays, and is gone (no goal layer) once it finished.
   A simulated reconnect re-sending 931's frames, then its seq-0 state frame,
   keep the bar hidden with no second unlock moment; a seq-0 state frame for an
   unlocked goal never seen (932, an overlay restart) is stored, not drawn.
   New goal 933 shows a fresh bar (`0 / 300`, empty blue fill), then
-  `120 / 300` with the fill at 40 %. New goal 935 arriving while unlocked goal
-  934's bar fades out gets a rebuilt, fully visible bar; 934's state frame
-  and a replay of its frames leave 935 on screen.
+  `120 / 300` with the fill at 40 % once the fill tween is over. New goal 935
+  arriving while unlocked goal 934's bar fades out (alpha <= 0.75, i.e. at
+  least 0.125 s into the 0.5 s fade) gets a rebuilt bar, fully visible 0.1 s
+  after the old fade would have ended; 934's state frame and a replay of its
+  frames leave 935 on screen. Its waits end as soon as their condition holds
+  (about 2.6 s for the whole check).
 
 The config window has two more rows since the goal bar, and two more since the
 goal unlock toggles, so the measured heights printed by `thanks_settings` are

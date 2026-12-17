@@ -954,7 +954,10 @@ func _test_settings_autosave() -> void:
 	var tmp := path.get_basename() + ".tmp.tres"
 	RS.win_config._on_ck_event_alerts_toggled(false)
 	var pending: bool = RS._settings_dirty
-	await _wait(RS.SETTINGS_SAVE_DELAY_S + 0.5)
+	# Ends as soon as the debounce fired and saved (save_settings writes the file
+	# in the same call), at most 0.5 s after the debounce.
+	var saved_by_debounce := func() -> bool: return not RS._settings_dirty and RS._tmr_settings_save.is_stopped()
+	await _until(saved_by_debounce, RS.SETTINGS_SAVE_DELAY_S + 0.5)
 	var flushed: bool = not RS._settings_dirty
 	var written: bool = FileAccess.get_file_as_string(path).contains("event_alerts_enabled = false")
 	var no_tmp: bool = not FileAccess.file_exists(tmp)
@@ -4369,8 +4372,8 @@ func _test_goal_bar_frames() -> void:
 ## Live unlock: goal 903 active 90/100, then the unlocked frame and a fresh
 ## goal_unlocked with an unknown effect_key -> one unlock moment (signal with
 ## the key), full bar reading UNLOCKED!; a duplicate goal_unlocked plays
-## nothing; the bar hides after the shortened hold, and a later seq-0 state
-## frame for the finished goal does not bring it back.
+## nothing; the bar hides after the shortened hold (0.2 s), and a later seq-0
+## state frame for the finished goal does not bring it back.
 func _test_goal_bar_unlock() -> void:
 	_begin()
 	var g: RSGoalBar = RS.goal_bar
@@ -4378,7 +4381,7 @@ func _test_goal_bar_unlock() -> void:
 	var saved_enabled: bool = RS.settings.goal_bar_enabled
 	var saved_relay := _goal_relay_save()
 	RS.settings.goal_bar_enabled = true
-	g.hold_override = 0.5
+	g.hold_override = 0.2
 	relay._ready_seen = true
 	var keys := []
 	var on_moment := func(k: String) -> void: keys.append(k)
@@ -4941,7 +4944,7 @@ func _test_goal_unlock_chaos_cap() -> void:
 
 
 ## Unknown effect_key and empty effect_key -> the generic celebration (snow for
-## celebration_s(), scaled to 1 s), each logged as unknown, no chaos run, the
+## celebration_s(), scaled to 0.5 s), each logged as unknown, no chaos run, the
 ## snow off again after each; resolve_key is case / space tolerant and exact.
 ## Calm also waits out the queue's gap after the previous check's bundle: the
 ## queue is idle (not is_busy()) during that gap, but a push then only starts
@@ -4957,7 +4960,7 @@ func _test_goal_unlock_generic() -> void:
 	RS.settings.goal_unlock_thanks_enabled = false
 	RS.goal_bar.hold_override = 0.5
 	RS.nivek_relay._ready_seen = true
-	u.seconds_scale = 0.2
+	u.seconds_scale = 0.1
 	var finished: Array[String] = []
 	var on_finished := func(k: String) -> void: finished.append(k)
 	u.effect_finished.connect(on_finished)
@@ -4989,7 +4992,7 @@ func _test_goal_unlock_generic() -> void:
 		u.chaos_runs == c0, resolve_ok])
 
 
-## Thank-you banners (effects off, banner 0.3 s): top_contributor named /
+## Thank-you banners (effects off, banner 0.1 s): top_contributor named /
 ## anonymous / empty name / absent / malformed / below thanks_min_bits -> the
 ## expected main line and second line, in order. Nothing for a stale live
 ## unlock (ts 600 s old), a replayed unlock, or with goal_unlock_thanks_enabled
@@ -5009,7 +5012,7 @@ func _test_goal_unlock_thanks() -> void:
 	RS.settings.thanks_min_bits = 0
 	RS.goal_bar.hold_override = 0.5
 	relay._ready_seen = true
-	t.seconds_override = 0.3
+	t.seconds_override = 0.1
 	var shown: Array[String] = []
 	var on_shown := func(text: String) -> void:
 		var line: String = str(t._layer.get_meta("thanks_line", "?")) if is_instance_valid(t._layer) else "?"
@@ -5110,10 +5113,11 @@ func _test_goal_unlock_settings() -> void:
 
 
 ## Issue #59 (completed goal bar stayed on screen). Effects on (generic
-## celebration scaled to 1 s), minimum hold 0.3 s:
+## celebration scaled to 0.6 s), minimum hold 0.15 s (the celebration outlasts
+## it by 0.45 s, so the bar can only still be up because of the effect):
 ## (a) goal 931 created 0 / 500 and unlocked live (500 / 500 + goal_unlocked):
-##     UNLOCKED! shows, the bar is still up after the minimum hold while the
-##     celebration plays, and it is gone (no goal layer left) only after the
+##     UNLOCKED! shows, the bar is still up 0.15 s after the minimum hold while
+##     the celebration plays, and it is gone (no goal layer left) only after the
 ##     celebration finished.
 ## (c) a simulated reconnect that re-sends 931's goal / goal_unlocked frames
 ##     before ready, then nivek's seq-0 state frame for 931 unlocked: the bar
@@ -5121,11 +5125,15 @@ func _test_goal_unlock_settings() -> void:
 ##     unlocked but never seen (an overlay restart within nivek's 10 minute
 ##     window): stored, not drawn (state_unlocked_skipped), no moment.
 ## (b) new goal 933 (0 / 300): a fresh bar (title, "0 / 300", empty blue fill),
-##     then 120 -> "120 / 300" and a fill at 40 % of the track. Goal 934 unlocks
-##     (effects off) and new goal 935 (50 / 200) arrives while 934's bar fades
-##     out: the bar is rebuilt for 935 and still fully visible after the old
-##     fade would have ended; 934 is finished, so its seq-0 state frame and a
-##     reconnect replaying its frames leave 935 on screen.
+##     then 120 -> "120 / 300" and a fill at 40 % of the track once the fill
+##     tween is over. Goal 934 unlocks (effects off) and new goal 935 (50 / 200)
+##     arrives while 934's bar fades out (alpha down to 0.75 or below, i.e. at
+##     least 0.125 s into the 0.5 s fade): the bar is rebuilt for 935 and still
+##     fully visible 0.1 s after the old fade would have ended; 934 is finished,
+##     so its seq-0 state frame and a reconnect replaying its frames leave 935
+##     on screen.
+## Waits end as soon as their condition holds; the fixed time floors left are
+## the ones the checks need (minimum hold, old fade's end).
 func _test_goal_bar_clear_on_unlock() -> void:
 	_begin()
 	var g: RSGoalBar = RS.goal_bar
@@ -5137,10 +5145,13 @@ func _test_goal_bar_clear_on_unlock() -> void:
 	RS.settings.goal_bar_enabled = true
 	RS.settings.goal_unlock_effects_enabled = true
 	RS.settings.goal_unlock_thanks_enabled = false
-	g.hold_override = 0.3
+	g.hold_override = 0.15
 	g.hide_now()
 	relay._ready_seen = true
-	u.seconds_scale = 0.2
+	u.seconds_scale = 0.12
+	# held_for_effect is sampled 0.15 s after the minimum hold; the celebration
+	# must outlast that sample by a margin (0.25 s here), else it proves nothing.
+	var timing_ok: bool = u.celebration_s() >= g.hold_s() + 0.4
 	var finished: Array[String] = []
 	var on_finished := func(k: String) -> void: finished.append(k)
 	u.effect_finished.connect(on_finished)
@@ -5186,7 +5197,10 @@ func _test_goal_bar_clear_on_unlock() -> void:
 		and g.value_text() == "0 / 300" and is_zero_approx(g.progress_ratio()) and not g.is_unlocked() \
 		and g._fill.color == RSGoalBar.FILL_COLOR and is_zero_approx(g._fill.size.x)
 	_relay_frame("goal", _goal_body(933, "Fresh goal", 120, 300), _slots_time(), "goal:933:120")
-	await _wait(RSGoalBar.FILL_TWEEN_S + 0.2)
+	# Until the fill tween (and the fade-in) is over, then read the end state.
+	# A bar that is gone ends the wait at once (progress_ok is then false).
+	await _until(func(): return not g.is_showing() or (not (g._fill_tween != null and g._fill_tween.is_running()) \
+		and is_equal_approx(g._root.modulate.a, 1.0)), RSGoalBar.FILL_TWEEN_S + 1.0)
 	var progress_ok: bool = g.is_showing() and g.value_text() == "120 / 300" \
 		and is_equal_approx(g.progress_ratio(), 0.4) \
 		and absf(g._fill.size.x - g._track.size.x * 0.4) < 1.0 and is_equal_approx(g._root.modulate.a, 1.0)
@@ -5195,11 +5209,17 @@ func _test_goal_bar_clear_on_unlock() -> void:
 	var done934 := _goal_body(934, "Short goal", 100, 100, "unlocked")
 	_relay_frame("goal", done934, _slots_time(), "goal:934:100")
 	_relay_frame("goal_unlocked", done934, _slots_time(), "goal_unlocked:934")
-	var mid_fade_ms := Time.get_ticks_msec() + int((g.hold_s() + RSGoalBar.FADE_OUT_S * 0.5) * 1000.0)
-	await _until(func(): return Time.get_ticks_msec() >= mid_fade_ms, g.hold_s() + 2.0)
+	# Into the fade (linear, FADE_OUT_S): alpha <= 0.75 is >= 0.125 s in, with
+	# up to 0.375 s of it left.
+	await _until(func(): return g.is_showing() and g.current_goal_id() == 934 \
+		and g._root.modulate.a <= 0.75, g.hold_s() + 2.0)
+	var fading_ms := Time.get_ticks_msec()
 	var was_fading: bool = g.is_showing() and g.current_goal_id() == 934 and g._root.modulate.a < 1.0
 	_relay_frame("goal", _goal_body(935, "Next goal", 50, 200), _slots_time(), "goal:935:active")
-	await _wait(RSGoalBar.FADE_OUT_S + RSGoalBar.FADE_IN_S + 0.3)
+	# The old fade started before fading_ms, so it would be over by
+	# fading_ms + FADE_OUT_S; the new bar's fade-in (from now) by then too.
+	var past_old_fade_ms := fading_ms + int((maxf(RSGoalBar.FADE_OUT_S, RSGoalBar.FADE_IN_S) + 0.1) * 1000.0)
+	await _until(func(): return Time.get_ticks_msec() >= past_old_fade_ms, RSGoalBar.FADE_OUT_S + 1.0)
 	var next_ok: bool = g.is_showing() and g.current_goal_id() == 935 and g.value_text() == "50 / 200" \
 		and is_equal_approx(g.progress_ratio(), 0.25) and g._fill.color == RSGoalBar.FILL_COLOR \
 		and is_equal_approx(g._root.modulate.a, 1.0) and _goal_layers().size() == 1
@@ -5214,9 +5234,9 @@ func _test_goal_bar_clear_on_unlock() -> void:
 
 	u.effect_finished.disconnect(on_finished)
 	_unlock_restore(saved)
-	_report("goal_bar_clear_on_unlock", calm and unlocked_shown and held_for_effect and cleared_after_effect \
+	_report("goal_bar_clear_on_unlock", calm and timing_ok and unlocked_shown and held_for_effect and cleared_after_effect \
 		and no_layers and replay_hidden and restart_hidden and restart_stays and fresh and progress_ok \
 		and was_fading and next_ok and old_stays_gone,
-		"calm=%s unlocked_shown=%s held_for_effect=%s cleared_after_effect=%s no_layers=%s replay_hidden=%s restart_state_hidden=%s restart_stays=%s fresh_bar=%s progress=%s was_fading=%s new_goal_mid_fade=%s old_stays_gone=%s finished=%s" % [
-		calm, unlocked_shown, held_for_effect, cleared_after_effect, no_layers, replay_hidden, restart_hidden,
+		"calm=%s timing_ok=%s unlocked_shown=%s held_for_effect=%s cleared_after_effect=%s no_layers=%s replay_hidden=%s restart_state_hidden=%s restart_stays=%s fresh_bar=%s progress=%s was_fading=%s new_goal_mid_fade=%s old_stays_gone=%s finished=%s" % [
+		calm, timing_ok, unlocked_shown, held_for_effect, cleared_after_effect, no_layers, replay_hidden, restart_hidden,
 		restart_stays, fresh, progress_ok, was_fading, next_ok, old_stays_gone, finished])
