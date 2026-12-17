@@ -568,11 +568,15 @@ data.
     run length win 6.0 s / loss 4.45 s (old + 1). spin.ogg alignment: its
     baked clunks (1.0/1.4/1.8 s of the file) plus `SLOTS_SFX_SPIN_AT` (1.0)
     equal the reel stops, the lead-in ends before the first clunk, and a win
-    still cuts the file at 1.85 s. Then one win at full speed
-    (`slots_seconds_scale` 1, ~6 s), timed from the run start through
-    `RSSlots.slots_marks`: lead-in 0, lead-in cut 0.9, spin.ogg 1.0, reels
-    2.0/2.4/2.8, reveal and win effects 2.85, each within 0.15 s, with the
-    jingle requested and the sparkles emitting at the reveal.
+    still cuts the file at 1.85 s. Then one win at `slots_seconds_scale` 0.4
+    (`SLOTS_DURATION_SCALE`), timed from the run start through
+    `RSSlots.slots_marks` and divided by the scale: lead-in 0, lead-in cut 0.9,
+    spin.ogg 1.0, reels 2.0/2.4/2.8, reveal and win effects 2.85 (reels and
+    reveal against the hard-coded old + 1 s), each within 0.15 s of real time
+    (0.375 s unscaled, so the old times still fail), with the jingle requested
+    and the sparkles emitting at the reveal. The run is ended right after the
+    reveal (players stopped, layer freed, no slots node left), so the check
+    takes ~1.2 s; the flash, hold and fade are covered by `slots_win`.
   - `slots_dedupe`: the same `spin_id` twice plays once
     (`slots_duplicates` + 1); a third copy after the run is still ignored; the
     remembered set stays within `RSCustom.SLOTS_SEEN_CAP`.
