@@ -167,8 +167,9 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 # separate opt-ins, both off by default; NoOBSWS only connects while at least
 # one is on (NoOBSWS.blackout_wanted). A settings.tres written before these
 # existed has no key for them and loads them as false: no migration needed.
-## Bits trigger: Twitch Extension SKU "stream_blackout" via the nivek relay
-## (RSCustom.STREAM_BLACKOUT_SKU). Only fresh live events can fire it.
+## Bits triggers via the nivek relay: Twitch Extension SKU "stream_blackout"
+## (RSCustom.STREAM_BLACKOUT_SKU) and the custom Power-up "Turn Stream Off"
+## (RSCustom.TURN_STREAM_OFF_POWER_UP). Only fresh live events can fire them.
 @export var stream_blackout_bits_enabled := false
 ## Channel-point reward "Shut down stream" (RSCustom.SHUT_DOWN_STREAM_REWARD).
 ## Gated by this toggle only (not kevin_channel_extras).

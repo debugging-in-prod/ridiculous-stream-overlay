@@ -692,23 +692,33 @@ WebSocket v5 server written in GDScript inside `smoke_all.gd` (TCPServer on
 127.0.0.1, port chosen by the OS, `WebSocketPeer.accept_stream`; Hello with an
 authentication challenge + salt, Identify checked against the password, then
 Identified; requests recorded by `requestType` and answered). It never
-touches a real OBS and needs no Python. The countdown is shortened to 0.4 s
-(`RSAlertOverlay.stop_streaming_duration_override`; production 10 s). The OBS
+touches a real OBS and needs no Python. The countdown is shortened to 0.25 s
+(`RSAlertOverlay.stop_streaming_duration_override`; production 10 s) and
+NoOBSWS polls every frame during the block (`tick_freq` 0). Relay frames use
+nivek's real envelope: the time is the envelope `ts`, the payload has no
+`created_at`. The OBS
 fields go through the config window's drawer (`apply_obs_fields`) and are
 cleared again at the end; the NoOBSWS / RSCustom loggers are switched on
 (debug) for the block and restored.
 - `stream_blackout_off_no_obs`: both toggles default off; nothing connected at
-  Start; setting the OBS fields connects nothing; a live `stream_blackout` SKU
-  and a `Shut down stream` reward (with `kevin_channel_extras` on) do nothing.
+  Start; setting the OBS fields connects nothing; a live `stream_blackout` SKU,
+  a `Turn Stream Off` Power-up and a `Shut down stream` reward (with
+  `kevin_channel_extras` on) are refused by their gate (`blackout_ignored` +3).
 - `stream_blackout_replay_stale_skipped`: Bits toggle on (a click on the
-  checkbox: connects and authenticates). A replayed event (before `ready`), one
-  flagged `backfill`, a stale `ts`, a stale `created_at`, no timestamp, an
-  unparseable `created_at`, and a stale reward `redeemed_at` are all refused
-  (`blackout_refused` +7): no countdown, no `StopStream`.
-- `stream_blackout_bits_stop_stream`: a fresh live SKU event shows the bar
-  naming the viewer and "1000 Bits", no visible (and disabled) cancel button,
-  Dario's sound, and `StopStream` reaches the fake OBS; the same transaction id
-  again is a `paid_seen` duplicate.
+  checkbox: connects and authenticates). SKU events replayed after a simulated
+  reconnect (fresh `ts` and 10 min old `ts`), one flagged `backfill`, an old
+  `ts`, no `ts` and an unparseable `ts`; `Turn Stream Off` replayed, with an
+  old `ts` and with no `ts`; and a stale reward `redeemed_at` are all refused
+  (`blackout_refused` +10): no countdown, no `StopStream`.
+- `stream_blackout_bits_stop_stream`: a fresh live SKU event (envelope `ts`
+  only) shows the bar naming the viewer and "used 1000 Bits for a stream
+  blackout" (no buy/spend/purchase/donate wording), no visible (and disabled)
+  cancel button, Dario's sound, and `StopStream` reaches the fake OBS; the same
+  transaction id again is a `paid_seen` duplicate.
+- `turn_stream_off_power_up`: the Power-up was ignored with the toggle off and
+  refused when replayed / old / without `ts` (above); a fresh live one shows the
+  bar naming the redeemer with Power-up wording, no cancel, and `StopStream`
+  reaches the fake OBS; the same message id again is a duplicate.
 - `stream_blackout_reward_stop_stream`: reward toggle on, Bits toggle off,
   `kevin_channel_extras` off: the connection stays, the reward shows the bar
   without cancel and `StopStream` reaches the fake OBS.

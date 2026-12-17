@@ -926,8 +926,8 @@ func _build_blackout_controls() -> void:
 	ck_stream_blackout_bits = CheckButton.new()
 	ck_stream_blackout_bits.name = &"ck_stream_blackout_bits"
 	ck_stream_blackout_bits.text = "Stream blackout (Bits)"
-	ck_stream_blackout_bits.tooltip_text = "Viewers can buy a stream blackout (extension Bits product \"%s\"): a %d s countdown with no cancel, then OBS stops the stream. Needs the OBS WebSocket settings." % [
-		RSCustom.STREAM_BLACKOUT_SKU, int(RSAlertOverlay.DURATION)]
+	ck_stream_blackout_bits.tooltip_text = "Viewers can use Bits for a stream blackout (extension product \"%s\" or the Power-up \"%s\"): a %d s countdown with no cancel, then OBS stops the stream. Needs the OBS WebSocket settings." % [
+		RSCustom.STREAM_BLACKOUT_SKU, RSCustom.TURN_STREAM_OFF_POWER_UP, int(RSAlertOverlay.DURATION)]
 	ck_stream_blackout_bits.set_pressed_no_signal(RS.settings.stream_blackout_bits_enabled)
 	ck_stream_blackout_bits.toggled.connect(_on_ck_stream_blackout_bits_toggled)
 

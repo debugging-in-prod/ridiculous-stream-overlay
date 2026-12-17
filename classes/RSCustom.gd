@@ -34,14 +34,19 @@ const JUMPSCARE_GAP_S := 0.3
 # overlay's 10 s countdown banner (RSAlertOverlay.initialize_stop_streaming;
 # no cancel button). Two opt-in triggers, each with its own gate (an
 # RSSettings bool, both default false, NOT kevin_channel_extras):
-# - Bits: Twitch Extension SKU STREAM_BLACKOUT_SKU via the nivek relay
-#   (extension_effects, paid: paid_seen dedupe by Bits transaction id), and
-#   only for a fresh live event (blackout_stale_reason): a replayed, flagged
-#   replay/backfill, stale or untimestamped event never ends the stream.
+# - Bits: Twitch Extension SKU STREAM_BLACKOUT_SKU and the custom Power-up
+#   TURN_STREAM_OFF_POWER_UP via the nivek relay (extension_effects /
+#   power_up_effects, paid: paid_seen dedupe by Bits transaction id / EventSub
+#   message id), both behind stream_blackout_bits_enabled, and only for a fresh
+#   live event (blackout_stale_reason): a replayed, flagged replay/backfill,
+#   stale or untimestamped event never ends the stream.
 # - Channel points: reward SHUT_DOWN_STREAM_REWARD (reward_effects; a
 #   redeemed_at older than BLACKOUT_MAX_AGE_S is refused, reward_stale_reason).
 # OBS is connected only while one of the gates is on (NoOBSWS.sync_blackout_connection).
 const STREAM_BLACKOUT_SKU := "stream_blackout"
+## Custom Power-up (Bits) that triggers the same stream blackout. Matched
+## exactly (case-sensitive, no trimming) against power_up_title.
+const TURN_STREAM_OFF_POWER_UP := "Turn Stream Off"
 const SHUT_DOWN_STREAM_REWARD := "Shut down stream"
 const GATE_STREAM_BLACKOUT_BITS := &"stream_blackout_bits_enabled"
 const GATE_SHUT_DOWN_STREAM_REWARD := &"shut_down_stream_reward_enabled"
@@ -157,7 +162,8 @@ var _cheer_effect: RSEffects.Entry
 ## Kevin's channel-specific channel-point rewards (OBS sources, named streamers,
 ## Windows paths, local_res assets). Gate KEVIN; matched after Cheer!.
 var kevin_reward_effects: RSEffects
-## Custom Power-ups by title (relay only). Gate KEVIN.
+## Custom Power-ups by title (relay only). Gate KEVIN, except "Turn Stream
+## Off" (stream blackout, gate stream_blackout_bits_enabled, default off).
 var power_up_effects: RSEffects
 ## Twitch Extension Bits products by SKU (relay only). Gate KEVIN, except
 ## "stream_blackout" (own gate stream_blackout_bits_enabled, default off).
@@ -195,6 +201,8 @@ var jumpscare_aborts: int = 0
 ## refused as replayed / stale / untimestamped (read by the smoke test).
 var blackout_started: int = 0
 var blackout_refused: int = 0
+## Blackout triggers ignored because their toggle is off (read by the smoke test).
+var blackout_ignored: int = 0
 
 
 func start():
@@ -281,6 +289,9 @@ func _build_effects() -> void:
 	# Fresh live events only: on_extension_interaction checks
 	# blackout_stale_reason before running it.
 	_add_paid(x, RSThanks.KIND_EXTENSION, STREAM_BLACKOUT_SKU, "a stream blackout", func(_u, d): stream_blackout(d), GATE_STREAM_BLACKOUT_BITS)
+	# Same blackout as a custom Power-up (same gate, same freshness check, in
+	# on_power_up). Lives in power_up_effects (p, built above).
+	_add_paid(p, RSThanks.KIND_POWER_UP, TURN_STREAM_OFF_POWER_UP, "a stream blackout", func(_u, d): stream_blackout(d), GATE_STREAM_BLACKOUT_BITS)
 	extension_effects = x
 
 
@@ -376,6 +387,8 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 	# stream"): a closed one does nothing.
 	if e != null and not RSEffects.gate_open(e.gate):
 		_log.i("Reward '%s' ignored: %s is off" % [title, e.gate])
+		if title == SHUT_DOWN_STREAM_REWARD:
+			blackout_ignored += 1
 		return
 	if e == null and title == cheer_reward_title():
 		e = _cheer_effect
@@ -440,13 +453,19 @@ func on_power_up(data: RSTwitchEventData):
 		return
 	_log.i("Power-up: '%s' (%d bits) from %s" % [data.power_up_title, data.bits, data.username])
 	# These titles are Kevin's channel's power-ups (table default gate KEVIN, so
-	# unmapped titles are ignored too while extras are off).
-	if not RSEffects.gate_open(power_up_effects.gate_for(data.power_up_title)):
-		_log.i("Power-up '%s' ignored: kevin_channel_extras is off" % data.power_up_title)
+	# unmapped titles are ignored too while extras are off), plus "Turn Stream
+	# Off" with the stream blackout gate.
+	var gate: StringName = power_up_effects.gate_for(data.power_up_title)
+	if not RSEffects.gate_open(gate):
+		_log.i("Power-up '%s' ignored: %s is off" % [data.power_up_title, gate])
+		if data.power_up_title == TURN_STREAM_OFF_POWER_UP:
+			blackout_ignored += 1
 		return
 	var e: RSEffects.Entry = power_up_effects.find(data.power_up_title)
 	if e == null:
 		_log.i("Unmapped power-up '%s' -- add an entry in RSCustom._build_effects()" % data.power_up_title)
+		return
+	if data.power_up_title == TURN_STREAM_OFF_POWER_UP and _blackout_refused(data):
 		return
 	# Viewer credit comes from the run callable itself (_thanks_first), when it starts.
 	_paid_run("power_up", e, data)
@@ -537,20 +556,15 @@ func on_extension_interaction(data: RSTwitchEventData):
 	var gate: StringName = extension_effects.gate_for(data.product_sku)
 	if not RSEffects.gate_open(gate):
 		_log.i("Extension SKU '%s' ignored: %s is off" % [data.product_sku, gate])
+		if data.product_sku == STREAM_BLACKOUT_SKU:
+			blackout_ignored += 1
 		return
 	var e: RSEffects.Entry = extension_effects.find(data.product_sku)
 	if e == null:
 		_log.i("Unmapped SKU '%s' -- add an entry in RSCustom._build_effects()" % data.product_sku)
 		return
-	# Live only: a replayed / stale stream_blackout must never end the stream.
-	# Its id stays in paid_seen (a resend is refused the same way).
-	if data.product_sku == STREAM_BLACKOUT_SKU:
-		var why := blackout_stale_reason(data, Time.get_unix_time_from_system())
-		if not why.is_empty():
-			blackout_refused += 1
-			_log.w("Stream blackout NOT started: the event %s (id %s, seq %d). Only fresh live events can end the stream." % [
-				why, data.relay_event_id, data.relay_seq])
-			return
+	if data.product_sku == STREAM_BLACKOUT_SKU and _blackout_refused(data):
+		return
 	# Viewer credit comes from the run callable itself (_thanks_first), when it starts.
 	_paid_run("extension", e, data)
 
@@ -1068,13 +1082,33 @@ func alert_on_stop_streaming(user: RSUser, data: RSTwitchEventData):
 	_start_blackout(blackout_name(user, data), message)
 
 
-## Bits SKU STREAM_BLACKOUT_SKU (gate stream_blackout_bits_enabled), after the
-## freshness check in on_extension_interaction.
+# Live only: a replayed / stale relay blackout trigger (SKU or Power-up) must
+# never end the stream. True (logged, counted) when refused. Its id stays in
+# paid_seen, so a resend is refused the same way.
+func _blackout_refused(data: RSTwitchEventData) -> bool:
+	var why := blackout_stale_reason(data, Time.get_unix_time_from_system())
+	if why.is_empty():
+		return false
+	blackout_refused += 1
+	_log.w("Stream blackout NOT started: the event %s (id %s, seq %d). Only fresh live events can end the stream." % [
+		why, data.relay_event_id, data.relay_seq])
+	return true
+
+
+## The Bits triggers (gate stream_blackout_bits_enabled), after the freshness
+## check: SKU STREAM_BLACKOUT_SKU or Power-up TURN_STREAM_OFF_POWER_UP. On-stream
+## wording never says buy / spend / purchase / donate (blackout_message).
 func stream_blackout(data: RSTwitchEventData) -> void:
-	var message := "they bought a stream blackout"
+	_start_blackout(blackout_name(null, data), blackout_message(data))
+
+
+## "because <this>." on the countdown banner for a Bits trigger.
+static func blackout_message(data: RSTwitchEventData) -> String:
+	if data != null and data.type == "channel.custom_power_up_redemption.add":
+		return "they redeemed the %s Power-up" % TURN_STREAM_OFF_POWER_UP
 	if data != null and data.bits > 0:
-		message += " with %d Bits" % data.bits
-	_start_blackout(blackout_name(null, data), message)
+		return "they used %d Bits for a stream blackout" % data.bits
+	return "they used Bits for a stream blackout"
 
 
 # Starts the countdown banner (no cancel) that ends in stop_streaming, and makes
@@ -1099,13 +1133,21 @@ static func blackout_name(user: RSUser, data: RSTwitchEventData) -> String:
 	return RSThanks.NO_NAME if who.is_empty() else who
 
 
-## Why a stream_blackout relay event must NOT end the stream, or "" when it is
-## a fresh live event. Fail safe: anything not provably fresh is refused.
+## Why a relay blackout trigger (stream_blackout SKU, "Turn Stream Off"
+## Power-up) must NOT end the stream, or "" when it is a fresh live event. Fail
+## safe: anything not provably fresh is refused.
+## nivek's envelope (overlayrelay.Event: seq, id, kind, data, ts) carries the
+## stored row's created_at as "ts" (RFC 3339) for every event, live and
+## replayed alike; extension and power-up data have no created_at. So ts
+## (relay_ts) is the event's own time, and a replay has its ORIGINAL ts: the
+## "relayed long after created_at" check below can't catch replays, the
+## replay flag and the age checks do.
 ##   - relay_replay (delivered with the reconnect backlog before "ready", or
-##     flagged replay/backfill by nivek): refused, whatever its age.
-##   - No usable time: created_at absent and no server ts, or a created_at that
-##     is present but can't be parsed: refused.
-##   - Event time t = created_at when present, else the server ts. Refused when
+##     flagged replay/backfill): refused, whatever its age.
+##   - No usable time: no ts and no data.created_at (or ts unparseable), or a
+##     data.created_at that is present but can't be parsed: refused.
+##   - Event time t = data.created_at when present (not sent by nivek today),
+##     else the envelope ts. Refused when
 ##     the relay logged it more than BLACKOUT_MAX_AGE_S after created_at (both
 ##     nivek server times), when it is that much older than the newest relay
 ##     event seen on the connection (server to server), when it is that old by
