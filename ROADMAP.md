@@ -235,6 +235,11 @@ M1.5 cleanup (`chore/m15-cleanup`):
   `*.tmp` scene copies under `instances/`.
 - Startup banner typo: already fixed in 8dca0b1 (`RIDICULOUS STREAM
   STARTED`); nothing left to change.
+- `RSSummaryMng.get_user_current_interactions` returns null when no summary
+  is loaded yet (it raised a Nil access for every `sort_by_points` comparison
+  when the user list was populated at launch with saved users);
+  `sort_by_points` and `sort_by_messages` treat everyone as zero until a
+  summary exists, unchanged after. Smoke check `user_list_no_summary`.
 - Left alone on purpose: commented-out code in the disabled welcome flow
   (`instances/welcome/*`, `instances/settings/pnl_twitch_auth_irc.gd`, the
   `RSMain.welcome_panel_check` show path; M2 may re-enable or replace it), the

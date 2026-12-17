@@ -385,6 +385,7 @@ func _run() -> void:
 	await _test_event_alerts_gift_bomb()
 	await _test_alert_stop_streaming()
 	await _test_summary_start()
+	await _test_user_list_no_summary()
 
 	if zero_g_started:
 		await _test_zero_g_restored()
@@ -3284,6 +3285,124 @@ func _test_summary_start() -> void:
 	var s = RS.summary_mng.summary
 	var ok: bool = s != null and s.stream_start > 0
 	_report("menu_summary_start", ok, "new summary stream_start=%s" % (s.stream_start if s else "<null>"))
+
+
+## user_list_no_summary: the settings user list (pnl_rs_user_list) is populated
+## at launch, by RSMain.start_everything -> pnl_settings.start -> reload_panels
+## -> pnl_rs_user_list.start -> populate_user_button_list, which sorts with
+## sort_by_points while RS.summary_mng.summary is still null (the summary only
+## loads on "Save & Start Overlay"). With known users that used to raise
+## "Invalid access to property or key 'user_interactions' on a base object of
+## type 'Nil'" in RSSummaryMng.get_user_current_interactions for every
+## comparison. The smoke data dir has no saved users, so the launch populate
+## sorted nothing; this re-runs the same populate with in-memory users and the
+## summary set back to null, then checks the values with a summary are the old
+## ones (summary.user_interactions.get(user_id, null)). Restores the summary,
+## the known users and the list afterwards.
+func _test_user_list_no_summary() -> void:
+	_begin()
+	const NAME := "user_list_no_summary"
+	const ID_A := 990000101 # global interactions, current entry in the test summary
+	const ID_B := 990000102 # global interactions, no current entry
+	const ID_C := 990000103 # no global interactions, no current entry
+	var lst = RS.pnl_settings.get_node("%pnl_twitch_user_list")
+	var mng: RSSummaryMng = RS.summary_mng
+	var saved_summary: RSSummaryMng.RSSummary = mng.summary
+	var saved_sort: Callable = lst.sort_func
+	var users: Array[RSUser] = []
+	for i: int in 3:
+		var u := RSUser.new()
+		u.user_id = [ID_A, ID_B, ID_C][i]
+		u.username = "rso_smoke_list_%d" % i
+		u.display_name = u.username
+		users.append(u)
+		RS.user_mng.known[u.user_id] = u
+		RS.user_mng.username_to_user_id[u.username] = u.user_id
+	users[0].global_interactions = RSUser.Interactions.new()
+	users[0].global_interactions.messages_count = 1 # 3 points
+	users[1].global_interactions = RSUser.Interactions.new()
+	users[1].global_interactions.messages_count = 5 # 15 points
+
+	# --- no summary: the launch path ---
+	mng.summary = null
+	_logger.take_all()
+	_logger.capture_all = true
+	lst.populate_user_button_list()
+	var entries: Dictionary = {}
+	for e: RSTwitchUserEntry in lst.entries_list:
+		if e.user.user_id in [ID_A, ID_B, ID_C]:
+			entries[e.user.user_id] = e
+	var listed: bool = entries.size() == 3 and lst.entries_list.size() >= 3
+	var nulls_ok := true
+	var pairs_zero := true
+	if listed:
+		for u: RSUser in users:
+			nulls_ok = nulls_ok and mng.get_user_current_interactions(u.user_id) == null \
+				and u.current_interactions == null \
+				and u.current_global_interactions == u.global_interactions
+		for x: int in [ID_A, ID_B, ID_C]:
+			for y: int in [ID_A, ID_B, ID_C]:
+				for asc: bool in [true, false]:
+					pairs_zero = pairs_zero and not lst.sort_by_points(entries[x], entries[y], asc) \
+						and not lst.sort_by_messages(entries[x], entries[y], asc)
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var errors := PackedStringArray()
+	var nil_access := 0
+	for line: String in logged:
+		if line.contains("'user_interactions'"):
+			nil_access += 1
+		if not line.begins_with("WARNING"):
+			errors.append(line)
+	var errs_no_summary := _logger.take() # script errors, checked here so they name this half
+
+	# --- with a summary: same values as before the guard ---
+	var test_summary := RSSummaryMng.RSSummary.new()
+	var inter_a := RSUser.Interactions.new()
+	inter_a.messages_count = 10 # 30 points; with global: 33
+	test_summary.user_interactions[ID_A] = inter_a
+	mng.summary = test_summary
+	var same_values := true
+	for u: RSUser in users:
+		same_values = same_values \
+			and mng.get_user_current_interactions(u.user_id) == test_summary.user_interactions.get(u.user_id, null)
+	same_values = same_values and mng.get_user_current_interactions(ID_A) == inter_a \
+		and mng.get_user_current_interactions(ID_B) == null and mng.get_user_current_interactions(ID_C) == null
+	var a_points: int = users[0].current_global_interactions.global_points if users[0].current_global_interactions else -1
+	var b_points: int = users[1].current_global_interactions.global_points if users[1].current_global_interactions else -1
+	var sort_with := false
+	if listed:
+		var ea: RSTwitchUserEntry = entries[ID_A]
+		var eb: RSTwitchUserEntry = entries[ID_B]
+		var ec: RSTwitchUserEntry = entries[ID_C]
+		sort_with = a_points == 33 and b_points == 15 \
+			and lst.sort_by_points(ea, eb, true) and not lst.sort_by_points(ea, eb, false) \
+			and not lst.sort_by_points(eb, ea, true) and lst.sort_by_points(eb, ea, false) \
+			and not lst.sort_by_points(ea, ec, true) and not lst.sort_by_points(ec, ea, false) \
+			and lst.sort_by_messages(ea, eb, true) and not lst.sort_by_messages(ea, ec, true) \
+			and users[2].current_global_interactions == null
+
+	# --- restore ---
+	mng.summary = saved_summary
+	for u: RSUser in users:
+		RS.user_mng.known.erase(u.user_id)
+		RS.user_mng.username_to_user_id.erase(u.username)
+	lst.populate_user_button_list()
+	if saved_sort.is_valid():
+		lst.sort_func = saved_sort
+	await get_tree().process_frame
+	var restored: bool = mng.summary == saved_summary
+	for e: RSTwitchUserEntry in lst.entries_list:
+		if e.user.user_id in [ID_A, ID_B, ID_C]:
+			restored = false
+
+	var ok: bool = listed and nulls_ok and pairs_zero and errors.is_empty() and nil_access == 0 \
+		and errs_no_summary.is_empty() and same_values and sort_with and restored
+	_report(NAME, ok,
+		"listed=%s null_without_summary=%s sort_all_zero=%s errors_no_summary=%d%s nil_user_interactions=%d same_values_with_summary=%s sort_with_summary=%s(a=%d b=%d) restored=%s" % [
+		listed, nulls_ok, pairs_zero, errors.size() + errs_no_summary.size(),
+		"" if errors.is_empty() and errs_no_summary.is_empty() else " (first: %s)" % (errors[0] if not errors.is_empty() else errs_no_summary[0]),
+		nil_access, same_values, sort_with, a_points, b_points, restored])
 
 
 func _test_menu_nuke() -> void:

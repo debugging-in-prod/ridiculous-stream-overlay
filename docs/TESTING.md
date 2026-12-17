@@ -467,6 +467,17 @@ data.
   drop the key and reload with the same values. `RS.settings` and
   `settings.tres` are not touched; the boot path on such a file is
   `upgrade_preserve`.
+- `user_list_no_summary`: re-runs the launch populate of the settings user
+  list (`pnl_rs_user_list.populate_user_button_list`, which sorts with
+  `sort_by_points`) with three in-memory users and `RS.summary_mng.summary`
+  set to null, as it is before "Save & Start Overlay". No error may be logged
+  (no "Invalid access to property or key 'user_interactions' on a base object
+  of type 'Nil'"), `get_user_current_interactions` returns null, and
+  `sort_by_points`/`sort_by_messages` compare everyone as equal (zero). Then,
+  with a test summary, `get_user_current_interactions` returns
+  `summary.user_interactions.get(user_id, null)` as before and the sorts use
+  the points and messages as before. Restores the summary, the known users
+  and the list. No saved user files are read or written.
 - `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
   for the check only (in smoke the cheer source is twitcher) and feeds anonymous
   relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the

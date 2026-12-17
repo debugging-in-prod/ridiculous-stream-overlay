@@ -50,6 +50,10 @@ func sort_by_added_on(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: boo
 	if a.user.added_on == b.user.added_on: return false
 	return a.user.added_on > b.user.added_on == ascendent
 func sort_by_points(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: bool) -> bool:
+	# No summary yet (the list is populated at launch, the summary only loads on
+	# "Save & Start Overlay"): everyone counts as zero points.
+	if not RS.summary_mng.summary:
+		return false
 	if not a.user.current_global_interactions or \
 		not b.user.current_global_interactions:
 			return false
@@ -66,6 +70,13 @@ func sort_by_games(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: bool) 
 		return a.user.itchio_app_urls.size() > b.user.itchio_app_urls.size() == ascendent
 	return a_games > b_games == ascendent
 func sort_by_messages(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: bool) -> bool:
+	# Same null handling as sort_by_points: no summary yet, or a user with no
+	# interactions at all, compares as equal.
+	if not RS.summary_mng.summary:
+		return false
+	if not a.user.current_global_interactions or \
+		not b.user.current_global_interactions:
+			return false
 	var a_msg: int = a.user.current_global_interactions.messages_count
 	var b_msg: int = b.user.current_global_interactions.messages_count
 	if a_msg == b_msg: return false
