@@ -893,10 +893,10 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   New goal 933 shows a fresh bar (`0 / 300`, empty blue fill), then
   `120 / 300` with the fill at 40 % once the fill tween is over. New goal 935
   arriving while unlocked goal 934's bar fades out (alpha <= 0.75, i.e. at
-  least 0.125 s into the 0.5 s fade) gets a rebuilt bar, fully visible 0.1 s
+  least a third into the 2 s sine fade) gets a rebuilt bar, fully visible 0.1 s
   after the old fade would have ended; 934's state frame and a replay of its
   frames leave 935 on screen. Its waits end as soon as their condition holds
-  (about 2.6 s for the whole check).
+  (about 4 s for the whole check).
 - `goal_bar_hold_cap` (runs after `goal_bar_clear_on_unlock`): with no
   `hold_override`, `max_hold_s()` equals `UNLOCKED_MAX_HOLD_S` and is at least
   RSGoalUnlock's worst queue, computed from its constants:
@@ -919,6 +919,14 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   hidden after the hold. Restart: a fresh `RSGoalBar` (nothing seen or
   finished) draws the active goal of a seq-0 state frame, both with no
   replayed frames and right after it skipped a replayed unlock.
+- `goal_bar_fade_out` (runs last; effects off, 0.15 s minimum hold): goal 950
+  unlocks live; after the hold the bar fades out over `FADE_OUT_S` (checked to
+  be 1.5..2.5 s): halfway through it is still shown with 0 < alpha < 1, and it
+  is hidden (no goal layer, no fade tween) about `FADE_OUT_S` after the fade
+  began. One-and-done: a lower `goal` frame and a second `goal_unlocked` for
+  950 during the fade, and a `goal` and seq-0 state frame after it, are all
+  ignored (no second moment, nothing redrawn). New goal 951 then shows at full
+  opacity (`10 / 100`) with no fade tween left. About 3 s.
 
 The config window has two more rows since the goal bar, and two more since the
 goal unlock toggles, so the measured heights printed by `thanks_settings` are

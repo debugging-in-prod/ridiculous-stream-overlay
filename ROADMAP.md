@@ -467,6 +467,13 @@ Work items:
     while a goal seen live before a reconnect still shows its replayed unlock.
     Smoke: `goal_bar_hold_cap`, `goal_bar_queued_unlock`,
     `goal_bar_replay_unseen_unlocked`; `goal_bar_replay_seq0` updated.
+    Decided (Kevin): goals are one-and-done, no re-arming after an unlock;
+    nivek starts the next goal under a new id. `feat/goal-bar-fadeout`: once
+    the unlocked hold is over the completed bar fades out slowly (`FADE_OUT_S`
+    2 s, was 0.5 s; sine ease in-out), then hides; an update or unlock that
+    reaches the bar cancels the fade and restores full opacity, and a new goal
+    always starts at full opacity. Smoke: `goal_bar_fade_out`. Not yet seen by
+    eye.
   - B5, done (`feat/goal-unlock-chaos`): `RSGoalUnlock` (`RS.goal_unlock`)
     runs the goal's `effect_key` on `RSGoalBar.unlock_moment` through its own
     registry table (gate `goal_unlock_effects_enabled`, queue `goal_unlock`).
