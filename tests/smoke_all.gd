@@ -475,6 +475,9 @@ func _run() -> void:
 	_test_goal_bar_hold_cap()
 	await _test_goal_bar_queued_unlock()
 	await _test_goal_bar_replay_unseen_unlocked()
+	# One-and-done goals: the completed bar fades out slowly, never re-arms, and
+	# the next goal's bar is fully opaque.
+	await _test_goal_bar_fade_out()
 
 	_finish()
 
@@ -5810,8 +5813,8 @@ func _test_goal_bar_clear_on_unlock() -> void:
 	var done934 := _goal_body(934, "Short goal", 100, 100, "unlocked")
 	_relay_frame("goal", done934, _slots_time(), "goal:934:100")
 	_relay_frame("goal_unlocked", done934, _slots_time(), "goal_unlocked:934")
-	# Into the fade (linear, FADE_OUT_S): alpha <= 0.75 is >= 0.125 s in, with
-	# up to 0.375 s of it left.
+	# Into the fade (sine in-out, FADE_OUT_S): alpha <= 0.75 is >= a third of it
+	# in, with up to two thirds of it left.
 	await _until(func(): return g.is_showing() and g.current_goal_id() == 934 \
 		and g._root.modulate.a <= 0.75, g.hold_s() + 2.0)
 	var fading_ms := Time.get_ticks_msec()
@@ -6012,3 +6015,72 @@ func _test_goal_bar_replay_unseen_unlocked() -> void:
 		"calm=%s unseen_unlock_not_drawn=%s seq0_ignored=%s unseen_active_drawn=%s seen_unlock_drawn_held=%s seen_cleared=%s restart=%s replay_unlocked_skipped=%d" % [
 		calm, unseen_skipped, seq0_ignored, active_drawn, seen_drawn, seen_cleared, " ".join(restart_marks),
 		g.replay_unlocked_skipped - rs0])
+
+
+## Fade-out after unlock (feat/goal-bar-fadeout): effects off, 0.15 s minimum
+## hold. Goal 950 unlocks live; once the hold is over the bar fades out over
+## FADE_OUT_S (1.5..2.5 s): halfway it is still shown, part see-through, then it
+## is hidden (no layer, no fade tween) about FADE_OUT_S after the fade began.
+## One-and-done: 950's frames during and after the fade (live, seq-0) are
+## ignored, no second moment, nothing redrawn. New goal 951 then gets a bar at
+## full opacity with no fade tween left. About 3 s.
+func _test_goal_bar_fade_out() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var u: RSGoalUnlock = RS.goal_unlock
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved := _unlock_save()
+	var calm: bool = await _until(func(): return not u.is_busy(), 15.0)
+	RS.settings.goal_bar_enabled = true
+	RS.settings.goal_unlock_effects_enabled = false
+	RS.settings.goal_unlock_thanks_enabled = false
+	g.hold_override = 0.15
+	g.hide_now()
+	relay._ready_seen = true
+	var duration_ok: bool = RSGoalBar.FADE_OUT_S >= 1.5 and RSGoalBar.FADE_OUT_S <= 2.5
+	var m0 := g.unlock_moments
+
+	var done := _goal_body(950, "Fade goal", 100, 100, "unlocked")
+	_relay_frame("goal", _goal_body(950, "Fade goal", 40, 100), _slots_time(), "goal:950:40")
+	_relay_frame("goal", done, _slots_time(), "goal:950:100")
+	_relay_frame("goal_unlocked", done, _slots_time(), "goal_unlocked:950")
+	var unlocked: bool = g.is_showing() and g.value_text() == RSGoalBar.UNLOCKED_TEXT and g.unlock_moments == m0 + 1
+	# _fade_tween is set the moment the hold ends and the fade-out starts.
+	var fade_began: bool = await _until(func(): return g.is_showing() and g._fade_tween != null, \
+		g.hold_s() + 2.0)
+	var fade_ms := Time.get_ticks_msec()
+	# During the fade: frames for the finished goal are ignored (no re-arm).
+	var i0 := g.ignored
+	_relay_frame("goal", _goal_body(950, "Fade goal", 0, 100), _slots_time(), "goal:950:rearm")
+	_relay_frame("goal_unlocked", done, _slots_time(), "goal_unlocked:950:again")
+	var ignored_mid: bool = g.ignored == i0 + 2 and g.unlock_moments == m0 + 1 and g._fade_tween != null
+	await _wait(RSGoalBar.FADE_OUT_S * 0.5)
+	var alpha_mid: float = g._root.modulate.a if g.is_showing() else -1.0
+	var mid_fade: bool = g.is_showing() and alpha_mid > 0.0 and alpha_mid < 1.0
+	var hidden: bool = await _until(func(): return not g.is_showing(), RSGoalBar.FADE_OUT_S + 1.0)
+	var fade_s := float(Time.get_ticks_msec() - fade_ms) / 1000.0
+	# The fade began at most a frame or two before fade_ms.
+	var slow: bool = hidden and fade_s >= RSGoalBar.FADE_OUT_S - 0.2 and fade_s <= RSGoalBar.FADE_OUT_S + 0.5
+	await _physics_frames(2)
+	var clean: bool = _goal_layers().is_empty() and g._fade_tween == null
+
+	# After the fade: still one-and-done (live and seq-0 frames for 950).
+	var i1 := g.ignored
+	_relay_frame("goal", _goal_body(950, "Fade goal", 0, 100), _slots_time(), "goal:950:after")
+	_goal_state_frame(done)
+	var no_rearm: bool = not g.is_showing() and g.ignored == i1 + 2 and g.unlock_moments == m0 + 1 \
+		and _goal_layers().is_empty()
+
+	# A new goal: fresh bar back at full opacity, nothing of the fade left.
+	_relay_frame("goal", _goal_body(951, "Next after fade", 10, 100), _slots_time(), "goal:951:10")
+	var opaque: bool = await _until(func(): return g.is_showing() and is_equal_approx(g._root.modulate.a, 1.0), \
+		RSGoalBar.FADE_IN_S + 1.0)
+	var next_ok: bool = opaque and g.current_goal_id() == 951 and g.value_text() == "10 / 100" \
+		and g._fade_tween == null and _goal_layers().size() == 1
+
+	_unlock_restore(saved)
+	_report("goal_bar_fade_out", calm and duration_ok and unlocked and fade_began and ignored_mid and mid_fade \
+		and slow and clean and no_rearm and next_ok,
+		"calm=%s duration_ok=%s(%.1fs) unlocked=%s fade_began=%s ignored_mid_fade=%s mid_fade=%s(alpha %.2f) hidden_after=%.2fs slow=%s clean=%s no_rearm=%s next_goal_opaque=%s" % [
+		calm, duration_ok, RSGoalBar.FADE_OUT_S, unlocked, fade_began, ignored_mid, mid_fade, alpha_mid, fade_s,
+		slow, clean, no_rearm, next_ok])

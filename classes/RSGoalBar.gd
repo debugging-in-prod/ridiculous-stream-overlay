@@ -11,7 +11,9 @@ class_name RSGoalBar
 ## fill, no leftover fade or flash from the old one). "cancelled" hides the bar
 ## at once. "unlocked" fills the bar, holds it for at least hold_s()
 ## (UNLOCKED_HOLD_S) and for as long as the unlock effect still plays
-## (RSGoalUnlock.is_busy(), at most max_hold_s()), then fades it out. A goal
+## (RSGoalUnlock.is_busy(), at most max_hold_s()), then slowly fades it out
+## (FADE_OUT_S) and hides it. Goals are one-and-done: an unlocked goal never
+## re-arms; nivek starts the next goal under a new id. A goal
 ## that finished that way, was cancelled, or was replaced by a new goal while
 ## unlocked is not brought back by a later frame for it, e.g. nivek's seq-0
 ## state frame on reconnect. nivek's seq-0 state frame for an unlocked goal the
@@ -86,7 +88,9 @@ const FLASH_COLOR := Color(1.0, 1.0, 1.0, 0.0)
 const UNLOCKED_TEXT := "UNLOCKED!"
 const FILL_TWEEN_S := 0.6
 const FADE_IN_S := 0.25
-const FADE_OUT_S := 0.5
+## Fade-out of the completed bar once its unlocked hold is over (sine ease
+## in-out). Slow on purpose (Kevin's call), so the bar leaves gently.
+const FADE_OUT_S := 2.0
 const FLASH_S := 0.6
 const PULSE_SCALE := 1.08
 ## Seconds an unlocked goal stays on screen at least before it fades out (also
@@ -155,6 +159,8 @@ var _flash: ColorRect
 var _lb_title: Label
 var _lb_value: Label
 var _fill_tween: Tween
+# The completed bar's fade-out (_hold_then_hide); null when no fade runs.
+var _fade_tween: Tween
 
 
 func start() -> void:
@@ -310,6 +316,9 @@ func hide_now() -> void:
 	if _fill_tween != null and _fill_tween.is_valid():
 		_fill_tween.kill()
 	_fill_tween = null
+	if _fade_tween != null and _fade_tween.is_valid():
+		_fade_tween.kill()
+	_fade_tween = null
 	if is_instance_valid(_layer):
 		_layer.queue_free()
 	_layer = null
@@ -448,8 +457,10 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 # goal carries over) whose fill starts from empty; the fill always tweens.
 func _draw(same: bool) -> void:
 	if not is_showing() or not same:
-		_build()
+		_build() # hide_now drops a running fade-out with the old bar
 		same = false
+	else:
+		_stop_fade_out()
 	var id := current_goal_id()
 	_lb_title.text = current_title()
 	var unlocked := is_unlocked()
@@ -545,6 +556,7 @@ func _play_unlock_moment(effect_key: String) -> void:
 	var id := current_goal_id()
 	unlock_moments += 1
 	_played_id = id
+	_stop_fade_out()
 	_lb_value.text = UNLOCKED_TEXT
 	_fill.color = FILL_UNLOCKED_COLOR
 	# Flash over the bar and a quick pulse of the whole box. Bound to the layer,
@@ -560,15 +572,29 @@ func _play_unlock_moment(effect_key: String) -> void:
 	unlock_moment.emit(effect_key)
 
 
+# Cancels a running fade-out and puts the bar back at full opacity, so an
+# update or unlock that reaches the shown bar is never left half see-through.
+# Its pending hide in _hold_then_hide sees _fade_tween changed and stays off.
+func _stop_fade_out() -> void:
+	if _fade_tween == null:
+		return
+	if _fade_tween.is_valid():
+		_fade_tween.kill()
+	_fade_tween = null
+	if is_instance_valid(_root):
+		_root.modulate.a = 1.0
+
+
 func _cancel_hold() -> void:
 	_hold_gen += 1
 	_holding_id = PREVIEW_ID - 1
 
 
 # Unlocked: keep the full bar up for hold_s() and then for as long as the
-# unlock effect still plays (capped at max_hold_s()), then fade it out and hide
-# it. Tree timers, not tweens, so a bar freed early never leaves this waiting.
-# A new goal or a cancel bumps _hold_gen and ends this quietly.
+# unlock effect still plays (capped at max_hold_s()), then fade it out slowly
+# (FADE_OUT_S) and hide it. Tree timers, not tweens, so a bar freed early never
+# leaves this waiting. A new goal or a cancel bumps _hold_gen and ends this
+# quietly; _stop_fade_out (update or unlock reaching the bar) keeps it shown.
 func _hold_then_hide(id: int) -> void:
 	_hold_gen += 1
 	var gen := _hold_gen
@@ -586,9 +612,12 @@ func _hold_then_hide(id: int) -> void:
 	if not is_showing():
 		return
 	var layer := _layer
-	layer.create_tween().tween_property(_root, "modulate:a", 0.0, FADE_OUT_S)
+	var fade := layer.create_tween()
+	fade.tween_property(_root, "modulate:a", 0.0, FADE_OUT_S) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_fade_tween = fade
 	await get_tree().create_timer(FADE_OUT_S).timeout
-	if gen == _hold_gen and _layer == layer:
+	if gen == _hold_gen and _layer == layer and _fade_tween == fade:
 		hide_now()
 		_log.i("Goal %d: unlocked hold over, bar hidden" % id)
 #endregion

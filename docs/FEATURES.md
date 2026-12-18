@@ -407,8 +407,13 @@ The thanks Preview button is disabled until the overlay is started.
   (`UNLOCKED_HOLD_S`) and for as long as the unlock effect still plays
   (`RSGoalUnlock.is_busy()`, polled every `EFFECT_POLL_S`, at most
   `UNLOCKED_MAX_HOLD_S` 64 s, enough for one running and two waiting chaos
-  bundles at their watchdog, plus the gaps), then fades it out, so the completed bar clears
-  right after the celebration (chaos mode: about 16.5 s). A live, fresh (ts at most 120 s old)
+  bundles at their watchdog, plus the gaps), then slowly fades it out
+  (`FADE_OUT_S` 2 s, sine ease in-out) and hides it, so the completed bar
+  clears right after the celebration (chaos mode: about 18 s). Goals are
+  one-and-done (Kevin's call): an unlocked goal never re-arms; a new goal comes
+  from nivek under a new id and gets a fresh bar at full opacity. An update or
+  unlock that reaches the bar cancels a running fade-out and restores full
+  opacity. A live, fresh (ts at most 120 s old)
   `goal_unlocked` plays the unlock moment once per goal: a flash, a pulse and
   `UNLOCKED!`, and the signal `unlock_moment(effect_key)`. No sound and no
   effect here: `RSGoalUnlock` (below) listens to the signal. The stored goal
@@ -433,7 +438,7 @@ The thanks Preview button is disabled until the overlay is started.
 - Headless: `goal_bar_frames`, `goal_bar_unlock`, `goal_bar_replay_seq0`,
   `goal_bar_settings`, `goal_bar_stale_replay`, `goal_bar_clear_on_unlock`,
   `goal_bar_hold_cap`, `goal_bar_queued_unlock`,
-  `goal_bar_replay_unseen_unlocked` (see [TESTING.md](TESTING.md)). By eye: the look on a
+  `goal_bar_replay_unseen_unlocked`, `goal_bar_fade_out` (see [TESTING.md](TESTING.md)). By eye: the look on a
   real overlay.
 
 ## Goal unlock effects and thanks (RSGoalUnlock)
