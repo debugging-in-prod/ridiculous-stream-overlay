@@ -141,7 +141,7 @@ Shipped (merged to `main`):
   can merge in either order. Smoke checks `roulette_*`,
   `relay_unknown_kinds`; upgrade check `roulette_widget_default`. Not yet run
   (written without running Godot) or seen by eye on Windows or Linux.
-- "Effects volume" slider (feat/sfx-master-volume, Kevin's request: some
+- "Effects volume" slider (feat/effects-volume, Kevin's request: some
   effects, e.g. the roulette win, are too loud in headphones; notification
   sounds stay at full volume). Two buses in `default_bus_layout.tres`
   (`RSSfx.ensure_buses` also creates them): **Notifications** (chat message,
@@ -151,9 +151,10 @@ Shipped (merged to `main`):
   the slider (0..100 %, `RSSettings.effects_volume_percent`, default 100, old
   files load 100). TTS bypasses the buses: its `tts_speak` volume is the
   slider % and it is skipped at 0 %. Per-sound loudness is unchanged. Smoke
-  checks `effects_volume_config`, `effects_volume_tts`, `audio_buses`; upgrade
-  checks `effects_volume_*` and a second `restart` boot. Not yet run (written
-  without running Godot) or heard on Windows or Linux.
+  checks `effects_volume_config`, `effects_volume_tts`, `audio_buses`,
+  `audio_buses_runtime`; upgrade checks `effects_volume_*` and a second
+  `restart` boot. Not yet run (written without running Godot) or heard on
+  Windows or Linux.
 - Configurable `!discord` link (feat/discord-url): "Discord invite" field in
   the config window, stored as `RSSettings.discord_url` in `settings.tres`.
   Default `https://discord.gg/4YhKaHkcMb` (the link that was hard-coded), so

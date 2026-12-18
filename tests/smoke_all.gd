@@ -131,6 +131,11 @@ func _ready() -> void:
 	# config window while it is shown, from launch on (config_shown_once).
 	RS.win_config.size_changed.connect(_on_config_size_changed)
 	RS.win_config.visibility_changed.connect(_on_config_visibility_changed)
+	# Run-wide audio bus watch (audio_buses_runtime): every sound player that
+	# enters the tree from here on, including the ones effects spawn at runtime.
+	# Connected after RSMain's own node_added hook (RSMain._enter_tree), so it
+	# sees the bus that hook assigned.
+	get_tree().node_added.connect(_on_audio_node_added)
 	# chat_context_menu: the chat panel's context menu as the app left it at
 	# launch, and every time it is shown before the check opens it itself.
 	var chat_menu: PopupMenu = RS.pnl_chat.get_node("%context_menu_chat")
@@ -473,6 +478,10 @@ func _run() -> void:
 	# Issue #59: the completed bar clears after the unlock effect, a new goal
 	# gets a fresh bar, reconnect / replay never bring the completed bar back.
 	await _test_goal_bar_clear_on_unlock()
+
+	# Last: every sound player the whole run spawned (slots, roulette, cheer,
+	# grenades, chat notifications, chaos, ...) was on its bus.
+	await _test_audio_buses_runtime()
 
 	_finish()
 
@@ -911,7 +920,7 @@ func _test_audio_buses(user: RSUser) -> void:
 
 	# Spawn paths, under a probe node (freed at the end).
 	var probe := Node.new()
-	probe.name = &"smoke_audio_probe"
+	probe.name = AUDIO_PROBE_NAME
 	add_child(probe)
 	var made := RSSfx.make_player("smoke_make", null)
 	probe.add_child(made)
@@ -962,6 +971,93 @@ func _test_audio_buses(user: RSUser) -> void:
 	_report("audio_buses", ok, "scenes=%d scene_players=%d live_players=%d (effects=%d notifications=%d) instanced_players=%d notifications_live=[%s] problems: %s" % [
 		scenes.size(), scene_players, live.size(), counts[RSSfx.EFFECTS_BUS], counts[RSSfx.NOTIFICATIONS_BUS], inst_players,
 		", ".join(live_notif), "none" if bad.is_empty() else " | ".join(bad)])
+
+
+## Players spawned inside _test_audio_buses's probe node are test doubles (some
+## deliberately on Notifications) and are left out of the run-wide watch.
+const AUDIO_PROBE_NAME := &"smoke_audio_probe"
+## Players the smoke run must have seen enter the tree at runtime (substring of
+## the watch key: owner scene file + "::" + path, or the node name for players
+## built in code), so audio_buses_runtime proves the watch reached the runtime
+## spawn paths and not only the players already in rs_main.tscn.
+const AUDIO_RUNTIME_REQUIRED: Array[String] = [
+	"sfx_slots_spin", "sfx_slots_win", "sfx_roulette_spin", "sfx_cheer",
+	"granade.tscn::sfx_boom", "msg_notification.tscn::sfx",
+]
+## Watch key -> how many players with that key entered the tree during the run.
+var _audio_runtime_seen: Dictionary = {}
+var _audio_runtime_total := 0
+var _audio_runtime_bad_count := 0
+var _audio_runtime_bad: PackedStringArray = []
+
+
+static func _audio_key(n: Node) -> String:
+	var o: Node = n.owner
+	if o != null and not o.scene_file_path.is_empty():
+		return "%s::%s" % [o.scene_file_path.get_file(), o.get_path_to(n)]
+	return String(n.name)
+
+
+## SceneTree.node_added (connected in _ready): records every sound player that
+## enters the tree and checks its bus one frame later (deferred), so a bus set
+## after add_child is seen too. A player freed before the deferred check is
+## judged by the bus it entered with (after RSMain's hook ran).
+func _on_audio_node_added(n: Node) -> void:
+	if not RSSfx.is_player(n):
+		return
+	var parent := n.get_parent()
+	if parent != null and parent.name == AUDIO_PROBE_NAME:
+		return
+	var key := _audio_key(n)
+	_audio_runtime_total += 1
+	_audio_runtime_seen[key] = int(_audio_runtime_seen.get(key, 0)) + 1
+	_check_audio_player_later.call_deferred(weakref(n), key, _expected_live_bus(n), StringName(n.get(&"bus")))
+
+
+func _check_audio_player_later(ref: WeakRef, key: String, want: StringName, entered_bus: StringName) -> void:
+	var n := ref.get_ref() as Node
+	var got: StringName = entered_bus if n == null else StringName(n.get(&"bus"))
+	if got == want:
+		return
+	_audio_runtime_bad_count += 1
+	if _audio_runtime_bad.size() < 20:
+		_audio_runtime_bad.append("%s bus=%s want %s" % [key, got, want])
+
+
+## audio_buses_runtime: every AudioStreamPlayer(2D/3D) / VideoStreamPlayer that
+## entered the tree during the whole smoke run (slots and roulette spin/win
+## players, Cheer! applause, grenade booms, chat notifications, chaos and every
+## other effect the run triggers) was on its expected bus (the four notification
+## players on Notifications, everything else on Effects), every runtime spawn
+## path in AUDIO_RUNTIME_REQUIRED was actually seen, and a final sweep of the
+## live tree finds no player on the wrong bus.
+func _test_audio_buses_runtime() -> void:
+	_begin()
+	await _physics_frames(2) # flush the deferred checks
+	var missing: PackedStringArray = []
+	for r: String in AUDIO_RUNTIME_REQUIRED:
+		var hit := false
+		for k: String in _audio_runtime_seen:
+			if k.contains(r):
+				hit = true
+				break
+		if not hit:
+			missing.append(r)
+	var sweep_bad: PackedStringArray = []
+	var live: Array[Node] = []
+	_collect_players(get_tree().root, live)
+	for n: Node in live:
+		var want := _expected_live_bus(n)
+		var got := StringName(n.get(&"bus"))
+		if got != want:
+			sweep_bad.append("%s bus=%s want %s" % [n.get_path(), got, want])
+	var keys: PackedStringArray = []
+	for k: String in _audio_runtime_seen:
+		keys.append("%s x%d" % [k, _audio_runtime_seen[k]])
+	var ok: bool = _audio_runtime_bad_count == 0 and missing.is_empty() and sweep_bad.is_empty()
+	_report("audio_buses_runtime", ok, "spawned=%d wrong_bus=%d missing_spawn_paths=[%s] live_sweep=%d wrong=[%s] wrong_spawned=[%s] seen=[%s]" % [
+		_audio_runtime_total, _audio_runtime_bad_count, ", ".join(missing), live.size(), " | ".join(sweep_bad),
+		" | ".join(_audio_runtime_bad), ", ".join(keys)])
 
 
 ## Global rect of every visible Control under the config panel, by path, plus

@@ -976,6 +976,19 @@ the event consumers are not bound there yet.
   name; one set to Notifications is kept), and in instances of the scenes the
   overlay creates at runtime (grenade, wheel, alert overlay, chat
   notification, beans-editor sfx entry, users panel).
+- `audio_buses_runtime` (the last check of the run): `smoke_all.gd` connects
+  to `SceneTree.node_added` in `_ready` (after RSMain's own hook) and records
+  every AudioStreamPlayer(2D/3D) / VideoStreamPlayer that enters the tree
+  during the whole run, checking its bus one frame later (deferred, so a bus
+  set after `add_child` is caught too). Every one must be on its expected bus
+  (the four notification players above on Notifications, everything else on
+  Effects); the runtime spawn paths `sfx_slots_spin`, `sfx_slots_win`,
+  `sfx_roulette_spin`, `sfx_cheer`, the grenade's `sfx_boom` and the chat
+  notification's `sfx` must all have been seen (so the watch provably reached
+  players created by effects, not just the ones in `rs_main.tscn`); a final
+  sweep of the live tree finds no player on the wrong bus. The detail lists
+  every player key seen with its count. Test doubles under `_test_audio_buses`'s
+  probe node are left out.
 - Upgrade (`upgrade_preserve`): `effects_volume_default` (no key in the
   fixture: 100 %, slider and buses applied), `effects_volume_saved` /
   `effects_volume_kept` (slider moved to 37 % with the debounced save, still on
