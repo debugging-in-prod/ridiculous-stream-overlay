@@ -98,6 +98,7 @@ func start() -> void:
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
+	_build_effects_volume_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
 	if RS.nivek_relay:
@@ -881,5 +882,74 @@ func _on_ck_goal_unlock_effects_toggled(toggled_on: bool) -> void:
 
 func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 	RS.settings.goal_unlock_thanks_enabled = toggled_on
+	RS.mark_settings_dirty()
+#endregion
+
+
+#region Effects volume (RSSfx)
+# One row right below the goal unlock toggles, same rules as above (one setting
+# per row, minimum width well under ~400 px). Called from start() right after
+# _build_goal_unlock_controls(), before fit_to_content() measures the height.
+# The slider scales the Effects bus only (RSSfx.set_effects_volume); the
+# Notifications bus (chat and follow / raid / sub alert sounds) stays at full
+# volume. Like the toggles: applied at once and saved by the debounced autosave.
+const EFFECTS_VOLUME_LABEL := "Effects volume"
+var sl_effects_volume: HSlider
+## The "NN%" readout right of the slider. Fixed minimum width (fits "100%"), so
+## a new value never changes the row's size.
+var lb_effects_volume_value: Label
+
+
+func _build_effects_volume_controls() -> void:
+	if sl_effects_volume != null:
+		return
+	var row_after := ck_goal_unlock_thanks
+	var vb := row_after.get_parent() as Container
+	var at: int = row_after.get_index() + 1
+	var pct: int = RSSfx.clamp_percent(RS.settings.effects_volume_percent)
+
+	var row := HBoxContainer.new()
+	row.name = &"hb_effects_volume"
+	row.tooltip_text = "Volume of the effect sounds (rewards, slots, roulette, beans, jumpscares, Beer Nye, TTS...). Chat and follow / raid / sub alert sounds stay at full volume."
+	var caption := _thanks_caption(EFFECTS_VOLUME_LABEL)
+	caption.name = &"lb_effects_volume"
+	sl_effects_volume = HSlider.new()
+	sl_effects_volume.name = &"sl_effects_volume"
+	sl_effects_volume.min_value = 0
+	sl_effects_volume.max_value = 100
+	sl_effects_volume.step = 1
+	# The mouse wheel scrolls the window, never changes the volume by accident.
+	sl_effects_volume.scrollable = false
+	sl_effects_volume.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl_effects_volume.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sl_effects_volume.tooltip_text = row.tooltip_text
+	sl_effects_volume.set_value_no_signal(pct)
+	sl_effects_volume.value_changed.connect(_on_sl_effects_volume_changed)
+	lb_effects_volume_value = Label.new()
+	lb_effects_volume_value.name = &"lb_effects_volume_value"
+	lb_effects_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lb_effects_volume_value.text = effects_volume_text(pct)
+	row.add_child(caption)
+	row.add_child(sl_effects_volume)
+	row.add_child(lb_effects_volume_value)
+	vb.add_child(row)
+	vb.move_child(row, at)
+	# Measured in the window's theme (now that the label is in the tree).
+	var font: Font = lb_effects_volume_value.get_theme_font(&"font")
+	var font_size: int = lb_effects_volume_value.get_theme_font_size(&"font_size")
+	lb_effects_volume_value.custom_minimum_size.x = ceili(font.get_string_size(effects_volume_text(100),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x) + 2
+
+
+static func effects_volume_text(percent: int) -> String:
+	return "%d%%" % percent
+
+
+## Live: the Effects bus follows at once (sounds already playing too).
+func _on_sl_effects_volume_changed(value: float) -> void:
+	var pct: int = RSSfx.clamp_percent(roundi(value))
+	RS.settings.effects_volume_percent = pct
+	RSSfx.set_effects_volume(pct)
+	lb_effects_volume_value.text = effects_volume_text(pct)
 	RS.mark_settings_dirty()
 #endregion

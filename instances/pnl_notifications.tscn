@@ -44,3 +44,4 @@ layout_mode = 2
 unique_name_in_owner = true
 stream = ExtResource("3_jlx5b")
 volume_db = -18.909
+bus = &"Notifications"

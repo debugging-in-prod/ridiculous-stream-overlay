@@ -136,33 +136,42 @@ unique_name_in_owner = true
 
 [node name="sfx1" type="AudioStreamPlayer" parent="sfx_list"]
 playback_type = 1
+bus = &"Effects"
 
 [node name="sfx2" type="AudioStreamPlayer" parent="sfx_list"]
 playback_type = 1
+bus = &"Effects"
 
 [node name="sfx3" type="AudioStreamPlayer" parent="sfx_list"]
 playback_type = 1
+bus = &"Effects"
 
 [node name="sfx4" type="AudioStreamPlayer" parent="sfx_list"]
 playback_type = 1
+bus = &"Effects"
 
 [node name="sfx5" type="AudioStreamPlayer" parent="sfx_list"]
 playback_type = 1
+bus = &"Effects"
 
 [node name="sfx_nuke" type="AudioStreamPlayer" parent="."]
 unique_name_in_owner = true
 stream = ExtResource("3_en15y")
 volume_db = -12.0
+bus = &"Effects"
 
 [node name="sfx_boom" type="AudioStreamPlayer" parent="."]
 unique_name_in_owner = true
 stream = ExtResource("4_ymobo")
 volume_db = -24.0
+bus = &"Effects"
 
 [node name="sfx_pluck" type="AudioStreamPlayer" parent="."]
 unique_name_in_owner = true
 stream = ExtResource("5_jeqqe")
+bus = &"Effects"
 
 [node name="sfx_squeak" type="AudioStreamPlayer" parent="."]
 unique_name_in_owner = true
 stream = ExtResource("5_bxth3")
+bus = &"Effects"

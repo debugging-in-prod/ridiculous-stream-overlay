@@ -19,6 +19,7 @@ script = ExtResource("2_2r8d2")
 unique_name_in_owner = true
 stream = ExtResource("3_t6sdp")
 volume_db = -5.115
+bus = &"Effects"
 
 [node name="pnl_mid" type="PanelContainer" parent="."]
 layout_mode = 1

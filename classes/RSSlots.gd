@@ -492,7 +492,8 @@ func _slots_start(data: Dictionary) -> void:
 
 	# One player per sound, owned by the layer: _slots_finish stops them and
 	# freeing the layer (end of run, or from outside) stops and frees them too.
-	# SFX bus (RSSfx) at SLOTS_SFX_VOLUME_DB (no volume setting exists). A null
+	# Effects bus (RSSfx; scaled by the "Effects volume" slider) at
+	# SLOTS_SFX_VOLUME_DB, relative to the other effects. A null
 	# stream gives a player that never starts.
 	var sfx_spin := RSSfx.make_player("sfx_slots_spin", _slots_spin_sfx, SLOTS_SFX_VOLUME_DB)
 	layer.add_child(sfx_spin)

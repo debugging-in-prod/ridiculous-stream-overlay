@@ -131,6 +131,11 @@ func _ready() -> void:
 	# config window while it is shown, from launch on (config_shown_once).
 	RS.win_config.size_changed.connect(_on_config_size_changed)
 	RS.win_config.visibility_changed.connect(_on_config_visibility_changed)
+	# Run-wide audio bus watch (audio_buses_runtime): every sound player that
+	# enters the tree from here on, including the ones effects spawn at runtime.
+	# Connected after RSMain's own node_added hook (RSMain._enter_tree), so it
+	# sees the bus that hook assigned.
+	get_tree().node_added.connect(_on_audio_node_added)
 	# chat_context_menu: the chat panel's context menu as the app left it at
 	# launch, and every time it is shown before the check opens it itself.
 	var chat_menu: PopupMenu = RS.pnl_chat.get_node("%context_menu_chat")
@@ -352,6 +357,9 @@ func _run() -> void:
 	await _test_config_twitch_button()
 	await _test_discord_url_config()
 	_test_discord_url_old_settings()
+	# Before config_shown_once, so it also covers the slider moves.
+	await _test_effects_volume_config()
+	_test_effects_volume_tts()
 	# After the Twitch button and Discord field checks, so it also covers their
 	# connect results and edits: the shown window must not have been resized at all.
 	_test_config_shown_once()
@@ -436,6 +444,7 @@ func _run() -> void:
 	await _test_event_alerts()
 	await _test_event_alerts_gift_bomb()
 	await _test_follow_alert_logging()
+	await _test_audio_buses(user)
 	await _test_alert_stop_streaming()
 	await _test_summary_start()
 	await _test_user_list_no_summary()
@@ -475,6 +484,10 @@ func _run() -> void:
 	_test_goal_bar_hold_cap()
 	await _test_goal_bar_queued_unlock()
 	await _test_goal_bar_replay_unseen_unlocked()
+
+	# Last: every sound player the whole run spawned (slots, roulette, cheer,
+	# grenades, chat notifications, chaos, ...) was on its bus.
+	await _test_audio_buses_runtime()
 
 	_finish()
 
@@ -648,6 +661,409 @@ func _test_discord_url_old_settings() -> void:
 	_report(NAME, written and no_key and loaded_ok and resaved_ok and removed,
 		"written_without_key=%s loaded_all+default=%s resaved_all+new=%s probe_removed=%s" % [
 		written and no_key, loaded_ok, resaved_ok, removed])
+
+
+## "Effects volume" slider (RSWinConfig.sl_effects_volume -> RSSfx), on the
+## shown config window before Start: the row "Effects volume" + slider 0..100 +
+## "NN%" readout is in the window at 100 % on a clean data dir; moving it to
+## 50 %, 0 % and back to 100 % sets RS.settings.effects_volume_percent and the
+## Effects bus at once (50 % = linear 0.5 = about -6 dB, 0 % = muted at
+## RSSfx.SILENT_DB, never linear_to_db(0) = -inf, 100 % = 0 dB), while the
+## Notifications bus and Master never change. The change goes through the
+## debounced autosave into settings.tres next to the other values. The window
+## never changes size and no Control moves (config_shown_once checks the whole
+## run too). Both buses exist and send to Master; the old runtime "SFX" bus is gone.
+func _test_effects_volume_config() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var path := RSSettings.get_settings_filepath()
+	await _physics_frames(2)
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+	var rects0 := _config_rects(wc)
+	var fx := AudioServer.get_bus_index(RSSfx.EFFECTS_BUS)
+	var nt := AudioServer.get_bus_index(RSSfx.NOTIFICATIONS_BUS)
+	var buses_ok: bool = fx > 0 and nt > 0 and AudioServer.get_bus_send(fx) == &"Master" \
+		and AudioServer.get_bus_send(nt) == &"Master" and AudioServer.get_bus_index(&"SFX") == -1
+	if not buses_ok:
+		_report("effects_volume_config", false, "buses: effects=%d notifications=%d sfx=%d" % [fx, nt, AudioServer.get_bus_index(&"SFX")])
+		return
+	var nt_db0: float = AudioServer.get_bus_volume_db(nt)
+	var nt_mute0: bool = AudioServer.is_bus_mute(nt)
+	var master_db0: float = AudioServer.get_bus_volume_db(0)
+	var master_mute0: bool = AudioServer.is_bus_mute(0)
+
+	# The row: caption "Effects volume", the slider, the readout.
+	var sl: HSlider = wc.sl_effects_volume
+	var vb := wc.lb_twitch_login.get_parent() as Container
+	var row := wc.get_node_or_null(^"pnl_config/scr/mrg/vb/hb_effects_volume") as HBoxContainer
+	var caption: Label = null
+	if row != null:
+		caption = row.get_node_or_null(^"lb_effects_volume") as Label
+	var ui_ok: bool = sl != null and row != null and row.get_parent() == vb and row.is_visible_in_tree() \
+		and sl.get_parent() == row and caption != null and caption.text == "Effects volume" \
+		and caption.text == RSWinConfig.EFFECTS_VOLUME_LABEL and wc.lb_effects_volume_value.get_parent() == row \
+		and is_equal_approx(sl.min_value, 0.0) and is_equal_approx(sl.max_value, 100.0) and is_equal_approx(sl.step, 1.0)
+	if not ui_ok:
+		_report("effects_volume_config", false, "slider row missing or wrong: slider=%s row=%s caption='%s'" % [
+			sl, row, caption.text if caption != null else "<none>"])
+		return
+	var default_ok: bool = s.effects_volume_percent == 100 and roundi(sl.value) == 100 \
+		and wc.lb_effects_volume_value.text == "100%" and is_equal_approx(AudioServer.get_bus_volume_db(fx), 0.0) \
+		and not AudioServer.is_bus_mute(fx)
+	var fits_w: bool = wc.content_min_width() <= wc.scroll_viewport_width()
+
+	var steps: PackedStringArray = []
+	var steps_ok := true
+	for pct: int in [50, 0, 100]:
+		sl.value = pct # value_changed, as a drag does
+		await _physics_frames(1)
+		var db: float = AudioServer.get_bus_volume_db(fx)
+		var muted: bool = AudioServer.is_bus_mute(fx)
+		var fx_ok: bool
+		match pct:
+			0: fx_ok = muted and is_equal_approx(db, RSSfx.SILENT_DB) and not is_inf(db)
+			50: fx_ok = not muted and absf(db - linear_to_db(0.5)) < 0.01 and absf(db + 6.02) < 0.05
+			_: fx_ok = not muted and is_equal_approx(db, 0.0)
+		var nt_ok: bool = is_equal_approx(AudioServer.get_bus_volume_db(nt), nt_db0) and AudioServer.is_bus_mute(nt) == nt_mute0 \
+			and is_equal_approx(nt_db0, 0.0) and not nt_mute0
+		var master_ok: bool = is_equal_approx(AudioServer.get_bus_volume_db(0), master_db0) and AudioServer.is_bus_mute(0) == master_mute0
+		var set_ok: bool = s.effects_volume_percent == pct and RSSfx.effects_volume_percent == pct \
+			and wc.lb_effects_volume_value.text == "%d%%" % pct and RS._settings_dirty
+		var layout_problem := _rects_problem(rects0, _config_rects(wc))
+		var step_ok: bool = fx_ok and nt_ok and master_ok and set_ok and layout_problem.is_empty() and wc.size == size0
+		steps_ok = steps_ok and step_ok
+		steps.append("%d%%: effects=%.2fdB mute=%s notifications_unchanged=%s master_unchanged=%s setting+readout=%s layout=%s %s" % [
+			pct, db, muted, nt_ok, master_ok, set_ok, "same" if layout_problem.is_empty() else layout_problem, "ok" if step_ok else "BAD"])
+		if pct == 50:
+			# The debounced autosave (as the toggles): flushed now instead of
+			# waiting SETTINGS_SAVE_DELAY_S; written next to the other values.
+			RS._flush_settings_save()
+			var disk: RSSettings = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+			var saved_ok: bool = disk != null and disk.effects_volume_percent == 50 \
+				and disk.discord_url == s.discord_url and disk.kevin_channel_extras == s.kevin_channel_extras \
+				and disk.event_alerts_enabled == s.event_alerts_enabled and disk.thanks_min_bits == s.thanks_min_bits
+			steps_ok = steps_ok and saved_ok
+			steps.append("saved_50=%s" % saved_ok)
+	RS._flush_settings_save()
+	var disk_end: RSSettings = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var restored: bool = s.effects_volume_percent == 100 and disk_end != null and disk_end.effects_volume_percent == 100
+	disk_end = null
+	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
+	_report("effects_volume_config", default_ok and fits_w and steps_ok and restored and same_size,
+		"default_100=%s fits_width=%s %s restored_100_on_disk=%s same_size=%s(%s -> %s natural %d -> %d shown_resizes +%d)" % [
+		default_ok, fits_w, " | ".join(steps), restored, same_size, size0, wc.size, natural0, wc.natural_height,
+		_config_resized_shown.size() - resizes0])
+
+
+## TTS skips the audio buses, so RSCustom.speak_tts scales the volume it passes
+## to DisplayServer.tts_speak (0..100, 100 before the slider existed) with the
+## Effects volume, and skips the call at 0 % (no reliance on what 0 means to each
+## platform's TTS engine). Captured through RSCustom.tts_hook (nothing spoken).
+func _test_effects_volume_tts() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var calls: Array = []
+	c.tts_hook = func(_text: String, _voice: String, volume: int, _pitch: float, _rate: float) -> void:
+		calls.append(volume)
+	var ok := true
+	var results: PackedStringArray = []
+	for pct: int in [100, 50, 37, 1, 0]:
+		RSSfx.set_effects_volume(pct)
+		calls.clear()
+		var ret: int = c.speak_tts("smoke tts", "smoke-voice", 1.0, 1.0)
+		var case_ok: bool
+		if pct == 0:
+			case_ok = calls.is_empty() and ret == 0
+		else:
+			case_ok = calls.size() == 1 and calls[0] == pct and ret == pct
+		ok = ok and case_ok
+		results.append("%d%%->%s" % [pct, "skipped" if calls.is_empty() else str(calls[0])])
+	c.tts_hook = Callable()
+	RSSfx.set_effects_volume(RS.settings.effects_volume_percent)
+	var pure_ok: bool = RSSfx.tts_volume(100) == 100 and RSSfx.tts_volume(50) == 50 and RSSfx.tts_volume(0) == 0 \
+		and RSSfx.tts_volume(250) == 100 and RSSfx.tts_volume() == RSSfx.effects_volume_percent
+	_report("effects_volume_tts", ok and pure_ok, "%s clamp=%s" % [" ".join(results), pure_ok])
+
+
+## Notification players: "<scene path>::<node path in that scene>". Every other
+## AudioStreamPlayer(2D/3D) / VideoStreamPlayer must be on the Effects bus.
+const NOTIFICATION_PLAYERS: Array[String] = [
+	"res://instances/pnl_chat.tscn::chat_msg",
+	"res://instances/pnl_notifications.tscn::sfx_notif",
+	"res://instances/msg_notification.tscn::sfx",
+	"res://rs_main.tscn::sfx/event_alert",
+]
+const PLAYER_TYPES: Array[String] = ["AudioStreamPlayer", "AudioStreamPlayer2D", "AudioStreamPlayer3D", "VideoStreamPlayer"]
+
+
+static func _expected_bus(scene_path: String, node_path: String) -> StringName:
+	var p := node_path.trim_prefix("./")
+	if p == ".":
+		p = ""
+	return RSSfx.NOTIFICATIONS_BUS if NOTIFICATION_PLAYERS.has(scene_path + "::" + p) else RSSfx.EFFECTS_BUS
+
+
+## Expected bus of a live (or instantiated) player, from the scene that owns it.
+## Players built in code (no owner scene) belong on Effects.
+static func _expected_live_bus(n: Node) -> StringName:
+	var o: Node = n.owner
+	if o != null and not o.scene_file_path.is_empty():
+		return _expected_bus(o.scene_file_path, str(o.get_path_to(n)))
+	return RSSfx.EFFECTS_BUS
+
+
+func _collect_players(n: Node, out: Array[Node]) -> void:
+	if RSSfx.is_player(n):
+		out.append(n)
+	for ch: Node in n.get_children(true):
+		_collect_players(ch, out)
+
+
+## Every .tscn under res:// (not .godot, addons or a .gdignore'd folder) whose
+## text names a player type.
+func _scenes_with_players(dir: String, out: PackedStringArray) -> void:
+	if FileAccess.file_exists(dir.path_join(".gdignore")):
+		return
+	for sub: String in DirAccess.get_directories_at(dir):
+		if sub.begins_with(".") or (dir == "res://" and sub == "addons"):
+			continue
+		_scenes_with_players(dir.path_join(sub), out)
+	for f: String in DirAccess.get_files_at(dir):
+		if f.get_extension() != "tscn":
+			continue
+		var p := dir.path_join(f)
+		var text := FileAccess.get_file_as_string(p)
+		for t: String in PLAYER_TYPES:
+			if text.contains('type="%s"' % t):
+				out.append(p)
+				break
+
+
+## Every sound player is on its bus (RSSfx): the four notification players on
+## Notifications, everything else on Effects.
+## - scenes: every player node in every .tscn (SceneState, nothing instantiated)
+##   must set `bus` explicitly to the expected bus;
+## - live: every player in the running tree (RS, its panels, the config window,
+##   physics scene, ...) right after a chat notification was spawned
+##   (msg_notification, a runtime spawn path);
+## - spawn paths: RSSfx.make_player / spawn (Effects by default, Notifications
+##   when asked), raw AudioStreamPlayer / 2D / 3D / VideoStreamPlayer added to
+##   the tree (moved to Effects by RSMain's node_added hook, also from Master and
+##   from the old "SFX" bus name; one already on Notifications is kept), and the
+##   scenes the overlay instantiates at runtime (grenade, wheel, alert overlay,
+##   chat notification, beans-editor entry, users panel) instantiated here.
+## - the follow / raid / sub alert sound is its own Notifications player
+##   (sfx/event_alert, same sound as sfx/discord, which stays on Effects).
+func _test_audio_buses(user: RSUser) -> void:
+	_begin()
+	var bad: PackedStringArray = []
+	var counts := {RSSfx.EFFECTS_BUS: 0, RSSfx.NOTIFICATIONS_BUS: 0}
+
+	# Scenes.
+	var scenes: PackedStringArray = []
+	_scenes_with_players("res://", scenes)
+	var scene_players := 0
+	for sp: String in scenes:
+		var ps := ResourceLoader.load(sp) as PackedScene
+		if ps == null:
+			bad.append("%s: not loadable" % sp)
+			continue
+		var st := ps.get_state()
+		var root_name := String(st.get_node_name(0))
+		for i in st.get_node_count():
+			if not PLAYER_TYPES.has(String(st.get_node_type(i))):
+				continue
+			scene_players += 1
+			# Path relative to the scene root, whether SceneState writes it as
+			# "./a/b", "<root>/a/b" or "a/b".
+			var np := str(st.get_node_path(i)).trim_prefix("./")
+			if np.begins_with(root_name + "/"):
+				np = np.substr(root_name.length() + 1)
+			var want := _expected_bus(sp, np)
+			var got: Variant = null
+			for k in st.get_node_property_count(i):
+				if st.get_node_property_name(i, k) == &"bus":
+					got = st.get_node_property_value(i, k)
+			if got == null or StringName(got) != want:
+				bad.append("%s::%s bus=%s want %s" % [sp, np, "<not set>" if got == null else str(got), want])
+
+	# Live tree, with a runtime chat notification in it.
+	var prev_notif: bool = RS.settings.chat_notifications_enabled
+	RS.settings.chat_notifications_enabled = true
+	RS.custom.add_notification_scene(user)
+	RS.settings.chat_notifications_enabled = prev_notif
+	var live: Array[Node] = []
+	_collect_players(get_tree().root, live)
+	var live_notif: PackedStringArray = []
+	for n: Node in live:
+		var want := _expected_live_bus(n)
+		var got: StringName = n.get(&"bus")
+		counts[want] += 1
+		if got != want:
+			bad.append("live %s bus=%s want %s" % [n.get_path(), got, want])
+		elif want == RSSfx.NOTIFICATIONS_BUS:
+			live_notif.append("%s::%s" % [n.owner.scene_file_path.get_file(), n.owner.get_path_to(n)])
+	# All four notification players were found live (chat, notifications panel,
+	# the runtime chat notification, the event alert player).
+	var notif_all: bool = live_notif.size() >= NOTIFICATION_PLAYERS.size()
+	for key: String in NOTIFICATION_PLAYERS:
+		var short := "%s::%s" % [key.get_slice("::", 0).get_file(), key.get_slice("::", 1)]
+		if not live_notif.has(short):
+			notif_all = false
+			bad.append("notification player not found live: %s" % key)
+	var ev: AudioStreamPlayer = RS.get_node_or_null(NodePath("sfx/" + RSEventAlerts.EVENT_ALERT_SFX)) as AudioStreamPlayer
+	var disc: AudioStreamPlayer = RS.get_node_or_null(^"sfx/discord") as AudioStreamPlayer
+	var event_alert_ok: bool = ev != null and disc != null and ev != disc and ev.bus == RSSfx.NOTIFICATIONS_BUS \
+		and disc.bus == RSSfx.EFFECTS_BUS and ev.stream != null and ev.stream == disc.stream
+	if not event_alert_ok:
+		bad.append("event alert player: %s (discord %s)" % [ev, disc])
+	var beer_ok: bool = is_instance_valid(RS.custom.video_player) and RS.custom.video_player.bus == RSSfx.EFFECTS_BUS
+	if not beer_ok:
+		bad.append("Beer Nye video player not on Effects")
+
+	# Spawn paths, under a probe node (freed at the end).
+	var probe := Node.new()
+	probe.name = AUDIO_PROBE_NAME
+	add_child(probe)
+	var made := RSSfx.make_player("smoke_make", null)
+	probe.add_child(made)
+	var made_n := RSSfx.make_player("smoke_make_notif", null, 0.0, RSSfx.NOTIFICATIONS_BUS)
+	probe.add_child(made_n)
+	var spawned := RSSfx.spawn(probe, "smoke_spawn", null)
+	var raw: Array[Node] = [AudioStreamPlayer.new(), AudioStreamPlayer2D.new(), AudioStreamPlayer3D.new(), VideoStreamPlayer.new()]
+	var raw_sfx := AudioStreamPlayer.new()
+	raw_sfx.bus = &"SFX"
+	var raw_notif := AudioStreamPlayer.new()
+	raw_notif.bus = RSSfx.NOTIFICATIONS_BUS
+	for n: Node in raw:
+		probe.add_child(n)
+	probe.add_child(raw_sfx)
+	probe.add_child(raw_notif)
+	var spawn_ok: bool = made.bus == RSSfx.EFFECTS_BUS and made_n.bus == RSSfx.NOTIFICATIONS_BUS \
+		and spawned.bus == RSSfx.EFFECTS_BUS and raw_sfx.bus == RSSfx.EFFECTS_BUS and raw_notif.bus == RSSfx.NOTIFICATIONS_BUS
+	for n: Node in raw:
+		spawn_ok = spawn_ok and n.get(&"bus") == RSSfx.EFFECTS_BUS
+	if not spawn_ok:
+		bad.append("spawn paths: make=%s make_notif=%s spawn=%s raw=%s raw_sfx=%s raw_notif=%s" % [
+			made.bus, made_n.bus, spawned.bus, raw.map(func(n: Node): return str(n.get(&"bus"))), raw_sfx.bus, raw_notif.bus])
+	probe.free()
+
+	# Scenes the overlay instantiates at runtime (not added to the tree here).
+	var runtime_scenes: Array[String] = [
+		"res://instances/objects/granade.tscn", "res://instances/the_wheel_of_random.tscn",
+		"res://instances/alert_overlay.tscn", "res://instances/msg_notification.tscn",
+		"res://instances/entries/entry_sfx_beans.tscn", "res://instances/pnl_users_mng.tscn",
+	]
+	var inst_players := 0
+	for sp: String in runtime_scenes:
+		var ps := ResourceLoader.load(sp) as PackedScene
+		var inst: Node = ps.instantiate() if ps != null else null
+		if inst == null:
+			bad.append("%s: could not instantiate" % sp)
+			continue
+		var found: Array[Node] = []
+		_collect_players(inst, found)
+		for n: Node in found:
+			inst_players += 1
+			var want := _expected_live_bus(n)
+			if n.get(&"bus") != want:
+				bad.append("instance %s::%s bus=%s want %s" % [sp, inst.get_path_to(n), n.get(&"bus"), want])
+		inst.free()
+
+	var ok: bool = bad.is_empty() and scene_players >= 20 and live.size() >= 15 and notif_all and inst_players >= 6
+	_report("audio_buses", ok, "scenes=%d scene_players=%d live_players=%d (effects=%d notifications=%d) instanced_players=%d notifications_live=[%s] problems: %s" % [
+		scenes.size(), scene_players, live.size(), counts[RSSfx.EFFECTS_BUS], counts[RSSfx.NOTIFICATIONS_BUS], inst_players,
+		", ".join(live_notif), "none" if bad.is_empty() else " | ".join(bad)])
+
+
+## Players spawned inside _test_audio_buses's probe node are test doubles (some
+## deliberately on Notifications) and are left out of the run-wide watch.
+const AUDIO_PROBE_NAME := &"smoke_audio_probe"
+## Players the smoke run must have seen enter the tree at runtime (substring of
+## the watch key: owner scene file + "::" + path, or the node name for players
+## built in code), so audio_buses_runtime proves the watch reached the runtime
+## spawn paths and not only the players already in rs_main.tscn.
+const AUDIO_RUNTIME_REQUIRED: Array[String] = [
+	"sfx_slots_spin", "sfx_slots_win", "sfx_roulette_spin", "sfx_cheer",
+	"granade.tscn::sfx_boom", "msg_notification.tscn::sfx",
+]
+## Watch key -> how many players with that key entered the tree during the run.
+var _audio_runtime_seen: Dictionary = {}
+var _audio_runtime_total := 0
+var _audio_runtime_bad_count := 0
+var _audio_runtime_bad: PackedStringArray = []
+
+
+static func _audio_key(n: Node) -> String:
+	var o: Node = n.owner
+	if o != null and not o.scene_file_path.is_empty():
+		return "%s::%s" % [o.scene_file_path.get_file(), o.get_path_to(n)]
+	return String(n.name)
+
+
+## SceneTree.node_added (connected in _ready): records every sound player that
+## enters the tree and checks its bus one frame later (deferred), so a bus set
+## after add_child is seen too. A player freed before the deferred check is
+## judged by the bus it entered with (after RSMain's hook ran).
+func _on_audio_node_added(n: Node) -> void:
+	if not RSSfx.is_player(n):
+		return
+	var parent := n.get_parent()
+	if parent != null and parent.name == AUDIO_PROBE_NAME:
+		return
+	var key := _audio_key(n)
+	_audio_runtime_total += 1
+	_audio_runtime_seen[key] = int(_audio_runtime_seen.get(key, 0)) + 1
+	_check_audio_player_later.call_deferred(weakref(n), key, _expected_live_bus(n), StringName(n.get(&"bus")))
+
+
+func _check_audio_player_later(ref: WeakRef, key: String, want: StringName, entered_bus: StringName) -> void:
+	var n := ref.get_ref() as Node
+	var got: StringName = entered_bus if n == null else StringName(n.get(&"bus"))
+	if got == want:
+		return
+	_audio_runtime_bad_count += 1
+	if _audio_runtime_bad.size() < 20:
+		_audio_runtime_bad.append("%s bus=%s want %s" % [key, got, want])
+
+
+## audio_buses_runtime: every AudioStreamPlayer(2D/3D) / VideoStreamPlayer that
+## entered the tree during the whole smoke run (slots and roulette spin/win
+## players, Cheer! applause, grenade booms, chat notifications, chaos and every
+## other effect the run triggers) was on its expected bus (the four notification
+## players on Notifications, everything else on Effects), every runtime spawn
+## path in AUDIO_RUNTIME_REQUIRED was actually seen, and a final sweep of the
+## live tree finds no player on the wrong bus.
+func _test_audio_buses_runtime() -> void:
+	_begin()
+	await _physics_frames(2) # flush the deferred checks
+	var missing: PackedStringArray = []
+	for r: String in AUDIO_RUNTIME_REQUIRED:
+		var hit := false
+		for k: String in _audio_runtime_seen:
+			if k.contains(r):
+				hit = true
+				break
+		if not hit:
+			missing.append(r)
+	var sweep_bad: PackedStringArray = []
+	var live: Array[Node] = []
+	_collect_players(get_tree().root, live)
+	for n: Node in live:
+		var want := _expected_live_bus(n)
+		var got := StringName(n.get(&"bus"))
+		if got != want:
+			sweep_bad.append("%s bus=%s want %s" % [n.get_path(), got, want])
+	var keys: PackedStringArray = []
+	for k: String in _audio_runtime_seen:
+		keys.append("%s x%d" % [k, _audio_runtime_seen[k]])
+	var ok: bool = _audio_runtime_bad_count == 0 and missing.is_empty() and sweep_bad.is_empty()
+	_report("audio_buses_runtime", ok, "spawned=%d wrong_bus=%d missing_spawn_paths=[%s] live_sweep=%d wrong=[%s] wrong_spawned=[%s] seen=[%s]" % [
+		_audio_runtime_total, _audio_runtime_bad_count, ", ".join(missing), live.size(), " | ".join(sweep_bad),
+		" | ".join(_audio_runtime_bad), ", ".join(keys)])
 
 
 ## Global rect of every visible Control under the config panel, by path, plus
@@ -4242,7 +4658,7 @@ func _test_follow_alert_logging() -> void:
 		"on_followed: user=%s" % SMOKE_USER,
 		"show_event_alert(follow) called: RsoSmokeUser just followed!",
 		"Event alert (follow) banner added in slot 0 (0 other live)",
-		"Event alert (follow) sfx 'discord' play called: playing=",
+		"Event alert (follow) sfx 'event_alert' play called: playing=",
 		"on_followed: destructibles_names(%s) called" % SMOKE_USER,
 	]
 	var at := -1

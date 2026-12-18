@@ -500,6 +500,7 @@ jumpscare_image = NodePath("../../JumpscareLayer/JumpscareImage")
 jumpscare_sfx = NodePath("../../JumpscareLayer/JumpscareSfx")
 
 [node name="sfx_custom" type="AudioStreamPlayer" parent="Modules/RSCustom" unique_id=1135238179]
+bus = &"Effects"
 
 [node name="RSVetting" type="Node" parent="Modules" unique_id=2008771086]
 unique_name_in_owner = true
@@ -519,9 +520,15 @@ unique_name_in_owner = true
 
 [node name="quack" type="AudioStreamPlayer" parent="sfx" unique_id=806971000]
 stream = ExtResource("21_637v1")
+bus = &"Effects"
 
 [node name="discord" type="AudioStreamPlayer" parent="sfx" unique_id=517652264]
 stream = ExtResource("14_38gvb")
+bus = &"Effects"
+
+[node name="event_alert" type="AudioStreamPlayer" parent="sfx" unique_id=517652265]
+stream = ExtResource("14_38gvb")
+bus = &"Notifications"
 
 [node name="split_chat" type="HSplitContainer" parent="." unique_id=1920066784]
 unique_name_in_owner = true
@@ -634,6 +641,7 @@ offset_left = 411.0
 offset_top = 99.0
 offset_right = 1487.0
 offset_bottom = 1025.0
+bus = &"Effects"
 
 [node name="FileDialog" type="FileDialog" parent="." unique_id=800584398]
 
@@ -657,3 +665,4 @@ grow_vertical = 2
 mouse_filter = 2
 
 [node name="JumpscareSfx" type="AudioStreamPlayer" parent="JumpscareLayer" unique_id=2100000003]
+bus = &"Effects"
