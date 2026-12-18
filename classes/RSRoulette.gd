@@ -29,7 +29,7 @@ const ROULETTE_POCKETS := 37
 const ROULETTE_BET_TYPES: Array[String] = ["straight", "red", "black", "even", "odd"]
 # Layout at 1080p (fit 1). Right edge, below the slots corner (its win glow
 # ends at y 345.6) and above the thanks banner (y 912), clear of the event
-# alerts' text (centred, y 80..440) at the right edge.
+# alerts' text (centered, y 80..440) at the right edge.
 const ROULETTE_SIZE := Vector2(340.0, 470.0)
 const ROULETTE_MARGIN := 58.0 # gap to the right edge
 const ROULETTE_TOP := 380.0
@@ -501,7 +501,7 @@ func _load_sfx() -> void:
 
 
 ## The wheel: 37 sectors in ROULETTE_ORDER, clockwise, pocket ROULETTE_ORDER[i]
-## centred at angle i * sector_angle() + `angle` from the top; a fixed gold
+## centered at angle i * sector_angle() + `angle` from the top; a fixed gold
 ## pointer at the top. Drawn from primitives and the fallback font only.
 class RouletteWheel extends Control:
 	var angle := 0.0:

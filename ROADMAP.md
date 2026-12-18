@@ -148,8 +148,8 @@ Shipped (merged to `main`):
   on), in the scene so the config window is sized with it before it is
   shown. Unknown relay kinds are still ignored, so the nivek and overlay PRs
   can merge in either order. Smoke checks `roulette_*`,
-  `relay_unknown_kinds`; upgrade check `roulette_widget_default`. Not yet run
-  (written without running Godot) or seen by eye on Windows or Linux.
+  `relay_unknown_kinds`; upgrade check `roulette_widget_default`. Smoke checks
+  pass (CI on #63, Linux headless); not yet seen by eye on Windows or Linux.
 - Configurable `!discord` link (feat/discord-url): "Discord invite" field in
   the config window, stored as `RSSettings.discord_url` in `settings.tres`.
   Default `https://discord.gg/4YhKaHkcMb` (the link that was hard-coded), so
@@ -446,11 +446,19 @@ Work items:
     `goal_bar_replay_seq0`, `goal_bar_settings`.
     Issue #59 (`fix/goal-bar-clear-on-unlock`, overlay only, nivek unchanged):
     the completed bar now holds at least 6 s and until the unlock effect is
-    over (capped at 45 s), then clears; a new goal always gets a freshly built
+    over (capped at 45 s, now 64 s, see below), then clears; a new goal always gets a freshly built
     bar and finishes a replaced unlocked goal; nivek's seq-0 state frame for an
     unlocked goal not on screen (sent for 10 minutes after the unlock, e.g.
     after an overlay restart) is no longer drawn. Smoke:
     `goal_bar_clear_on_unlock`. Not yet seen by eye on a real stream.
+    Review lows of #63/#64 (`fix/goal-bar-lows`): the hold cap is 64 s, so it
+    covers RSGoalUnlock's full queue (one running and two waiting chaos
+    bundles at their watchdog, plus the gaps); a replayed unlock (not stale)
+    for a goal this run never saw on a live or seq-0 frame (e.g. right after a
+    restart) is stored and finished but not drawn (`replay_unlocked_skipped`),
+    while a goal seen live before a reconnect still shows its replayed unlock.
+    Smoke: `goal_bar_hold_cap`, `goal_bar_queued_unlock`,
+    `goal_bar_replay_unseen_unlocked`; `goal_bar_replay_seq0` updated.
   - B5, done (`feat/goal-unlock-chaos`): `RSGoalUnlock` (`RS.goal_unlock`)
     runs the goal's `effect_key` on `RSGoalBar.unlock_moment` through its own
     registry table (gate `goal_unlock_effects_enabled`, queue `goal_unlock`).
@@ -528,3 +536,28 @@ Work items, in order:
   before monetization, and remove them from the scene.
 - Twitch Extension review and Bits requirements: still to research.
 - Whether to bundle ffmpeg (only needed once automatic conversion is built).
+- **Headless CLI control (parked, needs Kevin's go-ahead).** Not started;
+  needs Kevin's go-ahead. Idea: the live overlay listens on a local socket or
+  port, so terminal commands can trigger effects, change settings and query
+  state. Kevin's requirements: (a) it applies uniformly across the whole
+  system, overlay and nivek alike; (b) it preserves connection reliability, so
+  it never drops mid-stream. Kevin isn't sure about opening it up yet.
+  Current state: no CLI exists; `start.sh` passes its arguments straight to
+  Godot, the test scripts fire effects only in headless runs, and nivek
+  reaches the overlay only through Twitch events, the Extension and chat
+  commands. Open questions: localhost-only binding and auth, how it relates
+  to the nivek relay, and a command set shared with the chat commands.
+- **ESPN football tracker (parked, needs Kevin's go-ahead).** Not started;
+  needs Kevin's go-ahead. Idea: nivek follows one college football team
+  picked by the streamer or mods (e.g. Alabama), pulls live game updates from
+  ESPN's public scoreboard JSON (example:
+  `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?week=9&seasontype=2`),
+  and the overlay plays effects on key events like a touchdown, including
+  something silly. Kevin's requirements: (a) selective team following;
+  (b) live updates from ESPN; (c) overlay effects for key events; (d) the
+  streamer and mods control which team is followed. Novel feature: Kevin
+  knows of no other Twitch bot or overlay with football integration. Open
+  questions: the ESPN endpoint is unofficial, with no documented terms or
+  rate limits; the poll interval; how to detect touchdowns (score deltas or
+  play data); how it reaches the overlay (likely a new relay kind); and the
+  chat command shape for setting the team.

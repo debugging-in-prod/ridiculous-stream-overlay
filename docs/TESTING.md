@@ -320,7 +320,7 @@ see its README) for `upgrade_turn_stream_off`; its other user files come from
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and `shut_down_stream_reward_enabled = true`; the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the reward toggle stays true, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The wrapper also greps the saved file for the new key, the reward toggle and the three OBS lines, and that the old key is gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
@@ -495,6 +495,20 @@ data.
   value in either order; a file with neither loads false with nothing
   migrated. `RS.settings` and `settings.tres` are not touched; the boot path
   is `upgrade_turn_stream_off`.
+- `thanks_position_spelling`: the project uses the US spelling "center". The
+  thanks position option reads "Bottom center" / "Lower right"; no text the
+  config window shows (titles, labels, buttons, placeholders, tooltips, option
+  items, internal children included) and no project file (`.gd`, `.tscn`,
+  `.tres`, `.md`, `.sh`, `.ps1`, `.cfg`, `project.godot`; `addons/` and `lib/`
+  skipped as third-party) has the British spelling. The test builds that
+  word at run time so it doesn't match itself. The label text was never
+  stored: `thanks_position` holds the preset key (`bottom_center` /
+  `lower_right`), so nothing is migrated. Old-format probe files (key absent,
+  each preset key, and a hand-typed British-spelled key no release wrote)
+  load to the same preset, option index and label, and screen region, and
+  keep their other value. Temp file in the throwaway data dir; `RS.settings`
+  is not touched. The boot path on the old fixture is `upgrade_preserve`
+  (`thanks_position_default`, `thanks_position_save_preserves`).
 - `user_list_no_summary`: re-runs the launch populate of the settings user
   list (`pnl_rs_user_list.populate_user_button_list`, which sorts with
   `sort_by_points`) with three in-memory users and `RS.summary_mng.summary`
@@ -837,7 +851,10 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
 - `goal_bar_replay_seq0`: a simulated reconnect replays goal 904 (10, 50) and
   goal 905 unlocked + its `goal_unlocked` before `ready`: nothing is drawn
   until `ready`, the cursor and its file advance as usual, and at `ready` only
-  905 (complete) applies, with no unlock moment. Then seq-0 state frames for
+  905 (complete) applies, with no unlock moment. This run never saw 905 on a
+  live or seq-0 frame, so it is stored and unlocked but not drawn (one update,
+  the `goal_unlocked` after it is ignored; `replay_unlocked_skipped` +1). Then
+  seq-0 state frames for
   goal 906 (always below the cursor): each applies, also twice in a row with
   the same envelope id, while the cursor, the cursor file, `_conn_seq`,
   `events_skipped` and `cursor_resets` stay unchanged. Malformed payloads (no
@@ -930,6 +947,28 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   after the old fade would have ended; 934's state frame and a replay of its
   frames leave 935 on screen. Its waits end as soon as their condition holds
   (about 2.6 s for the whole check).
+- `goal_bar_hold_cap` (runs after `goal_bar_clear_on_unlock`): with no
+  `hold_override`, `max_hold_s()` equals `UNLOCKED_MAX_HOLD_S` and is at least
+  RSGoalUnlock's worst queue, computed from its constants:
+  `(QUEUE_CAP + 1) * (CHAOS_S + WATCHDOG_MARGIN_S) + QUEUE_CAP * QUEUE_GAP_S`
+  (64 s).
+- `goal_bar_queued_unlock`: effects on, generic celebration (unknown
+  `effect_key`, scaled to 0.6 s), 0.15 s minimum hold. Goal 940 unlocks live,
+  then goal 941 right after: two unlock moments, one bundle waiting in the goal
+  unlock queue, the bar shows 941 `UNLOCKED!` and 940 is finished. The bar is
+  still up when the first celebration finishes (queue busy) and hides only
+  after both finished; a seq-0 state frame for 940 is then ignored. About 2.2 s.
+- `goal_bar_replay_unseen_unlocked` (effects off, 0.15 s minimum hold): after
+  a simulated reconnect, goal 942's `goal` / `goal_unlocked` are replayed
+  ~60 s old (not stale) for a goal this run never saw: at `ready` it is stored
+  and unlocked but not drawn (no layer, no moment, no hold),
+  `replay_unlocked_skipped` +1 (`state_unlocked_skipped` unchanged), and a
+  later seq-0 frame for 942 is ignored. Goal 944, active and never seen,
+  replayed the same way is drawn. Control: goal 943 shown live, then a
+  reconnect replays its unlock: drawn and held (`100 / 100`, no moment), then
+  hidden after the hold. Restart: a fresh `RSGoalBar` (nothing seen or
+  finished) draws the active goal of a seq-0 state frame, both with no
+  replayed frames and right after it skipped a replayed unlock.
 
 The config window has two more rows since the goal bar, and two more since the
 goal unlock toggles, so the measured heights printed by `thanks_settings` are
