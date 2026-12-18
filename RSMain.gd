@@ -244,7 +244,7 @@ func start_everything() -> void:
 	if main_window_hold != HOLD_MINIMIZED:
 		RSUtl.fit_and_center_window_to_display(get_window())
 	# The config window is still hidden here (RSWinConfig._init): size it to its
-	# content and centre it first, so it is shown once at its final size. It must
+	# content and center it first, so it is shown once at its final size. It must
 	# not be resized while on screen at launch: that left a see-through strip
 	# under its title bar on Wayland.
 	win_config.fit_to_content()
