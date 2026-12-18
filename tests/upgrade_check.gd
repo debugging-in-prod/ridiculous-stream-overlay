@@ -19,6 +19,12 @@
 #               effects_volume_percent, absent from the fixture, loads as 100
 #               (slider 100 %, Effects bus at 0 dB); the slider is then moved to
 #               RESTART_EFFECTS_VOLUME and saved with the other values.
+#               The Twitch app credentials drawer: the fixture's client ID shows
+#               (secret field secret and blank, drawer collapsed), blank fields
+#               keep both saved credentials, new dummy credentials save next to
+#               every other fixture value unchanged, then the fixture's are
+#               entered back (the wrapper greps them on disk). No credential
+#               value, fixture or test, may appear in anything logged.
 #   turn_stream_off_migrate
 #               the same checks on tests/fixtures/upgrade_v2 (upgrade_v1 plus
 #               the Turn Stream Off settings as PR #66 saved them before the
@@ -75,9 +81,44 @@ const PRESERVE_DISCORD := "https://discord.gg/fixtureUpgrade"
 ##   removed in M1.5 (ROADMAP.md).
 const RETIRED_KEYS: Array[String] = ["max_messages_in_chat"]
 
+## Dummy credentials the preserve case types into the Twitch credentials
+## drawer (never real ones); the fixture's are entered back afterwards.
+const PRESERVE_TWITCH_CLIENT_ID := "upgrade-twitch-client-id-not-real"
+const PRESERVE_TWITCH_CLIENT_SECRET := "upgrade-twitch-client-secret-not-real"
+
 var _failures := 0
 var _count := 0
 var _case := ""
+var _leak_logger := LeakLogger.new()
+
+
+## Keeps every message and error logged in this process (any thread), so the
+## preserve case can check that no credential value was ever logged.
+class LeakLogger extends Logger:
+	var _mutex := Mutex.new()
+	var _lines: PackedStringArray = []
+
+	func _log_message(message: String, _error: bool) -> void:
+		_mutex.lock()
+		_lines.append(message)
+		_mutex.unlock()
+
+	func _log_error(function: String, file: String, _line: int, code: String, rationale: String,
+			_editor_notify: bool, _error_type: int, _script_backtraces: Array[ScriptBacktrace]) -> void:
+		_mutex.lock()
+		_lines.append("%s %s %s %s" % [file, function, code, rationale])
+		_mutex.unlock()
+
+	## Number of logged lines that contain any of `values` (empty ones ignored).
+	func count_containing(values: Array) -> int:
+		var n := 0
+		_mutex.lock()
+		for line: String in _lines:
+			for v: Variant in values:
+				if not str(v).is_empty() and line.contains(str(v)):
+					n += 1
+		_mutex.unlock()
+		return n
 
 
 func _ready() -> void:
@@ -86,6 +127,7 @@ func _ready() -> void:
 	var boot: Node = get_node_or_null(^"/root/RSBoot")
 	if boot != null and boot.get(&"boot_ok") == false:
 		return
+	OS.add_logger(_leak_logger)
 	_case = OS.get_environment("RSO_UPGRADE_CASE")
 	print("UPGRADE case=%s" % _case)
 	# Everything up to the first await runs before RS starts the relay (one
@@ -307,11 +349,62 @@ func _check_preserve() -> void:
 	_report("thanks_position_save_preserves", pos_on_disk == RSThanks.PRESET_BOTTOM_CENTER \
 		and RS.settings.thanks_position == RSThanks.PRESET_BOTTOM_CENTER,
 		"on_disk='%s' in_memory='%s'" % [pos_on_disk, RS.settings.thanks_position])
+	_check_twitch_credentials_drawer(path, expected)
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# All three saves above went through tmp + rename. Boot-time saves are not counted.
 	var saves: int = loader.settings_saves_ok - saves0
 	_report("saves_moved", saves >= 3, "%d save(s) moved the temp file over settings.tres, expected >= 3" % saves)
 	print("UPGRADE saves_ok=%d" % saves)
+
+
+## The Twitch app credentials drawer on the upgraded data (preserve and
+## turn_stream_off_migrate): the fixture's credentials load into it, blank
+## fields keep them, new dummy ones save (Enter) next to every other fixture
+## value unchanged, then the fixture's are entered back, so the file ends as
+## the wrapper expects. Nothing logged so far contains any of the values.
+## Details print booleans and key names only.
+func _check_twitch_credentials_drawer(path: String, expected: Dictionary) -> void:
+	var wc: RSWinConfig = RS.win_config
+	var fixture_id: String = str(expected.get("client_id", ""))
+	var fixture_secret: String = str(expected.get("client_secret", ""))
+	var loaded: bool = not fixture_id.is_empty() and not fixture_secret.is_empty() \
+		and not wc.is_twitch_credentials_drawer_open() and wc.ln_twitch_client_id.text == fixture_id \
+		and wc.ln_twitch_client_secret.secret and wc.ln_twitch_client_secret.text.is_empty() \
+		and wc.has_saved_twitch_secret() \
+		and wc.ln_twitch_client_secret.placeholder_text == RSWinConfig.TWITCH_SECRET_SAVED_PLACEHOLDER
+	_report("twitch_credentials_loaded", loaded, "fixture credentials not shown as saved in the drawer (id_field_matches=%s secret_field_blank=%s secret=%s collapsed=%s)" % [
+		wc.ln_twitch_client_id.text == fixture_id, wc.ln_twitch_client_secret.text.is_empty(),
+		wc.ln_twitch_client_secret.secret, not wc.is_twitch_credentials_drawer_open()])
+
+	# Blank fields: nothing changes.
+	wc.ln_twitch_client_id.text = ""
+	wc.ln_twitch_client_secret.text = ""
+	wc.apply_twitch_credentials()
+	var bad_blank := _diff(_reload(path), expected)
+	_report("twitch_credentials_blank_keeps", bad_blank.is_empty(), "differs: %s" % ", ".join(bad_blank))
+
+	# New credentials: written, every other fixture value kept.
+	wc.ln_twitch_client_id.text = PRESERVE_TWITCH_CLIENT_ID
+	wc.ln_twitch_client_secret.text = PRESERVE_TWITCH_CLIENT_SECRET
+	wc.apply_twitch_credentials()
+	var expected_new := expected.duplicate()
+	expected_new["client_id"] = PRESERVE_TWITCH_CLIENT_ID
+	expected_new["client_secret"] = PRESERVE_TWITCH_CLIENT_SECRET
+	var after_new := _reload(path)
+	var bad_new := _diff(after_new, expected_new)
+	_report("twitch_credentials_save_preserves", bad_new.is_empty() and wc.ln_twitch_client_secret.text.is_empty(),
+		"differs: %s" % ", ".join(bad_new))
+
+	# The fixture's credentials entered back.
+	wc.ln_twitch_client_id.text = fixture_id
+	wc.ln_twitch_client_secret.text = fixture_secret
+	wc.apply_twitch_credentials()
+	var bad_back := _diff(_reload(path), expected)
+	_report("twitch_credentials_restored", bad_back.is_empty(), "differs: %s" % ", ".join(bad_back))
+
+	var leaks: int = _leak_logger.count_containing([fixture_id, fixture_secret,
+		PRESERVE_TWITCH_CLIENT_ID, PRESERVE_TWITCH_CLIENT_SECRET])
+	_report("twitch_credentials_not_logged", leaks == 0, "%d logged line(s) contain a credential value" % leaks)
 
 
 func _check_blocked() -> void:

@@ -483,6 +483,7 @@ func _run() -> void:
 	await _test_config_twitch_button()
 	await _test_discord_url_config()
 	await _test_config_obs_drawer()
+	await _test_config_twitch_credentials_drawer()
 	_test_discord_url_old_settings()
 	# Before config_shown_once, so it also covers the slider moves.
 	await _test_effects_volume_config()
@@ -2001,6 +2002,187 @@ func _test_config_obs_drawer() -> void:
 		"shown=%s toggles_default_off=%s collapsed_by_default=%s password_secret=%s opened=%s fits_width=%s closed=%s same_size=%s(%s open %s closed %s natural %d -> %d shown_resizes +%d)" % [
 		shown, defaults_off, collapsed, secret and secret_open, opened, fits_w, closed, same_size,
 		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
+
+
+## Dummy Twitch app credentials for config_twitch_credentials_drawer (never
+## real ones). The check fails if any of them shows up in the log.
+const SMOKE_TWITCH_CLIENT_ID := "smoke-twitch-client-id-not-real"
+const SMOKE_TWITCH_CLIENT_ID_2 := "smoke-twitch-client-id-2-not-real"
+const SMOKE_TWITCH_CLIENT_SECRET := "smoke-twitch-client-secret-not-real"
+const SMOKE_TWITCH_UNSAVED := "smoke-twitch-unsaved-not-real"
+
+
+## Twitch app credentials drawer in the config window (M3), on the shown window
+## before Start:
+## - placed right above "Connect with Twitcher" (hs_twitch is still the row
+##   under that button), collapsed by default, the secret field secret and
+##   blank;
+## - opening then closing it (as a click does) never changes the window size or
+##   natural_height and records no shown resize (config_shown_once covers the
+##   whole run too); open, the rows fit the width;
+## - Enter saves: settings.tres re-read from disk holds the entered (trimmed)
+##   dummy credentials and every other stored setting unchanged; blank fields
+##   keep the saved values; a new ID alone replaces only the ID; an unsaved
+##   edit is dropped by discard_unsaved (X while running); "Forget saved" clears
+##   both on the next save, again with every other setting unchanged (this also
+##   leaves client_id/client_secret empty, as _stub_network set them, so
+##   RSTwitcher.start still aborts at Start);
+## - nothing logged or printed meanwhile contains any of the dummy values.
+## Details print booleans and key names only, never values.
+func _test_config_twitch_credentials_drawer() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	await _physics_frames(2)
+	var shown: bool = wc.visible
+	var btn: Button = wc.btn_twitch_credentials_drawer
+	var built: bool = btn != null and wc.gc_twitch_credentials != null and wc.ln_twitch_client_id != null \
+		and wc.ln_twitch_client_secret != null and wc.btn_twitch_credentials_forget != null \
+		and btn.is_inside_tree() and wc.ln_twitch_client_secret.is_inside_tree()
+	if not built:
+		_report("config_twitch_credentials_drawer", false, "Twitch credentials drawer missing from the config window")
+		return
+	var vb := wc.btn_connect_twitch.get_parent() as Container
+	var connect_i: int = wc.btn_connect_twitch.get_index()
+	var below: Node = vb.get_child(connect_i + 1) if connect_i + 1 < vb.get_child_count() else null
+	var placed: bool = btn.get_parent() == vb and wc.gc_twitch_credentials.get_parent() == vb \
+		and wc.gc_twitch_credentials.get_index() == btn.get_index() + 1 \
+		and connect_i == wc.gc_twitch_credentials.get_index() + 1 \
+		and below != null and below.name == &"hs_twitch"
+	var collapsed: bool = not wc.is_twitch_credentials_drawer_open() and not wc.gc_twitch_credentials.visible \
+		and not btn.button_pressed and btn.toggle_mode and btn.text == RSWinConfig.TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
+	var secret: bool = wc.ln_twitch_client_secret.secret == true and wc.ln_twitch_client_id.secret == false
+	var secret_blank: bool = wc.ln_twitch_client_secret.text.is_empty()
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+
+	# Click: open.
+	btn.button_pressed = true
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var opened: bool = wc.is_twitch_credentials_drawer_open() and wc.ln_twitch_client_secret.is_visible_in_tree() \
+		and wc.btn_twitch_credentials_forget.is_visible_in_tree() and btn.text == RSWinConfig.TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT
+	var size_open: Vector2i = wc.size
+	var fits_w: bool = wc.content_min_width() <= wc.scroll_viewport_width()
+
+	# --- save and reload (Enter in a field), logs captured ---
+	var path := RSSettings.get_settings_filepath()
+	RS.save_settings()
+	var base := _settings_storage_snapshot(_reload_settings(path))
+	_logger.take_all()
+	_logger.take_prints()
+	_logger.capture_all = true
+	_logger.capture_prints = true
+	wc.ln_twitch_client_id.text = "  %s " % SMOKE_TWITCH_CLIENT_ID
+	wc.ln_twitch_client_secret.text = SMOKE_TWITCH_CLIENT_SECRET
+	wc.apply_twitch_credentials()
+	var disk1 := _reload_settings(path)
+	var saved: bool = disk1 != null and disk1.client_id == SMOKE_TWITCH_CLIENT_ID \
+		and disk1.client_secret == SMOKE_TWITCH_CLIENT_SECRET \
+		and s.client_id == SMOKE_TWITCH_CLIENT_ID and s.client_secret == SMOKE_TWITCH_CLIENT_SECRET
+	var others1 := _settings_snapshot_differs(base, _settings_storage_snapshot(disk1))
+	var ui1: bool = wc.ln_twitch_client_id.text == SMOKE_TWITCH_CLIENT_ID and wc.ln_twitch_client_secret.text.is_empty() \
+		and wc.has_saved_twitch_secret() \
+		and wc.ln_twitch_client_secret.placeholder_text == RSWinConfig.TWITCH_SECRET_SAVED_PLACEHOLDER
+	# Blank fields keep the saved values.
+	wc.ln_twitch_client_id.text = ""
+	wc.ln_twitch_client_secret.text = "   "
+	wc.apply_twitch_credentials()
+	var disk2 := _reload_settings(path)
+	var blank_keeps: bool = disk2 != null and disk2.client_id == SMOKE_TWITCH_CLIENT_ID \
+		and disk2.client_secret == SMOKE_TWITCH_CLIENT_SECRET and wc.ln_twitch_client_id.text == SMOKE_TWITCH_CLIENT_ID
+	# A new ID alone replaces only the ID.
+	wc.ln_twitch_client_id.text = SMOKE_TWITCH_CLIENT_ID_2
+	wc.apply_twitch_credentials()
+	var disk3 := _reload_settings(path)
+	var id_replaced: bool = disk3 != null and disk3.client_id == SMOKE_TWITCH_CLIENT_ID_2 \
+		and disk3.client_secret == SMOKE_TWITCH_CLIENT_SECRET
+	# Unsaved edit, then X while running (discard_unsaved): dropped.
+	wc.ln_twitch_client_id.text = SMOKE_TWITCH_UNSAVED
+	wc.ln_twitch_client_secret.text = SMOKE_TWITCH_UNSAVED
+	wc.discard_unsaved()
+	var disk3b := _reload_settings(path)
+	var discarded: bool = wc.ln_twitch_client_id.text == SMOKE_TWITCH_CLIENT_ID_2 and wc.ln_twitch_client_secret.text.is_empty() \
+		and s.client_id == SMOKE_TWITCH_CLIENT_ID_2 and s.client_secret == SMOKE_TWITCH_CLIENT_SECRET \
+		and disk3b != null and disk3b.client_id == SMOKE_TWITCH_CLIENT_ID_2
+	# "Forget saved": both cleared on the next save, nothing else touched.
+	wc.forget_twitch_credentials()
+	var pending: bool = wc.twitch_credentials_forget_pending and wc.ln_twitch_client_id.text.is_empty() \
+		and wc.ln_twitch_client_secret.placeholder_text == RSWinConfig.TWITCH_FORGET_PENDING_PLACEHOLDER \
+		and s.client_id == SMOKE_TWITCH_CLIENT_ID_2
+	wc.apply_twitch_credentials()
+	var disk4 := _reload_settings(path)
+	var forgotten: bool = pending and disk4 != null and disk4.client_id.is_empty() and disk4.client_secret.is_empty() \
+		and s.client_id.is_empty() and s.client_secret.is_empty() and not wc.twitch_credentials_forget_pending \
+		and not wc.has_saved_twitch_secret() \
+		and wc.ln_twitch_client_secret.placeholder_text == RSWinConfig.TWITCH_SECRET_PLACEHOLDER
+	var others4 := _settings_snapshot_differs(base, _settings_storage_snapshot(disk4))
+	_logger.capture_all = false
+	_logger.capture_prints = false
+	var logged := _logger.take_all()
+	logged.append_array(_logger.take_prints())
+	var leaks := 0
+	for line: String in logged:
+		for v: String in [SMOKE_TWITCH_CLIENT_ID, SMOKE_TWITCH_CLIENT_ID_2, SMOKE_TWITCH_CLIENT_SECRET, SMOKE_TWITCH_UNSAVED]:
+			if line.contains(v):
+				leaks += 1
+	var not_logged: bool = leaks == 0
+
+	# Click again: closed.
+	btn.button_pressed = false
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var closed: bool = not wc.is_twitch_credentials_drawer_open() and not wc.gc_twitch_credentials.visible \
+		and btn.text == RSWinConfig.TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
+	var same_size: bool = size_open == size0 and wc.size == size0 and wc.natural_height == natural0 \
+		and _config_resized_shown.size() == resizes0
+	var others_kept: bool = not base.is_empty() and others1.is_empty() and others4.is_empty()
+	_report("config_twitch_credentials_drawer", shown and placed and collapsed and secret and secret_blank and opened \
+			and fits_w and saved and others_kept and ui1 and blank_keeps and id_replaced and discarded and forgotten \
+			and not_logged and closed and same_size,
+		"shown=%s placed_above_connect=%s collapsed_by_default=%s secret=%s secret_field_blank=%s opened=%s fits_width=%s saved_and_reloaded=%s others_kept=%s(differs after save: [%s] after forget: [%s]) ui_after_save=%s blank_keeps=%s id_replaced=%s unsaved_discarded=%s forget_clears=%s not_logged=%s(%d hit(s) in %d line(s)) closed=%s same_size=%s(%s open %s closed %s natural %d -> %d shown_resizes +%d)" % [
+		shown, placed, collapsed, secret, secret_blank, opened, fits_w, saved, others_kept,
+		", ".join(others1), ", ".join(others4), ui1, blank_keeps, id_replaced, discarded, forgotten,
+		not_logged, leaks, logged.size(), closed, same_size,
+		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
+
+
+## settings.tres as it is on disk now (bypasses the resource cache).
+func _reload_settings(path: String) -> RSSettings:
+	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+
+
+## Every stored RSSettings field except the Twitch app credentials, as
+## key -> var_to_str(value) (compared, never printed).
+func _settings_storage_snapshot(st: RSSettings) -> Dictionary:
+	var out: Dictionary = {}
+	if st == null:
+		return out
+	var script: Script = RSSettings
+	for p: Dictionary in script.get_script_property_list():
+		if (int(p.usage) & PROPERTY_USAGE_STORAGE) == 0:
+			continue
+		var key: String = p.name
+		if key == "client_id" or key == "client_secret":
+			continue
+		out[key] = var_to_str(st.get(key))
+	return out
+
+
+## Keys whose snapshot value differs (or that are missing on one side).
+func _settings_snapshot_differs(a: Dictionary, b: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	if b.is_empty():
+		out.append("<settings.tres did not load as RSSettings>")
+		return out
+	for key: String in a:
+		if not b.has(key) or b[key] != a[key]:
+			out.append(key)
+	for key: String in b:
+		if not a.has(key):
+			out.append(key)
+	return out
 
 
 ## Settings warning band (bug: an empty band above "Twitch chat:"). Clean data

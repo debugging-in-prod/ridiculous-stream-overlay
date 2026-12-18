@@ -94,6 +94,7 @@ func start() -> void:
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	# Sized to all of this by fit_to_content(), before the window is first shown.
 	_setup_twitch_button()
+	_build_twitch_credentials_controls()
 	_build_settings_warning()
 	_build_thanks_controls()
 	_build_goal_bar_controls()
@@ -129,6 +130,7 @@ func refresh_for_mode() -> void:
 	refresh_relay_status()
 	refresh_twitch_button()
 	load_obs_fields()
+	load_twitch_credential_fields()
 	btn_primary.text = PRIMARY_RETURN_TEXT if RS.overlay_active else PRIMARY_START_TEXT
 	btn_primary.tooltip_text = "Saves the settings and returns to the running overlay." if RS.overlay_active \
 		else "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
@@ -145,6 +147,9 @@ func _on_btn_primary_pressed() -> void:
 func save_and_start() -> void:
 	# Written by the save below (one save for all of these fields).
 	_take_discord_url()
+	# New Twitch app credentials apply at the next sign-in/connect
+	# (RSTwitcher.apply_credentials); nothing reconnects here.
+	_take_twitch_credentials()
 	var obs_changed: bool = _take_obs_fields()
 	var was_active: bool = RS.overlay_active
 	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
@@ -169,6 +174,7 @@ func discard_unsaved() -> void:
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
 	load_obs_fields()
+	load_twitch_credential_fields()
 #endregion
 
 
@@ -218,6 +224,10 @@ func _on_btn_connect_twitch_pressed() -> void:
 		return
 	_twitch_connecting = true
 	clear_twitch_result()
+	# Credentials typed into the drawer are what this sign-in uses: commit them
+	# first (saved only when one changed).
+	if _take_twitch_credentials():
+		RS.save_settings()
 	btn_connect_twitch.disabled = true
 	var ok: bool = false
 	if RS.overlay_active:
@@ -1157,4 +1167,207 @@ func _on_ck_shut_down_stream_reward_toggled(toggled_on: bool) -> void:
 	RS.settings.shut_down_stream_reward_enabled = toggled_on
 	RS.mark_settings_dirty()
 	RS.no_obs_ws.sync_turn_stream_off_connection()
+#endregion
+
+
+#region Twitch app credentials
+# The Twitch application's client ID and client secret (RSSettings client_id /
+# client_secret, dev.twitch.tv/console), which RSTwitcher.apply_credentials
+# hands to Twitcher at every sign-in/connect. Before this drawer they could only
+# be entered through the disabled first-run welcome flow, i.e. by editing
+# settings.tres by hand.
+# Built in code right above btn_connect_twitch (the row under that button stays
+# hs_twitch: no note or spacer under it), before fit_to_content() measures the
+# window (start()). Same drawer as the OBS one: collapsed by default and again
+# whenever the window is hidden, it opens inside scr_config, so the window is
+# never resized (smoke checks config_twitch_credentials_drawer and
+# config_shown_once).
+# Committed like the other fields: Enter in a field, the primary button ("Save &
+# Start Overlay" / "Save & Return"), or "Connect with Twitcher" (the sign-in
+# uses what was typed). X while running drops an unsaved edit; X before Start
+# quits without saving. Changed credentials take effect at the next sign-in or
+# connect; nothing reconnects when they are saved.
+# What a field means on save:
+# - Text: replaces the saved value (trimmed).
+# - Blank: keeps the saved value. A blank field never wipes a credential, so
+#   clearing a field by accident (or the secret field, which is always shown
+#   blank) loses nothing.
+# - "Forget saved": the one way to clear them. It blanks both fields and, on
+#   the next save, clears both saved values (anything typed after it is saved
+#   instead). Discarded by X / reopening like any unsaved edit.
+# The secret field is secret (dots, no copy) and is never filled with the saved
+# secret: it stays blank, its placeholder says whether one is saved. Neither
+# value is ever logged or printed. The credentials baked into rs_main.tscn are
+# never read here.
+const TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT := "+ Twitch app credentials"
+const TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT := "- Twitch app credentials"
+const TWITCH_CLIENT_ID_PLACEHOLDER := "Client ID from dev.twitch.tv"
+const TWITCH_CLIENT_ID_KEPT_PLACEHOLDER := "Blank keeps the saved ID"
+const TWITCH_SECRET_PLACEHOLDER := "Client secret from dev.twitch.tv"
+const TWITCH_SECRET_SAVED_PLACEHOLDER := "Saved (hidden). Type to replace"
+const TWITCH_FORGET_PENDING_PLACEHOLDER := "Cleared on save"
+var btn_twitch_credentials_drawer: Button
+## The drawer body (hidden = collapsed).
+var gc_twitch_credentials: GridContainer
+var ln_twitch_client_id: LineEdit
+var ln_twitch_client_secret: LineEdit
+var btn_twitch_credentials_forget: Button
+## "Forget saved" was pressed: the next save clears both saved credentials.
+var twitch_credentials_forget_pending := false
+
+
+func _build_twitch_credentials_controls() -> void:
+	if btn_twitch_credentials_drawer != null:
+		return
+	var vb := btn_connect_twitch.get_parent() as Container
+	var at: int = btn_connect_twitch.get_index()
+
+	btn_twitch_credentials_drawer = Button.new()
+	btn_twitch_credentials_drawer.name = &"btn_twitch_credentials_drawer"
+	btn_twitch_credentials_drawer.toggle_mode = true
+	btn_twitch_credentials_drawer.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn_twitch_credentials_drawer.clip_text = true
+	btn_twitch_credentials_drawer.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn_twitch_credentials_drawer.text = TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
+	btn_twitch_credentials_drawer.tooltip_text = "Shows or hides your Twitch application's client ID and secret (dev.twitch.tv/console > Applications)."
+	btn_twitch_credentials_drawer.toggled.connect(_on_btn_twitch_credentials_drawer_toggled)
+
+	gc_twitch_credentials = GridContainer.new()
+	gc_twitch_credentials.name = &"gc_twitch_credentials"
+	gc_twitch_credentials.columns = 2
+	gc_twitch_credentials.add_theme_constant_override(&"h_separation", 8)
+	gc_twitch_credentials.add_theme_constant_override(&"v_separation", 8)
+	gc_twitch_credentials.visible = false
+	ln_twitch_client_id = _twitch_credential_field(&"ln_twitch_client_id",
+		"Your Twitch application's client ID. Blank keeps the saved one. Enter or the primary button saves it.")
+	ln_twitch_client_secret = _twitch_credential_field(&"ln_twitch_client_secret",
+		"Your Twitch application's client secret. Never shown. Blank keeps the saved one. Enter or the primary button saves it.")
+	ln_twitch_client_secret.secret = true
+	ln_twitch_client_secret.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_PASSWORD
+	btn_twitch_credentials_forget = Button.new()
+	btn_twitch_credentials_forget.name = &"btn_twitch_credentials_forget"
+	btn_twitch_credentials_forget.text = "Forget saved"
+	btn_twitch_credentials_forget.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	btn_twitch_credentials_forget.tooltip_text = "Clears the saved client ID and secret when you save (blank fields otherwise keep them)."
+	btn_twitch_credentials_forget.pressed.connect(forget_twitch_credentials)
+	gc_twitch_credentials.add_child(_thanks_caption("Client ID"))
+	gc_twitch_credentials.add_child(ln_twitch_client_id)
+	gc_twitch_credentials.add_child(_thanks_caption("Secret"))
+	gc_twitch_credentials.add_child(ln_twitch_client_secret)
+	gc_twitch_credentials.add_child(Control.new())
+	gc_twitch_credentials.add_child(btn_twitch_credentials_forget)
+	load_twitch_credential_fields()
+
+	for n: Control in [btn_twitch_credentials_drawer, gc_twitch_credentials]:
+		vb.add_child(n)
+		vb.move_child(n, at)
+		at += 1
+	# Collapsed again whenever the window is hidden: closed each time it shows.
+	visibility_changed.connect(_on_visibility_changed_twitch_credentials_drawer)
+
+
+func _twitch_credential_field(node_name: StringName, tooltip: String) -> LineEdit:
+	var ln := LineEdit.new()
+	ln.name = node_name
+	ln.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ln.tooltip_text = tooltip
+	ln.caret_blink = true
+	ln.text_submitted.connect(func(_t: String) -> void: apply_twitch_credentials())
+	return ln
+
+
+## True while the Twitch credentials drawer is open.
+func is_twitch_credentials_drawer_open() -> bool:
+	return gc_twitch_credentials != null and gc_twitch_credentials.visible
+
+
+## Opens or closes the drawer (same as clicking btn_twitch_credentials_drawer).
+func set_twitch_credentials_drawer_open(open: bool) -> void:
+	if btn_twitch_credentials_drawer == null:
+		return
+	if btn_twitch_credentials_drawer.button_pressed != open:
+		btn_twitch_credentials_drawer.button_pressed = open # emits toggled
+	else:
+		_on_btn_twitch_credentials_drawer_toggled(open)
+
+
+func _on_btn_twitch_credentials_drawer_toggled(toggled_on: bool) -> void:
+	gc_twitch_credentials.visible = toggled_on
+	btn_twitch_credentials_drawer.text = TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT if toggled_on \
+		else TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
+
+
+func _on_visibility_changed_twitch_credentials_drawer() -> void:
+	if not visible:
+		set_twitch_credentials_drawer_open(false)
+
+
+## Fills the fields from RS.settings: the saved client ID, the secret field
+## blank (never the saved secret), and drops a pending "Forget saved".
+func load_twitch_credential_fields() -> void:
+	if ln_twitch_client_id == null:
+		return
+	twitch_credentials_forget_pending = false
+	ln_twitch_client_id.text = RS.settings.client_id
+	ln_twitch_client_secret.text = ""
+	_refresh_twitch_credential_placeholders()
+
+
+func _refresh_twitch_credential_placeholders() -> void:
+	if twitch_credentials_forget_pending:
+		ln_twitch_client_id.placeholder_text = TWITCH_FORGET_PENDING_PLACEHOLDER
+		ln_twitch_client_secret.placeholder_text = TWITCH_FORGET_PENDING_PLACEHOLDER
+		return
+	ln_twitch_client_id.placeholder_text = TWITCH_CLIENT_ID_KEPT_PLACEHOLDER \
+		if not RS.settings.client_id.is_empty() else TWITCH_CLIENT_ID_PLACEHOLDER
+	ln_twitch_client_secret.placeholder_text = TWITCH_SECRET_SAVED_PLACEHOLDER \
+		if not RS.settings.client_secret.is_empty() else TWITCH_SECRET_PLACEHOLDER
+
+
+## True when a client secret is saved (for the UI; the value is never shown).
+func has_saved_twitch_secret() -> bool:
+	return not RS.settings.client_secret.is_empty()
+
+
+## "Forget saved": blanks both fields; the next save clears both saved values.
+func forget_twitch_credentials() -> void:
+	if ln_twitch_client_id == null:
+		return
+	twitch_credentials_forget_pending = true
+	ln_twitch_client_id.text = ""
+	ln_twitch_client_secret.text = ""
+	_refresh_twitch_credential_placeholders()
+
+
+## Enter in a credential field: saves the credentials now. They take effect at
+## the next sign-in or connect.
+func apply_twitch_credentials() -> void:
+	_take_twitch_credentials()
+	RS.save_settings()
+
+
+## Copies the credential fields into RS.settings (no save), by the rules at the
+## top of this region: text replaces (trimmed), blank keeps, a pending "Forget
+## saved" clears first. Afterwards the ID field shows the saved ID and the
+## secret field is blank again. True when a setting changed. Logs nothing.
+func _take_twitch_credentials() -> bool:
+	if ln_twitch_client_id == null:
+		return false
+	var s: RSSettings = RS.settings
+	var id: String = ln_twitch_client_id.text.strip_edges()
+	var secret: String = ln_twitch_client_secret.text.strip_edges()
+	var new_id: String = s.client_id
+	var new_secret: String = s.client_secret
+	if twitch_credentials_forget_pending:
+		new_id = ""
+		new_secret = ""
+	if not id.is_empty():
+		new_id = id
+	if not secret.is_empty():
+		new_secret = secret
+	var changed: bool = new_id != s.client_id or new_secret != s.client_secret
+	s.client_id = new_id
+	s.client_secret = new_secret
+	load_twitch_credential_fields()
+	return changed
 #endregion

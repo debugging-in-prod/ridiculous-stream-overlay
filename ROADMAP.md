@@ -346,9 +346,18 @@ Done when:
 Work items:
 - New config menus and changed first-run flows. This is intentional; the
   current flows can change.
-- Re-enable or replace the disabled first-run welcome flow. Today the Twitch
-  client ID/secret can only be entered through it, so a new user has to edit
-  `settings.tres` by hand.
+- Re-enable or replace the disabled first-run welcome flow. Task 1, this
+  branch (`feat/twitch-credentials-drawer`): the Twitch client ID/secret, the
+  welcome flow's only remaining unique job, are entered in a collapsed
+  "Twitch app credentials" drawer in the config window (right above Connect
+  with Twitcher; same pattern as the OBS drawer, built before
+  `fit_to_content`, no resize when toggled). Secret field masked and never
+  filled with the saved secret; a blank field keeps the saved value, "Forget
+  saved" is the explicit clear; neither value is logged. Checks:
+  `config_twitch_credentials_drawer` (smoke), `twitch_credentials_*`
+  (upgrade). Still by hand in `settings.tres`: `broadcaster_id`,
+  `broadcaster_name`, `redirect_url` (with an empty one `RSTwitcher.start`
+  aborts at Start, `RSSettings.is_twitcher_setup`).
 - Remove the need for users to bring their own Twitch client ID/secret where
   the relay can cover it.
 - Agent-friendly setup, so Grok Bot, Claude Code, Gemini and other agents can
