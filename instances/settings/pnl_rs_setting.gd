@@ -8,7 +8,8 @@ func start():
 	%lb_window_scale.text = "x%.2f" % RS.settings.app_scale
 	%ln_obs_url.text = RS.settings.obs_websocket_url
 	%ln_obs_port.text = str(RS.settings.obs_websocket_port)
-	%ln_obs_pass.text = RS.settings.obs_websocket_password
+	# The OBS password is edited only in the config window's OBS WebSocket
+	# drawer (RSWinConfig, secret field, no reveal); this panel never shows it.
 
 func _on_data_dir_pressed():
 	OS.shell_open(RSSettings.data_dir)
@@ -28,8 +29,9 @@ func _on_btn_open_cache_cheer_emotes_dir_pressed():
 	OS.shell_open(RS.settings.cache_cheermote)
 
 
+# Only connects while a Turn Stream Off toggle is on (NoOBSWS connection rule).
 func _on_btn_obs_connect_pressed():
-	RS.no_obs_ws.connect_to_obsws(int(RS.settings.obs_websocket_port), RS.settings.obs_websocket_password)
+	RS.no_obs_ws.sync_turn_stream_off_connection(true)
 
 
 func _on_btn_obs_req_api_pressed() -> void:
@@ -46,11 +48,6 @@ func _on_sl_window_scale_drag_ended(_value_changed: bool) -> void:
 	RS.mark_settings_dirty()
 
 
-func _on_btn_obs_secret_pressed() -> void:
-	%ln_obs_pass.secret = !%ln_obs_pass.secret
-func _on_ln_obs_pass_text_changed(new_text: String) -> void:
-	RS.settings.obs_websocket_password = new_text
-	RS.mark_settings_dirty()
 func _on_ln_obs_port_text_changed(new_text: String) -> void:
 	# An empty or invalid field keeps the previous port instead of saving 0.
 	if not new_text.is_valid_int():

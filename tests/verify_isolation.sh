@@ -3,14 +3,15 @@
 #   1. isolation_check  (res://tests/isolation_check.tscn, ISOLATION_OK)
 #   2. laser_stress     (res://tests/laser_stress.tscn, STRESS_OK)
 #   3. smoke suite      (res://tests/smoke_all.tscn, SMOKE_ALL_OK)
-#   4-9. upgrade and stale import cache checks through tests/run_upgrade.sh
+#   4-10. upgrade and stale import cache checks through tests/run_upgrade.sh
 #      (pass line "run_upgrade: PASS (<case>)"):
-#      4 upgrade_preserve, 5 upgrade_corrupt, 6 upgrade_wrong_type,
-#      7 stale_cache_dry_run, 8 stale_cache_repair, 9 stale_cache_no_godot.
+#      4 upgrade_preserve, 5 upgrade_turn_stream_off, 6 upgrade_corrupt,
+#      7 upgrade_wrong_type, 8 stale_cache_dry_run, 9 stale_cache_repair,
+#      10 stale_cache_no_godot.
 # Steps 1-3 go through tests/run_smoke.sh, which supplies the throwaway user
 # data dir, clears the relay env vars inside the Godot environment and checks
 # the pass marker under a watchdog. The test scenes apply the in-process stubs
-# (tests/test_isolation.gd, smoke_all.gd). Steps 4-9 use tests/run_upgrade.sh,
+# (tests/test_isolation.gd, smoke_all.gd). Steps 4-10 use tests/run_upgrade.sh,
 # which does the same for the upgrade fixture and scratch checkout copies.
 # This script adds the preconditions and the sequencing; it does not duplicate
 # those protections.
@@ -97,7 +98,7 @@ DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null | wc
 
 # --- Steps --------------------------------------------------------------------
 
-UPGRADE_STEPS=(upgrade_preserve upgrade_corrupt upgrade_wrong_type
+UPGRADE_STEPS=(upgrade_preserve upgrade_turn_stream_off upgrade_corrupt upgrade_wrong_type
 	stale_cache_dry_run stale_cache_repair stale_cache_no_godot)
 STEPS=(isolation_check laser_stress smoke_all "${UPGRADE_STEPS[@]}")
 declare -A RESULT=()
@@ -195,7 +196,7 @@ if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 	fail_step smoke_all "SMOKE FAIL line(s) in log"
 fi
 
-# 4-9. User settings survive an update, an unreadable settings.tres is never
+# 4-10. User settings survive an update (renamed keys migrated), an unreadable settings.tres is never
 # overwritten, and a stale or missing class cache is repaired instead of
 # half-starting. run_upgrade.sh prints its pass line to stdout only; also
 # require the marker lines in each step log.

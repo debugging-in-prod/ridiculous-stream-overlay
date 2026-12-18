@@ -98,6 +98,9 @@ func start() -> void:
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
+	_build_turn_stream_off_controls()
+	# Inserted right below the goal unlock toggles, so the volume row ends up
+	# above the Turn Stream Off rows built just before it.
 	_build_effects_volume_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
@@ -125,6 +128,7 @@ func refresh_for_mode() -> void:
 		return
 	refresh_relay_status()
 	refresh_twitch_button()
+	load_obs_fields()
 	btn_primary.text = PRIMARY_RETURN_TEXT if RS.overlay_active else PRIMARY_START_TEXT
 	btn_primary.tooltip_text = "Saves the settings and returns to the running overlay." if RS.overlay_active \
 		else "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
@@ -139,8 +143,10 @@ func _on_btn_primary_pressed() -> void:
 ## reconnects a running relay), closes this window and enters overlay mode. The
 ## first time, that starts the overlay (RSMain._activate_overlay).
 func save_and_start() -> void:
-	# Written by the save below (one save for both fields).
+	# Written by the save below (one save for all of these fields).
 	_take_discord_url()
+	var obs_changed: bool = _take_obs_fields()
+	var was_active: bool = RS.overlay_active
 	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
 		apply_device_token()
 	else:
@@ -149,6 +155,11 @@ func save_and_start() -> void:
 	# (_on_visibility_changed_twitch_result). The call after is a no-op safety net.
 	RS.enter_overlay_mode()
 	clear_twitch_result()
+	# "Save & Return" with new OBS settings: reconnect with them (only while a
+	# Turn Stream Off toggle is on). The first Start connects in
+	# RSMain._start_sources.
+	if was_active and obs_changed:
+		RS.no_obs_ws.sync_turn_stream_off_connection(true)
 
 
 ## X while the overlay is running: what was not saved is dropped. The device
@@ -157,6 +168,7 @@ func save_and_start() -> void:
 func discard_unsaved() -> void:
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
+	load_obs_fields()
 #endregion
 
 
@@ -889,8 +901,9 @@ func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 #region Effects volume (RSSfx)
 # One row right below the goal unlock toggles, same rules as above (one setting
 # per row, minimum width well under ~400 px). Called from start() right after
-# _build_goal_unlock_controls(), before fit_to_content() measures the height.
-# The slider scales the Effects bus only (RSSfx.set_effects_volume); the
+# _build_turn_stream_off_controls() (so this row lands between the goal unlock
+# toggles and the Turn Stream Off rows), before fit_to_content() measures the
+# height. The slider scales the Effects bus only (RSSfx.set_effects_volume); the
 # Notifications bus (chat and follow / raid / sub alert sounds) stays at full
 # volume. Like the toggles: applied at once and saved by the debounced autosave.
 const EFFECTS_VOLUME_LABEL := "Effects volume"
@@ -952,4 +965,196 @@ func _on_sl_effects_volume_changed(value: float) -> void:
 	RSSfx.set_effects_volume(pct)
 	lb_effects_volume_value.text = effects_volume_text(pct)
 	RS.mark_settings_dirty()
+#endregion
+
+
+#region Turn Stream Off (OBS)
+# Built in code below the goal unlock toggles (the Effects volume row, built
+# right after, goes in between), before fit_to_content()
+# measures the window (start()), so every control exists before the window is
+# first shown. Same row rules as above (one setting per row, short texts).
+# - Two opt-in toggles, both off by default (RSSettings
+#   turn_stream_off_power_up_enabled / shut_down_stream_reward_enabled). Like
+#   the other toggles they write RS.settings at once (debounced save), and
+#   connect or disconnect OBS once the overlay runs
+#   (NoOBSWS.sync_turn_stream_off_connection).
+# - The OBS WebSocket host, port and password (RSSettings obs_websocket_url /
+#   _port / _password) sit in a drawer, collapsed by default and again whenever
+#   the window is hidden; btn_obs_drawer opens and closes it. Committed like
+#   the device token: Enter in a field, or the primary button; X while running
+#   drops an unsaved edit. The password field is secret (dots, no reveal).
+# Fixed window size: the drawer opens inside the scroll container (scr_config)
+# that already wraps the content. The window itself has wrap_controls off, so a
+# taller content never resizes it: the content scrolls instead (a vertical
+# scrollbar may appear; every row's width already leaves room for it). Nothing
+# here calls a resize (smoke checks config_obs_drawer and config_shown_once).
+const OBS_DRAWER_CLOSED_TEXT := "+ OBS WebSocket (for Turn Stream Off)"
+const OBS_DRAWER_OPEN_TEXT := "- OBS WebSocket (for Turn Stream Off)"
+var ck_turn_stream_off_power_up: CheckButton
+var ck_shut_down_stream_reward: CheckButton
+var btn_obs_drawer: Button
+## The drawer body (hidden = collapsed).
+var gc_obs: GridContainer
+var ln_obs_host: LineEdit
+var ln_obs_port: LineEdit
+var ln_obs_password: LineEdit
+
+
+func _build_turn_stream_off_controls() -> void:
+	if ck_turn_stream_off_power_up != null:
+		return
+	var row_after := ck_goal_unlock_thanks
+	var vb := row_after.get_parent() as Container
+	var at: int = row_after.get_index() + 1
+
+	var hs := HSeparator.new()
+	hs.name = &"hs_turn_stream_off"
+
+	ck_turn_stream_off_power_up = CheckButton.new()
+	ck_turn_stream_off_power_up.name = &"ck_turn_stream_off_power_up"
+	ck_turn_stream_off_power_up.text = "\"%s\" Power-up" % RSCustom.TURN_STREAM_OFF_POWER_UP
+	ck_turn_stream_off_power_up.tooltip_text = "The \"%s\" Power-up (Bits): a %d s countdown with no cancel, then OBS stops the stream. Off: the Power-up does nothing. Needs the OBS WebSocket settings." % [
+		RSCustom.TURN_STREAM_OFF_POWER_UP, int(RSAlertOverlay.DURATION)]
+	ck_turn_stream_off_power_up.set_pressed_no_signal(RS.settings.turn_stream_off_power_up_enabled)
+	ck_turn_stream_off_power_up.toggled.connect(_on_ck_turn_stream_off_power_up_toggled)
+
+	ck_shut_down_stream_reward = CheckButton.new()
+	ck_shut_down_stream_reward.name = &"ck_shut_down_stream_reward"
+	ck_shut_down_stream_reward.text = "\"%s\" reward" % RSCustom.SHUT_DOWN_STREAM_REWARD
+	ck_shut_down_stream_reward.tooltip_text = "The \"%s\" channel-point reward: a %d s countdown with no cancel, then OBS stops the stream. Off: the reward does nothing." % [
+		RSCustom.SHUT_DOWN_STREAM_REWARD, int(RSAlertOverlay.DURATION)]
+	ck_shut_down_stream_reward.set_pressed_no_signal(RS.settings.shut_down_stream_reward_enabled)
+	ck_shut_down_stream_reward.toggled.connect(_on_ck_shut_down_stream_reward_toggled)
+
+	btn_obs_drawer = Button.new()
+	btn_obs_drawer.name = &"btn_obs_drawer"
+	btn_obs_drawer.toggle_mode = true
+	btn_obs_drawer.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn_obs_drawer.clip_text = true
+	btn_obs_drawer.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn_obs_drawer.text = OBS_DRAWER_CLOSED_TEXT
+	btn_obs_drawer.tooltip_text = "Shows or hides the OBS WebSocket connection settings (OBS: Tools > WebSocket Server Settings)."
+	btn_obs_drawer.toggled.connect(_on_btn_obs_drawer_toggled)
+
+	gc_obs = GridContainer.new()
+	gc_obs.name = &"gc_obs"
+	gc_obs.columns = 2
+	gc_obs.add_theme_constant_override(&"h_separation", 8)
+	gc_obs.add_theme_constant_override(&"v_separation", 8)
+	gc_obs.visible = false
+	ln_obs_host = _obs_field(&"ln_obs_host", "localhost", "OBS WebSocket host, e.g. localhost or 127.0.0.1. Enter or the primary button saves it.")
+	ln_obs_port = _obs_field(&"ln_obs_port", "4455", "OBS WebSocket port (1-65535). Enter or the primary button saves it.")
+	ln_obs_password = _obs_field(&"ln_obs_password", "Server password", "OBS WebSocket server password. Never shown in clear. Enter or the primary button saves it.")
+	ln_obs_password.secret = true
+	ln_obs_password.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_PASSWORD
+	gc_obs.add_child(_thanks_caption("Host"))
+	gc_obs.add_child(ln_obs_host)
+	gc_obs.add_child(_thanks_caption("Port"))
+	gc_obs.add_child(ln_obs_port)
+	gc_obs.add_child(_thanks_caption("Password"))
+	gc_obs.add_child(ln_obs_password)
+	load_obs_fields()
+
+	for n: Control in [hs, ck_turn_stream_off_power_up, ck_shut_down_stream_reward, btn_obs_drawer, gc_obs]:
+		vb.add_child(n)
+		vb.move_child(n, at)
+		at += 1
+	# Collapsed again whenever the window is hidden: closed each time it shows.
+	visibility_changed.connect(_on_visibility_changed_obs_drawer)
+
+
+func _obs_field(node_name: StringName, placeholder: String, tooltip: String) -> LineEdit:
+	var ln := LineEdit.new()
+	ln.name = node_name
+	ln.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ln.placeholder_text = placeholder
+	ln.tooltip_text = tooltip
+	ln.caret_blink = true
+	ln.text_submitted.connect(func(_t: String) -> void: apply_obs_fields())
+	return ln
+
+
+## True while the OBS drawer is open.
+func is_obs_drawer_open() -> bool:
+	return gc_obs != null and gc_obs.visible
+
+
+## Opens or closes the drawer (same as clicking btn_obs_drawer).
+func set_obs_drawer_open(open: bool) -> void:
+	if btn_obs_drawer == null:
+		return
+	if btn_obs_drawer.button_pressed != open:
+		btn_obs_drawer.button_pressed = open # emits toggled
+	else:
+		_on_btn_obs_drawer_toggled(open)
+
+
+func _on_btn_obs_drawer_toggled(toggled_on: bool) -> void:
+	gc_obs.visible = toggled_on
+	btn_obs_drawer.text = OBS_DRAWER_OPEN_TEXT if toggled_on else OBS_DRAWER_CLOSED_TEXT
+
+
+func _on_visibility_changed_obs_drawer() -> void:
+	if not visible:
+		set_obs_drawer_open(false)
+
+
+## Fills the OBS fields from RS.settings (port 0 = unset shows the placeholder).
+func load_obs_fields() -> void:
+	if ln_obs_host == null:
+		return
+	ln_obs_host.text = RS.settings.obs_websocket_url
+	ln_obs_port.text = str(RS.settings.obs_websocket_port) if RS.settings.obs_websocket_port > 0 else ""
+	ln_obs_password.text = RS.settings.obs_websocket_password
+
+
+## Enter in an OBS field: saves the three fields now and, once the overlay
+## runs, reconnects OBS with them (only while a Turn Stream Off toggle is on).
+func apply_obs_fields() -> void:
+	var changed: bool = _take_obs_fields()
+	RS.save_settings()
+	if changed and RS.overlay_active:
+		RS.no_obs_ws.sync_turn_stream_off_connection(true)
+
+
+## Copies the OBS fields into RS.settings (no save). The host is trimmed; a
+## port that is not 1-65535 keeps the saved one (the field shows it again);
+## blank port = unset (0). True when a setting changed.
+func _take_obs_fields() -> bool:
+	if ln_obs_host == null:
+		return false
+	var s: RSSettings = RS.settings
+	var changed := false
+	var host: String = ln_obs_host.text.strip_edges()
+	if ln_obs_host.text != host:
+		ln_obs_host.text = host
+	if host != s.obs_websocket_url:
+		s.obs_websocket_url = host
+		changed = true
+	var port_text: String = ln_obs_port.text.strip_edges()
+	var port: int = s.obs_websocket_port
+	if port_text.is_empty():
+		port = 0
+	elif port_text.is_valid_int() and int(port_text) >= 1 and int(port_text) <= 65535:
+		port = int(port_text)
+	ln_obs_port.text = str(port) if port > 0 else ""
+	if port != s.obs_websocket_port:
+		s.obs_websocket_port = port
+		changed = true
+	if ln_obs_password.text != s.obs_websocket_password:
+		s.obs_websocket_password = ln_obs_password.text
+		changed = true
+	return changed
+
+
+func _on_ck_turn_stream_off_power_up_toggled(toggled_on: bool) -> void:
+	RS.settings.turn_stream_off_power_up_enabled = toggled_on
+	RS.mark_settings_dirty()
+	RS.no_obs_ws.sync_turn_stream_off_connection()
+
+
+func _on_ck_shut_down_stream_reward_toggled(toggled_on: bool) -> void:
+	RS.settings.shut_down_stream_reward_enabled = toggled_on
+	RS.mark_settings_dirty()
+	RS.no_obs_ws.sync_turn_stream_off_connection()
 #endregion

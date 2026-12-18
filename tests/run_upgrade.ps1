@@ -12,6 +12,9 @@
                          dummy values) survives boot, a debounced save and a
                          close-request save; a second boot loads what was saved
                          (Effects volume included)
+    upgrade_turn_stream_off  same with tests\fixtures\upgrade_v2's settings.tres (the
+                         Turn Stream Off Power-up toggle under its pre-rename key):
+                         migrated to the new key, OBS fields and reward toggle kept
     upgrade_corrupt      settings.tres is garbage: kept byte-identical, one backup
                          copy, saves refused, config window warning
     upgrade_wrong_type   same with a valid Gradient resource
@@ -34,7 +37,7 @@ param([string]$Godot = "", [string]$Case = "")
 
 $ErrorActionPreference = "Stop"
 
-$Cases = @("upgrade_preserve", "upgrade_corrupt", "upgrade_wrong_type", "stale_cache_dry_run")
+$Cases = @("upgrade_preserve", "upgrade_turn_stream_off", "upgrade_corrupt","upgrade_wrong_type", "stale_cache_dry_run")
 if (-not $Godot -or -not (Test-Path -PathType Leaf $Godot) -or -not ($Cases -contains $Case)) {
     Write-Host "usage: tests\run_upgrade.ps1 GODOT CASE   (CASE: $($Cases -join ', '))"
     exit 2
@@ -46,6 +49,8 @@ if (Test-Path (Join-Path $Repo "nivek_relay.env")) {
     exit 2
 }
 $Fixture = Join-Path $Repo "tests\fixtures\upgrade_v1"
+# upgrade_turn_stream_off: only its settings.tres differs (user files from upgrade_v1).
+$FixtureV2 = Join-Path $Repo "tests\fixtures\upgrade_v2"
 $Scene = "res://tests/upgrade_check.tscn"
 $Timeout = if ($env:SMOKE_TIMEOUT) { [int]$env:SMOKE_TIMEOUT } else { 90 }
 $StripClasses = @("RSGoalUnlock", "RSThanks") # sorted, as RSBoot prints them
@@ -209,8 +214,21 @@ try {
     Write-Host "run_upgrade: log=$Log"
 
     switch ($Case) {
-        "upgrade_preserve" {
-            $rc = Boot-Case (Join-Path $Fixture "data\settings.tres") "preserve"
+        { $_ -in @("upgrade_preserve", "upgrade_turn_stream_off") } {
+            $migrate = $Case -eq "upgrade_turn_stream_off"
+            $src = if ($migrate) { Join-Path $FixtureV2 "data\settings.tres" } else { Join-Path $Fixture "data\settings.tres" }
+            $rc = Boot-Case $src $(if ($migrate) { "turn_stream_off_migrate" } else { "preserve" })
+            if ($rc -eq 0 -and $migrate) {
+                # The pre-rename key's value is saved under the new key; the old key
+                # is gone; the OBS fields and the reward toggle are kept.
+                $text = Get-Content -Raw -LiteralPath (Join-Path $SettingsDir "settings.tres")
+                foreach ($l in @('turn_stream_off_power_up_enabled = true', 'shut_down_stream_reward_enabled = true',
+                        'obs_websocket_url = "ws://127.0.0.1"', 'obs_websocket_port = 4466',
+                        'obs_websocket_password = "fixture-obs-password-not-real"')) {
+                    if (-not $text.Contains($l)) { Fail "saved settings.tres lacks: $(($l -split ' =')[0])" }
+                }
+                if ($text -match '(?m)^stream_blackout_bits_enabled') { Fail "saved settings.tres still holds the old key" }
+            }
             if ($rc -eq 0) {
                 $f = Join-Path $SettingsDir "settings.tres"
                 if ((Sha $f) -eq $Before[$f]) { Fail "settings.tres was not rewritten" }
@@ -225,17 +243,21 @@ try {
                 }
                 # Second boot on that data (nothing restaged): upgrade_check.gd's
                 # "restart" case, the saved values and the Effects volume loaded.
-                $env:RSO_UPGRADE_CASE = "restart"
-                $start = (Log-Lines).Count
-                $rc = Invoke-Watchdog @("--headless", "--path", $Repo, $Scene) $Timeout
-                if ($rc -ne 124) {
-                    $lines = Log-Lines | Select-Object -Skip $start
-                    if (-not ($lines | Where-Object { $_.TrimEnd() -eq "UPGRADE_OK" })) { Fail "restart boot: UPGRADE_OK not found, godot exit code $rc" }
-                    if ($rc -ne 0) { Fail "restart boot: UPGRADE_OK printed but godot exited $rc" }
-                    $errs = @($lines | Where-Object { $_ -match 'SCRIPT ERROR' })
-                    if ($errs.Count -gt 0) { $errs | Select-Object -First 5 | ForEach-Object { Write-Host $_ }; Fail "SCRIPT ERROR in the restart boot" }
-                    Check-UserFiles
-                    if (-not (Get-Content -Raw -LiteralPath $f).Contains('effects_volume_percent = 37')) { Fail "settings.tres lost the Effects volume after the restart boot" }
+                # upgrade_preserve only (as in run_upgrade.sh): "restart" compares
+                # against the upgrade_v1 fixture.
+                if (-not $migrate) {
+                    $env:RSO_UPGRADE_CASE = "restart"
+                    $start = (Log-Lines).Count
+                    $rc = Invoke-Watchdog @("--headless", "--path", $Repo, $Scene) $Timeout
+                    if ($rc -ne 124) {
+                        $lines = Log-Lines | Select-Object -Skip $start
+                        if (-not ($lines | Where-Object { $_.TrimEnd() -eq "UPGRADE_OK" })) { Fail "restart boot: UPGRADE_OK not found, godot exit code $rc" }
+                        if ($rc -ne 0) { Fail "restart boot: UPGRADE_OK printed but godot exited $rc" }
+                        $errs = @($lines | Where-Object { $_ -match 'SCRIPT ERROR' })
+                        if ($errs.Count -gt 0) { $errs | Select-Object -First 5 | ForEach-Object { Write-Host $_ }; Fail "SCRIPT ERROR in the restart boot" }
+                        Check-UserFiles
+                        if (-not (Get-Content -Raw -LiteralPath $f).Contains('effects_volume_percent = 37')) { Fail "settings.tres lost the Effects volume after the restart boot" }
+                    }
                 }
             }
         }

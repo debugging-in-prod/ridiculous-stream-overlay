@@ -166,9 +166,65 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 # no-OBS-ws settings
 @export var obs_use_module := true
 @export var obs_autoconnect : bool
+## OBS WebSocket (v5) host, e.g. "localhost", "127.0.0.1" or "ws://127.0.0.1"
+## (NoOBSWS.obs_url adds "ws://" when no scheme is given). Set in the config
+## window's "OBS WebSocket" drawer. Only used for Turn Stream Off below.
 @export var obs_websocket_url : String
 @export var obs_websocket_port : int
+## Never logged or shown in clear: the config window's field is secret.
 @export var obs_websocket_password : String
+
+# Turn Stream Off: ends the stream through OBS (StopStream) after the 10 s
+# countdown banner (RSAlertOverlay.initialize_stop_streaming, no cancel). Two
+# separate opt-ins, both off by default; NoOBSWS only connects while at least
+# one is on (NoOBSWS.turn_stream_off_wanted). A settings.tres written before
+# these existed has no key for them and loads them as false.
+## The custom Power-up "Turn Stream Off" (RSCustom.TURN_STREAM_OFF_POWER_UP)
+## via the nivek relay. Only fresh live events can fire it.
+## Renamed from an earlier key (LEGACY_RENAMED_KEYS): an older settings.tres
+## that holds the old key loads its value into this one (see _set).
+@export var turn_stream_off_power_up_enabled := false:
+	set(value):
+		turn_stream_off_power_up_enabled = value
+		_explicit_keys[&"turn_stream_off_power_up_enabled"] = true
+## Channel-point reward "Shut down stream" (RSCustom.SHUT_DOWN_STREAM_REWARD).
+## Gated by this toggle only (not kevin_channel_extras).
+@export var shut_down_stream_reward_enabled := false
+
+## Settings keys renamed in a later release: old key -> new key. An older
+## settings.tres still holds the old key; on load _set() copies its value into
+## the new property (no reset), unless the file also holds the new key (the new
+## key wins). Only exported properties are saved, so the next save writes the
+## new key and drops the old one. RSMain.load_settings schedules that save when
+## migrated_keys is not empty.
+## - stream_blackout_bits_enabled: the "Turn Stream Off" Power-up toggle, before
+##   the feature was renamed (tests: upgrade_turn_stream_off, smoke
+##   settings_turn_stream_off_migration).
+const LEGACY_RENAMED_KEYS := {
+	&"stream_blackout_bits_enabled": &"turn_stream_off_power_up_enabled",
+}
+## Old keys that were found on load and migrated (names only).
+var migrated_keys: PackedStringArray = []
+# New keys set on this instance (by the loader or code), so a legacy key never
+# overwrites a value the file already holds under the new name.
+var _explicit_keys: Dictionary = {}
+
+
+# Called by the resource loader (Object.set) for properties the script doesn't
+# declare, i.e. old keys. Unknown keys other than LEGACY_RENAMED_KEYS are still
+# ignored (retired keys, see max_messages_in_chat above).
+func _set(property: StringName, value: Variant) -> bool:
+	if not LEGACY_RENAMED_KEYS.has(property):
+		return false
+	var new_key: StringName = LEGACY_RENAMED_KEYS[property]
+	if not _explicit_keys.has(new_key):
+		set(new_key, value)
+		# set() went through the setter: clear the mark so a later new key in the
+		# same file still wins over this legacy value.
+		_explicit_keys.erase(new_key)
+	if not migrated_keys.has(String(property)):
+		migrated_keys.append(String(property))
+	return true
 
 # Nivek overlay relay (durable cheer feed). Leave blank to keep cheers on the
 # direct-Twitch path. When both are set, RSNivekRelay becomes the cheer source.

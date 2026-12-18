@@ -219,8 +219,8 @@ prefer the wrapper.
 ### Verification sequence on a Linux test machine
 
 `tests/verify_isolation.sh` runs `isolation_check`, `laser_stress` and the
-smoke suite in that order, each through `tests/run_smoke.sh`, then the six
-upgrade and stale-cache cases through `tests/run_upgrade.sh` (steps 04-09, see
+smoke suite in that order, each through `tests/run_smoke.sh`, then the seven
+upgrade and stale-cache cases through `tests/run_upgrade.sh` (steps 04-10, see
 [below](#upgrade-and-stale-import-cache-tests)), and stops at the first
 failure. Use it on a machine other than co1n, from a fresh clone:
 
@@ -251,7 +251,7 @@ What it adds on top of the wrapper:
   own checks.
 - Writes one log per step (`00-godot-version.log`, `01-isolation_check.log`,
   `02-laser_stress.log`, `03-smoke_all.log`, `04-upgrade_preserve.log` ...
-  `09-stale_cache_no_godot.log`) to a new temp dir, or to `VERIFY_LOG_DIR` if
+  `10-stale_cache_no_godot.log`) to a new temp dir, or to `VERIFY_LOG_DIR` if
   set (must be empty). It ends with a summary: commit, Godot version, platform
   and each step's result. Exit code is 0 only if all nine steps pass;
   otherwise nonzero, and later steps are not run.
@@ -313,18 +313,22 @@ pointing at a separate data folder whose path has a space (the split layout),
 copies it in before Godot starts. Nothing is blanked in memory: the fixture's
 empty `redirect_url` stops `RSTwitcher.start()` and its empty
 `nivek_relay_url` keeps the relay disabled; the scene pins the relay's
-`nivek_relay.env` cache empty.
+`nivek_relay.env` cache empty. `tests/fixtures/upgrade_v2/` holds only a
+`settings.tres` (the `upgrade_v1` one plus the pre-rename Turn Stream Off keys,
+see its README) for `upgrade_turn_stream_off`; its other user files come from
+`upgrade_v1`.
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
-| 05 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
-| 06 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 05. |
-| 07 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
-| 08 | `stale_cache_repair` | Same scratch copy plus the fixture, real run (watchdog `UPGRADE_REPAIR_TIMEOUT`, default 300 s). RSBoot imports and restarts; the restarted process runs in its own session but keeps the stdout pipe, so the wrapper sees both. | In order: the decision line, `RSBOOT import exit=`, `RSBOOT repaired: restarting`, `RSBOOT ok ... after_repair=1`, `UPGRADE_OK`; first process exit 0; no `SCRIPT ERROR` from the `RSBOOT ok ... after_repair=1` line on; the classes are back in the cache; the 04 file checks. Non-editor build: exit 3, the error text, RS never started. |
-| 09 | `stale_cache_no_godot` | Like 08 with `.godot/` removed from the copy, so the repair is a full import (watchdog `UPGRADE_NO_GODOT_TIMEOUT`, default 900 s). | As 08; the decision line lists the stripped classes and `RSMain` among many. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and `shut_down_stream_reward_enabled = true`; the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the reward toggle stays true, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The wrapper also greps the saved file for the new key, the reward toggle and the three OBS lines, and that the old key is gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
+| 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
+| 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
+| 08 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
+| 09 | `stale_cache_repair` | Same scratch copy plus the fixture, real run (watchdog `UPGRADE_REPAIR_TIMEOUT`, default 300 s). RSBoot imports and restarts; the restarted process runs in its own session but keeps the stdout pipe, so the wrapper sees both. | In order: the decision line, `RSBOOT import exit=`, `RSBOOT repaired: restarting`, `RSBOOT ok ... after_repair=1`, `UPGRADE_OK`; first process exit 0; no `SCRIPT ERROR` from the `RSBOOT ok ... after_repair=1` line on; the classes are back in the cache; the 04 file checks. Non-editor build: exit 3, the error text, RS never started. |
+| 10 | `stale_cache_no_godot` | Like 09 with `.godot/` removed from the copy, so the repair is a full import (watchdog `UPGRADE_NO_GODOT_TIMEOUT`, default 900 s). | As 09; the decision line lists the stripped classes and `RSMain` among many. |
 
-In 08 and 09 the log shows `Parse Error: Identifier "RSThanks" not declared`
+In 09 and 10 the log shows `Parse Error: Identifier "RSThanks" not declared`
 and similar `SCRIPT ERROR` lines (e.g. `Invalid access to property or key ...`
 in `pnl_mods.gd`, `entry_beans.gd`, `pnl_user_stats.gd`) between
 `RSBOOT repaired: restarting` and `RSBOOT ok ... after_repair=1`. They come
@@ -344,7 +348,7 @@ tests/verify_isolation.sh /path/to/godot
 ```
 
 Windows: `tests\run_upgrade.ps1 GODOT CASE` runs `upgrade_preserve`,
-`upgrade_corrupt`, `upgrade_wrong_type` and `stale_cache_dry_run` the same way
+`upgrade_turn_stream_off`, `upgrade_corrupt`, `upgrade_wrong_type` and `stale_cache_dry_run` the same way
 (`APPDATA` isolation, not run yet). The repair cases are Linux only: on
 Windows the restarted process doesn't share the console output. By hand, in a
 scratch copy of the checkout with a stripped cache and a throwaway `APPDATA`,
@@ -481,6 +485,16 @@ data.
   drop the key and reload with the same values. `RS.settings` and
   `settings.tres` are not touched; the boot path on such a file is
   `upgrade_preserve`.
+- `settings_turn_stream_off_migration`: a temp `settings.tres` with the
+  Turn Stream Off Power-up toggle under its pre-rename key (=
+  true, see `RSSettings.LEGACY_RENAMED_KEYS`), the OBS fields and
+  `shut_down_stream_reward_enabled = true` loads with
+  `turn_stream_off_power_up_enabled` true, the old key in `migrated_keys`,
+  and the OBS fields and reward toggle unchanged; a save writes only the new
+  key (reloaded: still true). A file holding both keys keeps the new key's
+  value in either order; a file with neither loads false with nothing
+  migrated. `RS.settings` and `settings.tres` are not touched; the boot path
+  is `upgrade_turn_stream_off`.
 - `thanks_position_spelling`: the project uses the US spelling "center". The
   thanks position option reads "Bottom center" / "Lower right"; no text the
   config window shows (titles, labels, buttons, placeholders, tooltips, option
@@ -730,7 +744,8 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   that default and the checkbox.
 - `kevin_extras_off` then fires the gated triggers with the extras off: the
   `theyagich` `wb!` chat trigger, the rewards `Beer Nye!`, `smoke chirp` and
-  `Shut down stream`, the `jumpscare` power-up, and the `test_beans` /
+  `Shut down stream` (now off through its own toggle, see Turn Stream Off
+  below), the `jumpscare` power-up, and the `test_beans` /
   `jumpscare_woman` SKUs. It checks that nothing spawns, shows, plays or
   queues an alert. It also checks that the generic `fart` reward still plays.
   The `kiwi` trigger is deliberately not fired (it would open a browser).
@@ -738,7 +753,59 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   with the extras off. `_run` then sets `RS.settings.kevin_channel_extras = true` (in memory
   only) before `relay_extension_test_beans`. Every later check, including the
   jumpscare, `reward_smoke_chirp`, `reward_beer_nye` and
-  `reward_shut_down_stream_alert`, runs with the extras on. The slots checks
+  `reward_shut_down_stream_alert` (which also turns on its own toggle,
+  `shut_down_stream_reward_enabled`, and checks the bar has no visible cancel
+  button and a 10 s countdown), runs with the extras on.
+
+Turn Stream Off (`RSCustom` `Turn Stream Off` Power-up and `Shut down stream`
+reward, `NoOBSWS.sync_turn_stream_off_connection` / `stop_stream`, see
+[FEATURES.md](FEATURES.md#turn-stream-off-obs)). `_test_turn_stream_off` runs
+right after `reward_shut_down_stream_alert` against `FakeObsServer`, a fake OBS
+WebSocket v5 server written in GDScript inside `smoke_all.gd` (TCPServer on
+127.0.0.1, port chosen by the OS, `WebSocketPeer.accept_stream`; Hello with an
+authentication challenge + salt, Identify checked against the password, then
+Identified; requests recorded by `requestType` and answered). It never
+touches a real OBS and needs no Python. The countdown is shortened to 0.25 s
+(`RSAlertOverlay.stop_streaming_duration_override`; production 10 s) and
+NoOBSWS polls every frame during the block (`tick_freq` 0). Relay frames use
+nivek's real envelope: the time is the envelope `ts`, the payload has no
+`created_at`. The OBS
+fields go through the config window's drawer (`apply_obs_fields`) and are
+cleared again at the end; the NoOBSWS / RSCustom loggers are switched on
+(debug) for the block and restored.
+- `turn_stream_off_off_no_obs`: both toggles default off; nothing connected at
+  Start; setting the OBS fields connects nothing; a live `Turn Stream Off`
+  Power-up and a `Shut down stream` reward (with `kevin_channel_extras` on)
+  are refused by their gate (`turn_stream_off_ignored` +2).
+- `turn_stream_off_replay_stale_skipped`: Power-up toggle on (a click on the
+  checkbox: connects and authenticates). `Turn Stream Off` Power-ups replayed
+  after a simulated reconnect (fresh `ts` and 10 min old `ts`), one flagged
+  `backfill`, an old `ts`, no `ts` and an unparseable `ts` (6), and a stale
+  reward `redeemed_at` are all refused (`turn_stream_off_refused` +7): no
+  countdown, no `StopStream`.
+- `turn_stream_off_no_extension_sku`: Power-up toggle on, extras on: there is
+  no Extension entry for the feature (only the Power-up entry), live
+  Extension events with SKUs `turn_stream_off` / `Turn Stream Off` and
+  Power-ups titled `turn stream off`, `TURN STREAM OFF`, ` Turn Stream Off`,
+  `Turn Stream Off ` start nothing (exact, case-sensitive title).
+- `turn_stream_off_power_up_stop_stream`: a fresh live Power-up (envelope `ts`
+  only) shows the bar naming the redeemer and "they redeemed the Turn Stream
+  Off Power-up" (no buy/spend/purchase/donate wording), no visible (and
+  disabled) cancel button, Dario's sound, and `StopStream` reaches the fake
+  OBS; the same message id again is a `paid_seen` duplicate.
+- `turn_stream_off_overlap_one_countdown`: countdown 1.5 s for this check; a
+  second Power-up (new id) and a reward while the first bar is up start
+  nothing (`turn_stream_off_overlapping` +2, `turn_stream_off_started` +1):
+  one bar and exactly one `StopStream`.
+- `turn_stream_off_reward_stop_stream`: reward toggle on, Power-up toggle off,
+  `kevin_channel_extras` off: the connection stays, the reward shows the bar
+  without cancel and `StopStream` reaches the fake OBS.
+- `turn_stream_off_obs_disconnect`: both toggles off again closes the socket.
+- `turn_stream_off_no_secret_logged`: no printed or logged line holds the
+  password, the base64 secret or the Identify authentication string, the
+  capture did see the OBS lines, and no Identify was rejected.
+- `startup_before_start` also checks that no OBS socket exists and nothing
+  tried to connect before Start. The slots checks
   also run with the extras on; the widget doesn't depend on them.
 
 Viewer thanks banner (`RSThanks`, `RS.thanks`, see
@@ -1016,6 +1083,13 @@ the event consumers are not bound there yet.
   fits the window. The detail prints `grid_h` against `old_caption_layout_h`
   (token caption line + separation + token field), i.e. how much taller the
   window was created because of the field.
+- `config_obs_drawer` (runs right after `discord_url_config`, before Start):
+  the Turn Stream Off toggles exist and are off (also `RSSettings` defaults),
+  the "OBS WebSocket" drawer is collapsed by default, the password field is
+  `secret`, and opening then closing the drawer (`btn_obs_drawer` toggled, as
+  a click does) leaves the window size and `natural_height` unchanged with no
+  shown resize recorded (`config_shown_once` checks the whole run after it);
+  open, the content still fits the width.
 - `discord_url_old_settings`: a probe `settings.tres` in the smoke data dir
   written without `discord_url` (older format) loads with every value it holds
   and the default link; saved and re-read it keeps them all plus the new
