@@ -949,6 +949,40 @@ the event consumers are not bound there yet.
   and the default link; saved and re-read it keeps them all plus the new
   value. The real boot path is `upgrade_preserve` (`discord_url_default`,
   `discord_url_save_preserves`).
+- `effects_volume_config` (after `discord_url_old_settings`, before
+  `config_shown_once`, on the shown window): the row "Effects volume" (caption,
+  `sl_effects_volume` 0..100 step 1, readout `lb_effects_volume_value`) is in
+  the window at 100 % on a clean data dir; the buses Effects and Notifications
+  exist and send to Master, and the old runtime "SFX" bus is gone. The slider
+  goes to 50 % (Effects bus about -6.02 dB), 0 % (Effects muted at
+  `RSSfx.SILENT_DB`, never -inf) and 100 % (0 dB); at each step the setting and
+  the readout follow, the Notifications bus and Master are unchanged, the window
+  keeps its size and every visible Control keeps its rect. The 50 % value is
+  saved by the debounced autosave (flushed by the test) next to the other
+  values; 100 % is saved again at the end.
+- `effects_volume_tts`: `RSCustom.speak_tts` passes the Effects volume as the
+  `DisplayServer.tts_speak` volume (100/50/37/1 % -> 100/50/37/1) through
+  `RSCustom.tts_hook` (nothing spoken), and skips the call at 0 %;
+  `RSSfx.tts_volume` clamps to 0..100.
+- `audio_buses` (after the event alert checks): every AudioStreamPlayer(2D/3D)
+  and VideoStreamPlayer is on its bus. Notifications: `pnl_chat.tscn` `chat_msg`,
+  `pnl_notifications.tscn` `sfx_notif`, `msg_notification.tscn` `sfx`,
+  `rs_main.tscn` `sfx/event_alert` (the follow / raid / sub alert sound; `!d`
+  keeps `sfx/discord` on Effects). Everything else: Effects. Checked in every
+  `.tscn` that names a player type (SceneState: `bus` must be set explicitly),
+  in the whole live tree right after a chat notification is spawned, for
+  `RSSfx.make_player` / `spawn` and raw players added to the tree (moved to
+  Effects by RSMain's `node_added` hook, also from Master and the old "SFX"
+  name; one set to Notifications is kept), and in instances of the scenes the
+  overlay creates at runtime (grenade, wheel, alert overlay, chat
+  notification, beans-editor sfx entry, users panel).
+- Upgrade (`upgrade_preserve`): `effects_volume_default` (no key in the
+  fixture: 100 %, slider and buses applied), `effects_volume_saved` /
+  `effects_volume_kept` (slider moved to 37 % with the debounced save, still on
+  disk after the later saves), then a second boot on the same data (case
+  `restart`, nothing restaged) checks `restart_fixture_values`,
+  `restart_preserve_values` and `restart_effects_volume` (37 % loaded, Effects
+  bus applied at boot, Notifications at 0 dB).
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
   the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render

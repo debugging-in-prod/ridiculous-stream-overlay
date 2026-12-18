@@ -10,7 +10,8 @@
   output is captured). CASE is one of:
     upgrade_preserve     the previous release's user data (tests\fixtures\upgrade_v1,
                          dummy values) survives boot, a debounced save and a
-                         close-request save
+                         close-request save; a second boot loads what was saved
+                         (Effects volume included)
     upgrade_corrupt      settings.tres is garbage: kept byte-identical, one backup
                          copy, saves refused, config window warning
     upgrade_wrong_type   same with a valid Gradient resource
@@ -219,8 +220,22 @@ try {
                 $text = Get-Content -Raw -LiteralPath $f
                 foreach ($l in @('client_id = "fixture-client-id-not-real"', 'client_secret = "fixture-client-secret-not-real"',
                         'nivek_device_token = "fixture-device-token-not-real"', 'kevin_channel_extras = true', 'thanks_min_bits = 9',
-                        'discord_url = "https://discord.gg/fixtureUpgrade"')) {
+                        'discord_url = "https://discord.gg/fixtureUpgrade"', 'effects_volume_percent = 37')) {
                     if (-not $text.Contains($l)) { Fail "saved settings.tres lacks: $(($l -split ' =')[0])" }
+                }
+                # Second boot on that data (nothing restaged): upgrade_check.gd's
+                # "restart" case, the saved values and the Effects volume loaded.
+                $env:RSO_UPGRADE_CASE = "restart"
+                $start = (Log-Lines).Count
+                $rc = Invoke-Watchdog @("--headless", "--path", $Repo, $Scene) $Timeout
+                if ($rc -ne 124) {
+                    $lines = Log-Lines | Select-Object -Skip $start
+                    if (-not ($lines | Where-Object { $_.TrimEnd() -eq "UPGRADE_OK" })) { Fail "restart boot: UPGRADE_OK not found, godot exit code $rc" }
+                    if ($rc -ne 0) { Fail "restart boot: UPGRADE_OK printed but godot exited $rc" }
+                    $errs = @($lines | Where-Object { $_ -match 'SCRIPT ERROR' })
+                    if ($errs.Count -gt 0) { $errs | Select-Object -First 5 | ForEach-Object { Write-Host $_ }; Fail "SCRIPT ERROR in the restart boot" }
+                    Check-UserFiles
+                    if (-not (Get-Content -Raw -LiteralPath $f).Contains('effects_volume_percent = 37')) { Fail "settings.tres lost the Effects volume after the restart boot" }
                 }
             }
         }

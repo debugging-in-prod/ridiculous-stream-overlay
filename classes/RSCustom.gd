@@ -53,6 +53,10 @@ const DISCORD_REPLY_PREFIX := "Join Discord: "
 ## Test hook: when valid, discord() passes its chat reply here instead of
 ## sending it with RS.twitcher.chat (tests/smoke_all.gd, discord_command).
 var chat_hook: Callable = Callable()
+## Test hook: when valid, speak_tts() passes (text, voice_id, volume, pitch,
+## rate) here instead of calling DisplayServer.tts_speak (tests/smoke_all.gd,
+## effects_volume_tts).
+var tts_hook: Callable = Callable()
 const CHEER_LAYER := RSCheer.CHEER_LAYER
 const CHEER_GROUP := RSCheer.CHEER_GROUP
 const CHEER_DROP := RSCheer.CHEER_DROP
@@ -1289,8 +1293,25 @@ func tts(text: String, localization := "en_GB") -> void:
 		voice_id = voices.pick_random().id
 	else:
 		voice_id = voice_ids.pick_random()
-	DisplayServer.tts_speak(text, voice_id, 100, pitch, speed)
-	#DisplayServer.tts_speak(text, voice_id, 100)
+	speak_tts(text, voice_id, pitch, speed)
+
+
+## DisplayServer.tts_speak at the "Effects volume" (TTS skips the audio buses,
+## so the slider scales its 0..100 volume argument instead: RSSfx.tts_volume,
+## 100 at 100 %). At 0 % nothing is spoken: the call is skipped rather than
+## passing 0, whose meaning is up to each platform's TTS engine (Linux
+## speech-dispatcher maps 0..100 to its own -100..100 scale). Returns the volume
+## passed, or 0 when skipped.
+func speak_tts(text: String, voice_id: String, pitch: float = 1.0, rate: float = 1.0) -> int:
+	var volume: int = RSSfx.tts_volume()
+	if volume <= 0:
+		_log.i("TTS skipped: Effects volume is 0%")
+		return 0
+	if tts_hook.is_valid():
+		tts_hook.call(text, voice_id, volume, pitch, rate)
+	else:
+		DisplayServer.tts_speak(text, voice_id, volume, pitch, rate)
+	return volume
 
 
 func yag_welcome_back():
