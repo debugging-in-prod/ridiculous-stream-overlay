@@ -43,6 +43,18 @@ class_name RSGoalUnlock
 ## waves and shake pulses already running stop on the same conditions; the
 ## bundle's fire stops too (during a nuke it is left to the nuke's own fire).
 ## Snow already on (!snow) is left alone: not boosted, not hidden at the end.
+##
+## End cleanup: when the chaos bundle plays to its end, stop_now() clears its
+## visuals (as above) and clear_chaos_bodies() then frees every bean chaos mode
+## spawned (tagged CHAOS_BODY_GROUP) through RSPhysicsScene.clear_bodies, the
+## clearing part of the !nuke command (RSPhysicsScene.nuke) without its sounds,
+## fire or is_nuking lockout, so a chaos run queued right behind is never
+## blocked. Only chaos beans go: beans, names, grenades and the laser that were
+## on screen before (or spawned during) chaos mode stay. Repeated chaos runs
+## don't pile up beans. Gravity is not touched: zero-G finishes on its own ramp.
+## stop_now() alone (watchdog, queue abort) does not free beans; beans an
+## aborted run left keep the tag and go at the next chaos run's end. The
+## generic celebration spawns no bodies and frees none.
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSGoalUnlock")
 
@@ -120,6 +132,8 @@ const SPEED_LINES_ANIM_SPEED := 16.0
 const SPEED_LINES_NOISE_SIZE := 512
 const SPEED_LINES_NOISE_FREQ := 0.08
 const GOAL_UNLOCK_GROUP := &"rs_goal_unlock"
+## Group of the beans chaos mode spawns (freed by clear_chaos_bodies at its end).
+const CHAOS_BODY_GROUP := &"rs_chaos_beans"
 # Below the goal bar (99) and every transient effect, so the HUD stays readable.
 const SPEED_LINES_LAYER := 98
 const SPEED_LINES_FADE_S := 0.3
@@ -164,6 +178,8 @@ var last_skipped := PackedStringArray()
 var last_wave_sizes := PackedInt32Array()
 var last_beans_spawned := 0
 var last_shake_pulses := 0
+## Beans the last chaos end cleanup freed (clear_chaos_bodies).
+var last_beans_cleared := 0
 
 var _gen := 0
 var _speed_layer: CanvasLayer
@@ -287,10 +303,23 @@ func speed_lines_rect() -> ColorRect:
 ## Stops what a bundle left on screen (speed lines, its snow and snow boost, its
 ## bottom fire) and makes a running bundle's coroutine, bean waves and shake
 ## pulses return quietly. Also the queue's abort hook. Zero-G already started
-## finishes on its own schedule (gravity back 5 s after its end).
+## finishes on its own schedule (gravity back 5 s after its end). Does not free
+## chaos beans (only a chaos bundle's end does, clear_chaos_bodies).
 func stop_now() -> void:
 	_gen += 1
 	_end_visuals()
+
+
+## Frees every bean chaos mode spawned (CHAOS_BODY_GROUP) through
+## RSPhysicsScene.clear_bodies: silent, instant, no is_nuking. Other bodies and
+## the laser stay; gravity is not touched. Called at the end of a chaos bundle
+## that played to its end. Returns the number freed (obj_count drops at the end
+## of the frame, when they leave the tree).
+func clear_chaos_bodies() -> int:
+	var ps: RSPhysicsScene = RS.physic_scene
+	if not is_instance_valid(ps):
+		return 0
+	return ps.clear_bodies(CHAOS_BODY_GROUP)
 
 
 ## Waves in CHAOS_PLAN (one per STEP_BEANS entry).
@@ -347,6 +376,7 @@ func _chaos() -> void:
 	last_wave_sizes = PackedInt32Array()
 	last_beans_spawned = 0
 	last_shake_pulses = 0
+	last_beans_cleared = 0
 	_beans_left = -1
 	_bean_waves_left = bean_waves()
 	var total := chaos_s()
@@ -367,8 +397,10 @@ func _chaos() -> void:
 			return
 	# Also ends bean waves / shake pulses still running (only at tiny scales).
 	stop_now()
-	_log.i("Chaos mode over (steps %s, skipped %s, beans %d in waves %s, shake impulses %d)" % [
-		last_steps, last_skipped, last_beans_spawned, last_wave_sizes, last_shake_pulses])
+	# End cleanup: chaos mode's own beans go, nothing else (see the header).
+	last_beans_cleared = clear_chaos_bodies()
+	_log.i("Chaos mode over (steps %s, skipped %s, beans %d in waves %s, shake impulses %d, beans cleared %d)" % [
+		last_steps, last_skipped, last_beans_spawned, last_wave_sizes, last_shake_pulses, last_beans_cleared])
 	effect_finished.emit(KEY_CHAOS)
 
 
@@ -430,7 +462,8 @@ func _bean_wave(n: int, gen: int) -> void:
 		var ps: RSPhysicsScene = RS.physic_scene
 		if ps.obj_count >= ps.SHARD_BODIES_CAP:
 			return
-		ps.add_image_bodies(param) # one body (spawn_count 1), added right away
+		# One body (spawn_count 1), added right away, tagged for the end cleanup.
+		ps.add_image_bodies(param, null, null, null, CHAOS_BODY_GROUP)
 		last_beans_spawned += 1
 		await get_tree().create_timer(BEAN_GAP_S).timeout
 

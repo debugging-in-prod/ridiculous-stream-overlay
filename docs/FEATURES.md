@@ -476,7 +476,14 @@ The thanks Preview button is disabled until the overlay is started.
   and shakes already running stop on the same conditions, and so does the
   bundle's fire (during a nuke it is left to the nuke's own fire).
   `stop_now()` (end, watchdog) stops waves and shakes and removes speed lines,
-  snow, snow boost and fire; zero-G finishes on its own schedule. If the snow
+  snow, snow boost and fire; zero-G finishes on its own schedule. End
+  cleanup: when the bundle plays to its end, `clear_chaos_bodies()` frees
+  every bean it spawned (group `CHAOS_BODY_GROUP`) through
+  `RSPhysicsScene.clear_bodies`, the nuke's clearing part without its sounds,
+  fire or 10 s `is_nuking` lockout. Beans, names, grenades and the laser that
+  aren't chaos's stay, so repeated chaos runs don't pile up and nothing the
+  stream already had is wiped. `stop_now()` alone (watchdog, queue abort) frees
+  no beans; their tag stays, so the next chaos end frees them. If the snow
   is already on (`!snow`), the bundle leaves it alone (no boost). Not used:
   the laser (a 20 s sweep that shatters bodies into shards) and grenades
   (explosion sounds, destroy bodies). No screen shake, no sound of its own,
@@ -500,14 +507,15 @@ The thanks Preview button is disabled until the overlay is started.
 - Counters (read by tests): `unlocks`, `duplicates`, `accepted`,
   `suppressed`, `unknown_keys`, `chaos_runs`, `celebrations`,
   `thanks_credited`, `thanks_suppressed`, `last_steps`, `last_skipped`,
-  `last_wave_sizes`, `last_beans_spawned`, `last_shake_pulses`; signal
+  `last_wave_sizes`, `last_beans_spawned`, `last_shake_pulses`,
+  `last_beans_cleared`; signal
   `effect_finished(key)`. Test hooks: `seconds_scale`, `beans_override`
   (replaces the bean total), `play(effect_key)` (no once-per-goal guard, still
   gated), `stop_now()`, `is_busy()`, `is_speed_lines_showing()`,
   `is_snow_boosted()`, `is_fire_showing()`.
 - Headless: `goal_unlock_chaos`, `goal_unlock_chaos_stop`,
-  `goal_unlock_chaos_cap`, `goal_unlock_generic`, `goal_unlock_thanks`,
-  `goal_unlock_settings` (see [TESTING.md](TESTING.md)). By eye: the speed
+  `goal_unlock_chaos_cap`, `goal_unlock_chaos_cleanup`, `goal_unlock_generic`,
+  `goal_unlock_thanks`, `goal_unlock_settings` (see [TESTING.md](TESTING.md)). By eye: the speed
   lines, snow and fire look, and the physics load of chaos mode on a weak PC
   (and on Windows).
 

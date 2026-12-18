@@ -467,8 +467,11 @@ Work items:
     unlocked: <title>!". Sound: none of its own (decided). Settings
     `goal_unlock_effects_enabled`, `goal_unlock_thanks_enabled` (both on).
     Smoke: `goal_unlock_chaos`, `goal_unlock_chaos_stop`,
-    `goal_unlock_chaos_cap`, `goal_unlock_generic`, `goal_unlock_thanks`,
-    `goal_unlock_settings`.
+    `goal_unlock_chaos_cap`, `goal_unlock_chaos_cleanup`, `goal_unlock_generic`,
+    `goal_unlock_thanks`, `goal_unlock_settings`. End cleanup
+    (`feat/chaos-end-cleanup`): a chaos bundle that plays to its end frees its
+    own beans (`RSPhysicsScene.clear_bodies`, the nuke's clearing part, silent,
+    no `is_nuking` lockout); other bodies stay; no frame-rate guard (decided).
 
 ### M5: Copyright-safe content
 
