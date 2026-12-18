@@ -165,6 +165,18 @@ func _check_preserve() -> void:
 	_report("effects_volume_default", fx_default and _effects_volume_applied(100),
 		"fixture_has_key=%s effects_volume_percent=%s %s" % [expected.has("effects_volume_percent"),
 		RS.settings.effects_volume_percent, _effects_volume_state()])
+	# thanks_position is newer than the fixture format and not in it: the old
+	# file puts the banner at the default bottom_center, and the position option
+	# selects it under its US-spelled label. The stored value is the preset key
+	# (never the label text), so the label's spelling change needs no migration.
+	var opt := wc.opt_thanks_position
+	var thanks_default: bool = not expected.has("thanks_position") \
+		and RS.settings.thanks_position == RSThanks.PRESET_BOTTOM_CENTER \
+		and opt != null and opt.selected == RSThanks.PRESETS.find(RSThanks.PRESET_BOTTOM_CENTER) \
+		and opt.get_item_text(opt.selected) == "Bottom center"
+	_report("thanks_position_default", thanks_default, "fixture_has_key=%s thanks_position='%s' selected=%d label='%s'" % [
+		expected.has("thanks_position"), RS.settings.thanks_position, opt.selected if opt else -1,
+		opt.get_item_text(opt.selected) if opt and opt.selected >= 0 else ""])
 
 	var path := RSSettings.get_settings_filepath()
 	var saves0: int = loader.settings_saves_ok
@@ -214,6 +226,12 @@ func _check_preserve() -> void:
 	_report("effects_volume_kept", fx_kept, "effects_volume_percent on disk=%s" % [
 		str(after_discord.effects_volume_percent) if after_discord != null else "<no file>"])
 	_report("retired_keys_dropped_discord", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
+	# After all three saves the banner position read back from disk is still
+	# bottom_center (written or left at its default, either way the same place).
+	var pos_on_disk: String = after_discord.thanks_position if after_discord != null else "<not loaded>"
+	_report("thanks_position_save_preserves", pos_on_disk == RSThanks.PRESET_BOTTOM_CENTER \
+		and RS.settings.thanks_position == RSThanks.PRESET_BOTTOM_CENTER,
+		"on_disk='%s' in_memory='%s'" % [pos_on_disk, RS.settings.thanks_position])
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# All three saves above went through tmp + rename. Boot-time saves are not counted.
 	var saves: int = loader.settings_saves_ok - saves0

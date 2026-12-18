@@ -246,7 +246,7 @@ static func preset_or_default(preset: String) -> String:
 
 
 ## The banner box for a viewport of size vp: THANKS_SIZE (width capped to the
-## viewport minus both margins), THANKS_MARGIN above the bottom edge; centred
+## viewport minus both margins), THANKS_MARGIN above the bottom edge; centered
 ## (bottom_center) or THANKS_MARGIN from the right edge (lower_right).
 ## At 1920x1080: bottom_center (510, 912, 900, 120), lower_right
 ## (972, 912, 900, 120); y 912..1032, below the event alerts (y 80..440) and

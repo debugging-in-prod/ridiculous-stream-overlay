@@ -18,7 +18,12 @@ class_name RSGoalBar
 ## bar is not holding (e.g. after an overlay restart within nivek's 10 minute
 ## GoalStateUnlockedWindow) is stored and finishes that goal, but is never
 ## drawn: a completed bar only shows as the continuation of its unlock (issue
-## #59).
+## #59). The same goes for a replayed unlocked frame (goal / goal_unlocked, not
+## stale) for a goal this run never saw on a live or seq-0 frame (e.g. right
+## after a restart): stored and finished, never drawn, no hold, no moment. A goal
+## this run did see (live or seq-0) before a reconnect still shows its replayed
+## unlock (drawn and held, no unlock moment). Replayed frames never mark a goal
+## as seen. Active goals are drawn either way.
 ## The bar never shows before the first goal frame (no empty frame).
 ## A replayed frame older than REPLAY_STALE_S is stored but never drawn (no
 ## hold, no moment) and hides whatever the bar showed; an unlocked one is also
@@ -87,10 +92,13 @@ const PULSE_SCALE := 1.08
 ## Seconds an unlocked goal stays on screen at least before it fades out (also
 ## when no unlock effect runs). Longer while the unlock effect still plays.
 const UNLOCKED_HOLD_S := 6.0
-## Upper bound for the unlocked hold while waiting for the unlock effect: two
-## queued chaos bundles with their watchdog margin fit (RSGoalUnlock QUEUE_CAP,
-## CHAOS_S + WATCHDOG_MARGIN_S).
-const UNLOCKED_MAX_HOLD_S := 45.0
+## Upper bound for the unlocked hold while waiting for the unlock effect: the
+## worst case of RSGoalUnlock's queue, one running chaos bundle plus QUEUE_CAP
+## waiting ones, each up to its watchdog, with the gap between them:
+## (QUEUE_CAP + 1) * (CHAOS_S + WATCHDOG_MARGIN_S) + QUEUE_CAP * QUEUE_GAP_S
+## = 3 * (16 + 5) + 2 * 0.5 = 64 s. A plain literal (RSGoalUnlock already
+## references RSGoalBar); smoke check goal_bar_hold_cap keeps it in step.
+const UNLOCKED_MAX_HOLD_S := 64.0
 ## How often the unlocked hold checks whether the unlock effect is over.
 const EFFECT_POLL_S := 0.25
 ## A goal_unlocked whose server ts is older than this plays no unlock moment.
@@ -115,6 +123,10 @@ var stale_replays := 0
 ## nivek seq-0 state frames for an unlocked goal the bar was not holding:
 ## stored and finished, never drawn (no completed bar after a restart).
 var state_unlocked_skipped := 0
+## Replayed (not stale) unlocked frames for a goal this run never saw live or on
+## a seq-0 frame: stored and finished, never drawn (no completed bar after a
+## restart).
+var replay_unlocked_skipped := 0
 ## Tests only: > 0 replaces UNLOCKED_HOLD_S.
 var hold_override := 0.0
 
@@ -125,6 +137,9 @@ var _goal_stale := false
 # Goal ids that finished (unlocked and faded out, or cancelled): later frames
 # for them are ignored.
 var _finished_ids: Dictionary = {}
+# Goal ids this run accepted a live or seq-0 state frame for (never set by a
+# replayed frame). A replayed unlock for a goal not in here is not drawn.
+var _seen_ids := {}
 # Goal ids whose goal_unlocked was consumed (moment played or skipped).
 var _unlock_seen: Dictionary = {}
 # Goal id whose unlock moment played (its value text reads UNLOCKED_TEXT).
@@ -369,6 +384,11 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 		_goal["top_contributor"] = (data["top_contributor"] as Dictionary).duplicate()
 	_goal_stale = false
 	updates += 1
+	var replay := bool(meta.get("replay", false))
+	if not replay:
+		# Live or seq-0 frame: this run has seen the goal, so a later replayed
+		# unlock for it (after a reconnect) is drawn. Replays never count.
+		_seen_ids[id] = true
 	_log.i("Goal %d '%s': %d / %d (%s)" % [id, current_title(), current, target, status])
 	if status == STATUS_CANCELLED:
 		_finished_ids[id] = true
@@ -389,16 +409,25 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 		hide_now()
 		_log.i("Goal %d: replayed frame older than %.0f s, state stored, not drawn" % [id, REPLAY_STALE_S])
 		return true
-	if not force and status == STATUS_UNLOCKED and is_state_frame(meta) and _holding_id != id:
+	var state_frame := is_state_frame(meta)
+	if not force and status == STATUS_UNLOCKED and _holding_id != id \
+			and (state_frame or (replay and not _seen_ids.has(id))):
 		# nivek's seq-0 state frame (sent after every ready) still names a goal
 		# for 10 minutes after it unlocked. Unless the bar is holding that
 		# unlock right now, the completed goal is not drawn again (e.g. after an
 		# overlay restart, which forgets _finished_ids): done, hidden, stored.
-		state_unlocked_skipped += 1
+		# Same for a replayed unlock (younger than REPLAY_STALE_S) of a goal this
+		# run never saw live or on a seq-0 frame: its unlock happened while the
+		# overlay was not there to show it, so no late completed bar either.
+		if state_frame:
+			state_unlocked_skipped += 1
+			_log.i("Goal %d: state frame for an unlocked goal not on screen, finished, not drawn" % id)
+		else:
+			replay_unlocked_skipped += 1
+			_log.i("Goal %d: replayed unlock for a goal this run never saw, finished, not drawn" % id)
 		_finished_ids[id] = true
 		_cancel_hold()
 		hide_now()
-		_log.i("Goal %d: state frame for an unlocked goal not on screen, finished, not drawn" % id)
 		return true
 	if not force and not RS.settings.goal_bar_enabled:
 		suppressed += 1

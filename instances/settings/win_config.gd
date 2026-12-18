@@ -615,7 +615,7 @@ func _build_thanks_controls() -> void:
 	row_pos.name = &"hb_thanks_position"
 	opt_thanks_position = OptionButton.new()
 	opt_thanks_position.name = &"opt_thanks_position"
-	opt_thanks_position.add_item("Bottom centre")
+	opt_thanks_position.add_item("Bottom center")
 	opt_thanks_position.add_item("Lower right")
 	opt_thanks_position.select(maxi(RSThanks.PRESETS.find(RSThanks.preset_or_default(RS.settings.thanks_position)), 0))
 	opt_thanks_position.item_selected.connect(_on_opt_thanks_position_selected)
@@ -708,7 +708,7 @@ func scroll_viewport_width() -> float:
 
 ## Sizes the window to its content (natural_height), so a large screen shows no
 ## scrollbar, then RSUtl.fit_and_center_window_to_display shrinks it to the
-## usable area on a small display (scr scrolls the rest) and centres it.
+## usable area on a small display (scr scrolls the rest) and centers it.
 ## RSMain.start_everything calls it after start() and BEFORE the window is first
 ## shown, so the native window is created at this size (see _init). It works on
 ## the hidden window: containers don't lay out hidden children, but minimum

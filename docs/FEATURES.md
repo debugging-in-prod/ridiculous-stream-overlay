@@ -381,7 +381,13 @@ The thanks Preview button is disabled until the overlay is started.
 - Replay: goal frames before `ready` are held and only the newest state is
   applied at `ready` (same goal: highest `current`; else highest seq). A
   replayed `goal_unlocked` marks the goal done without the unlock moment.
-  A replayed frame whose server ts is older than 10 minutes
+  A replayed unlock (unlocked `goal` / `goal_unlocked`, not stale) for a goal
+  this run never saw on a live or seq-0 frame (e.g. right after an overlay
+  restart) is stored and finishes the goal but is not drawn: no hold, no
+  moment (counted in `replay_unlocked_skipped`). Replayed frames never mark a
+  goal as seen, so a goal shown live before a reconnect still shows its
+  replayed unlock (drawn and held, no moment). Active goals are drawn either
+  way. A replayed frame whose server ts is older than 10 minutes
   (`REPLAY_STALE_S`, nivek's `GoalStateUnlockedWindow`) is stored but never
   drawn (no hold, no moment, counted in `stale_replays`) and hides whatever
   the bar showed; turning the bar on again does not show it, and nivek's seq-0
@@ -401,7 +407,8 @@ The thanks Preview button is disabled until the overlay is started.
 - Unlock: `unlocked` fills the bar (gold), holds it for at least 6 s
   (`UNLOCKED_HOLD_S`) and for as long as the unlock effect still plays
   (`RSGoalUnlock.is_busy()`, polled every `EFFECT_POLL_S`, at most
-  `UNLOCKED_MAX_HOLD_S` 45 s), then fades it out, so the completed bar clears
+  `UNLOCKED_MAX_HOLD_S` 64 s, enough for one running and two waiting chaos
+  bundles at their watchdog, plus the gaps), then fades it out, so the completed bar clears
   right after the celebration (chaos mode: about 16.5 s). A live, fresh (ts at most 120 s old)
   `goal_unlocked` plays the unlock moment once per goal: a flash, a pulse and
   `UNLOCKED!`, and the signal `unlock_moment(effect_key)`. No sound and no
@@ -419,12 +426,15 @@ The thanks Preview button is disabled until the overlay is started.
   moment; frames still update the stored goal, so turning it on again shows
   the latest goal if it is still active.
 - Counters (read by tests): `shown`, `updates`, `ignored`, `unlock_moments`,
-  `suppressed` (frames while off), `stale_replays`, `state_unlocked_skipped`. Test hooks: `hold_override`, `hide_now()`,
+  `suppressed` (frames while off), `stale_replays`, `state_unlocked_skipped`,
+  `replay_unlocked_skipped`. Test hooks: `hold_override`, `hide_now()`,
   `preview(title, current, target, status)`, `is_showing()`,
   `current_title()`, `current_value()`, `current_target()`,
   `progress_ratio()`, `is_unlocked()`, `value_text()`.
 - Headless: `goal_bar_frames`, `goal_bar_unlock`, `goal_bar_replay_seq0`,
-  `goal_bar_settings`, `goal_bar_stale_replay`, `goal_bar_clear_on_unlock` (see [TESTING.md](TESTING.md)). By eye: the look on a
+  `goal_bar_settings`, `goal_bar_stale_replay`, `goal_bar_clear_on_unlock`,
+  `goal_bar_hold_cap`, `goal_bar_queued_unlock`,
+  `goal_bar_replay_unseen_unlocked` (see [TESTING.md](TESTING.md)). By eye: the look on a
   real overlay.
 
 ## Goal unlock effects and thanks (RSGoalUnlock)

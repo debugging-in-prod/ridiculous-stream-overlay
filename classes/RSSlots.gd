@@ -35,7 +35,7 @@ const SLOTS_CORNER_PX := 10.0
 const SLOTS_BORDER_PX := 2.0
 const SLOTS_GOLD_BORDER_PX := 3.0
 # Win only: a warm radial back-light behind the panel (SLOTS_GLOW_SPREAD times
-# the panel size, centred on it) and CPUParticles2D sparkles over it.
+# the panel size, centered on it) and CPUParticles2D sparkles over it.
 const SLOTS_GLOW_SPREAD := 1.6
 const SLOTS_GLOW_COLOR := Color("ffbf3a")
 const SLOTS_SPARKLE_AMOUNT := 40
@@ -571,7 +571,7 @@ static func slots_amount_text(amount: int, unit: String) -> String:
 	return "+%d %s" % [amount, unit]
 
 
-## How far the win back-light (SLOTS_GLOW_SPREAD times the panel, centred on
+## How far the win back-light (SLOTS_GLOW_SPREAD times the panel, centered on
 ## it) reaches past each edge of the panel, at fit 1: (144, 64.8) px with the
 ## defaults.
 static func slots_glow_overflow() -> Vector2:
@@ -663,7 +663,7 @@ func _slots_strip(n: int, last: String) -> PackedStringArray:
 	return out
 
 
-## Small centred label, outlined like the event alerts, click-through.
+## Small centered label, outlined like the event alerts, click-through.
 func _slots_label(node_name: String, text: String, font_size: int, color: Color) -> Label:
 	var lb := Label.new()
 	lb.name = node_name
@@ -725,7 +725,7 @@ static func _slots_radial(px: int, offsets: PackedFloat32Array, colors: PackedCo
 
 
 ## Win back-light "slots_glow": a warm radial glow SLOTS_GLOW_SPREAD times the
-## panel size, centred on it and drawn behind it (show_behind_parent). Starts
+## panel size, centered on it and drawn behind it (show_behind_parent). Starts
 ## transparent; the win timeline pulses it. The panel is placed with
 ## slots_inset() so the whole glow stays on screen.
 func _slots_backlight() -> TextureRect:
@@ -788,7 +788,7 @@ func _slots_sparkles() -> CPUParticles2D:
 
 
 ## One reel of the slots widget: a clipped dark cell that scrolls a strip of
-## symbols downwards (`scroll` counts symbols; strip[i] is centred when
+## symbols downwards (`scroll` counts symbols; strip[i] is centered when
 ## scroll == i). Symbols are drawn from primitives and the fallback font, so
 ## nothing depends on emoji fonts or image files (same on Windows and Linux).
 class SlotsReel extends Control:
@@ -810,7 +810,7 @@ class SlotsReel extends Control:
 		var f := scroll - float(i)
 		var c := size / 2.0
 		var s := minf(size.x, size.y) * 0.85
-		# The centred symbol moves down as scroll grows; the next comes from above.
+		# The centered symbol moves down as scroll grows; the next comes from above.
 		_draw_symbol(strip[posmod(i, strip.size())], c + Vector2(0.0, f * size.y), s)
 		_draw_symbol(strip[posmod(i + 1, strip.size())], c + Vector2(0.0, (f - 1.0) * size.y), s)
 
