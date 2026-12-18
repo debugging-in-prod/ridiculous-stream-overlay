@@ -162,6 +162,7 @@ popup/item_4/icon = SubResource("GradientTexture2D_req1k")
 popup/item_4/id = 4
 
 [node name="chat_msg" type="AudioStreamPlayer" parent="."]
+bus = &"Notifications"
 
 [node name="pnl_connect" parent="." instance=ExtResource("3_e1ino")]
 unique_name_in_owner = true

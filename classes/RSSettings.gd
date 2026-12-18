@@ -149,6 +149,13 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 ## Goal unlock thank-you banner (RSGoalUnlock -> RSThanks.credit_goal): names
 ## the top contributor, or thanks chat. Also needs thanks_enabled.
 @export var goal_unlock_thanks_enabled := true
+## "Effects volume" slider in the config window, 0..100 %: scales the Effects
+## bus (every effect, reward and widget sound, Beer Nye's video, TTS) through
+## RSSfx.set_effects_volume. The Notifications bus (chat message sounds, the
+## follow / raid / sub alert sound) is never scaled. A settings.tres written
+## before this field existed has no key for it and loads with this default
+## (100 %, i.e. as loud as before); no migration needed.
+@export_range(0, 100) var effects_volume_percent: int = 100
 
 @export var auto_connect : bool = false
 # max_messages_in_chat (default 100) was removed: it was never used (the chat
