@@ -4658,7 +4658,7 @@ func _test_follow_alert_logging() -> void:
 		"on_followed: user=%s" % SMOKE_USER,
 		"show_event_alert(follow) called: RsoSmokeUser just followed!",
 		"Event alert (follow) banner added in slot 0 (0 other live)",
-		"Event alert (follow) sfx 'discord' play called: playing=",
+		"Event alert (follow) sfx 'event_alert' play called: playing=",
 		"on_followed: destructibles_names(%s) called" % SMOKE_USER,
 	]
 	var at := -1

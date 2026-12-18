@@ -398,7 +398,7 @@ data.
   captures the info lines printed meanwhile (the smoke logger's
   `capture_prints`). It asserts the follow-to-alert trace appears in order:
   `RSTwitcher` "Follow received", `RSCustom` "on_followed", `RSEventAlerts`
-  "show_event_alert(follow) called", "banner added in slot 0", "sfx 'discord'
+  "show_event_alert(follow) called", "banner added in slot 0", "sfx 'event_alert'
   play called: playing=…", then `RSCustom` "destructibles_names(…) called".
   With `event_alerts_enabled = false` a second follow must log "skipped:
   event_alerts_enabled is off" and no banner. None of these lines may contain
