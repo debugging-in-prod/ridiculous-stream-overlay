@@ -269,8 +269,11 @@ M1.5 cleanup (`chore/m15-cleanup`):
 - `RSSummaryMng.get_user_current_interactions` returns null when no summary
   is loaded yet (it raised a Nil access for every `sort_by_points` comparison
   when the user list was populated at launch with saved users);
-  `sort_by_points` and `sort_by_messages` treat everyone as zero until a
-  summary exists, unchanged after. Smoke check `user_list_no_summary`.
+  until a summary exists, `sort_by_points` and `sort_by_messages` sort by
+  the saved all-time `global_interactions` (`global_points` /
+  `messages_count`, none = 0; higher first by default, ties by username
+  ascending in both directions), unchanged once a summary exists. Smoke
+  checks `user_list_no_summary`, `user_list_sort_fallback`.
 - Left alone on purpose: commented-out code in the disabled welcome flow
   (`instances/welcome/*`, `instances/settings/pnl_twitch_auth_irc.gd`, the
   `RSMain.welcome_panel_check` show path; M2 may re-enable or replace it), the

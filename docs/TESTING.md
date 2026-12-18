@@ -501,11 +501,28 @@ data.
   set to null, as it is before "Save & Start Overlay". No error may be logged
   (no "Invalid access to property or key 'user_interactions' on a base object
   of type 'Nil'"), `get_user_current_interactions` returns null, and
-  `sort_by_points`/`sort_by_messages` compare everyone as equal (zero). Then,
-  with a test summary, `get_user_current_interactions` returns
+  `sort_by_points`/`sort_by_messages` fall back to the all-time
+  `global_interactions` (higher first, reversed with the order toggled; the
+  populated list comes out in that order). Then, with a test summary,
+  `get_user_current_interactions` returns
   `summary.user_interactions.get(user_id, null)` as before and the sorts use
   the points and messages as before. Restores the summary, the known users
   and the list. No saved user files are read or written.
+- `user_list_sort_fallback`: five in-memory users (two tied on all-time
+  points and messages, one without `global_interactions`, one with all-zero
+  `global_interactions`, so two ties at zero). With `RS.summary_mng.summary`
+  null, `sort_by_points` sorts by all-time `global_points` and
+  `sort_by_messages` by all-time `messages_count`, higher first with
+  `ascendent` true and lower first with false, ties always by username
+  ascending (then `user_id`) in both directions. Checked on the comparators
+  (full expected order for both sorts and both directions, every pair a
+  strict order, a null entry and an entry with no user compare as 0 with an
+  empty name and log nothing) and on the real list (populate, the right-click
+  `order_ascendant` toggle, switching to the messages sort). Then, with a
+  test summary whose per-stream order differs from the all-time one, both
+  sorts use the per-stream values exactly as before (equal values compare
+  false both ways, no username tiebreak). Restores the summary, known users,
+  list, `sort_func` and `order_ascendant`.
 - `chat_context_menu` (after `menu_panel_toggles`): the chat panel's
   `%context_menu_chat` (`instances/objects/context_menu_chat.tscn`, a
   `PopupMenu`) must not be saved as `visible = true` (file text, and a fresh
