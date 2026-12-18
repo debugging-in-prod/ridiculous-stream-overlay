@@ -448,6 +448,7 @@ func _run() -> void:
 	await _test_alert_stop_streaming()
 	await _test_summary_start()
 	await _test_user_list_no_summary()
+	await _test_user_list_sort_fallback()
 
 	if zero_g_started:
 		await _test_zero_g_restored()
@@ -4766,7 +4767,9 @@ func _test_summary_start() -> void:
 ## type 'Nil'" in RSSummaryMng.get_user_current_interactions for every
 ## comparison. The smoke data dir has no saved users, so the launch populate
 ## sorted nothing; this re-runs the same populate with in-memory users and the
-## summary set back to null, then checks the values with a summary are the old
+## summary set back to null (the sorts then fall back to all-time
+## global_interactions, higher first; user_list_sort_fallback has the details),
+## then checks the values with a summary are the old
 ## ones (summary.user_interactions.get(user_id, null)). Restores the summary,
 ## the known users and the list afterwards.
 func _test_user_list_no_summary() -> void:
@@ -4804,17 +4807,28 @@ func _test_user_list_no_summary() -> void:
 			entries[e.user.user_id] = e
 	var listed: bool = entries.size() == 3 and lst.entries_list.size() >= 3
 	var nulls_ok := true
-	var pairs_zero := true
+	# No summary: all-time fallback (pnl_rs_user_list._sort_all_time). All-time
+	# points and messages are B (15 / 5) > A (3 / 1) > C (no global, 0), so
+	# higher first with asc=true, reversed with asc=false, for both sorts.
+	var fallback_ok := true
+	var populated_order := PackedInt64Array()
 	if listed:
 		for u: RSUser in users:
 			nulls_ok = nulls_ok and mng.get_user_current_interactions(u.user_id) == null \
 				and u.current_interactions == null \
 				and u.current_global_interactions == u.global_interactions
-		for x: int in [ID_A, ID_B, ID_C]:
-			for y: int in [ID_A, ID_B, ID_C]:
+		for e: RSTwitchUserEntry in lst.entries_list:
+			if e.user.user_id in [ID_A, ID_B, ID_C]:
+				populated_order.append(e.user.user_id)
+		fallback_ok = populated_order == PackedInt64Array([ID_B, ID_A, ID_C])
+		var desc: Array[int] = [ID_B, ID_A, ID_C]
+		for x: int in desc:
+			for y: int in desc:
 				for asc: bool in [true, false]:
-					pairs_zero = pairs_zero and not lst.sort_by_points(entries[x], entries[y], asc) \
-						and not lst.sort_by_messages(entries[x], entries[y], asc)
+					var want: bool = desc.find(x) < desc.find(y) if asc else desc.find(x) > desc.find(y)
+					fallback_ok = fallback_ok \
+						and lst.sort_by_points(entries[x], entries[y], asc) == want \
+						and lst.sort_by_messages(entries[x], entries[y], asc) == want
 	_logger.capture_all = false
 	var logged := _logger.take_all()
 	var errors := PackedStringArray()
@@ -4866,13 +4880,192 @@ func _test_user_list_no_summary() -> void:
 		if e.user.user_id in [ID_A, ID_B, ID_C]:
 			restored = false
 
-	var ok: bool = listed and nulls_ok and pairs_zero and errors.is_empty() and nil_access == 0 \
+	var ok: bool = listed and nulls_ok and fallback_ok and errors.is_empty() and nil_access == 0 \
 		and errs_no_summary.is_empty() and same_values and sort_with and restored
 	_report(NAME, ok,
-		"listed=%s null_without_summary=%s sort_all_zero=%s errors_no_summary=%d%s nil_user_interactions=%d same_values_with_summary=%s sort_with_summary=%s(a=%d b=%d) restored=%s" % [
-		listed, nulls_ok, pairs_zero, errors.size() + errs_no_summary.size(),
+		"listed=%s null_without_summary=%s sort_all_time_fallback=%s(populated %s) errors_no_summary=%d%s nil_user_interactions=%d same_values_with_summary=%s sort_with_summary=%s(a=%d b=%d) restored=%s" % [
+		listed, nulls_ok, fallback_ok, populated_order, errors.size() + errs_no_summary.size(),
 		"" if errors.is_empty() and errs_no_summary.is_empty() else " (first: %s)" % (errors[0] if not errors.is_empty() else errs_no_summary[0]),
 		nil_access, same_values, sort_with, a_points, b_points, restored])
+
+
+## user_list_sort_fallback: with RS.summary_mng.summary == null (before "Save &
+## Start Overlay") pnl_rs_user_list.sort_by_points / sort_by_messages sort by the
+## users' saved all-time global_interactions (global_points / messages_count; no
+## global_interactions = 0), higher first while ascendent is true, lower first
+## when false, and equal values always by username ascending (then user_id) in
+## both directions. Checked on the comparators (every pair, both directions, a
+## null entry and an entry with no user) and on the real list (populate, the
+## right-click order toggle, switching to the messages sort). Then, with a test
+## summary whose per-stream order differs from the all-time one, the summary
+## comparisons are unchanged (per-stream values, equal values compare false
+## both ways, no username tiebreak). In-memory users only; restores the
+## summary, known users, the list, sort_func and order_ascendant.
+func _test_user_list_sort_fallback() -> void:
+	_begin()
+	const NAME := "user_list_sort_fallback"
+	# index: username, all-time messages / commands (points = 3*msg + 2*cmd)
+	var IDS: Array[int] = [990000201, 990000202, 990000203, 990000204, 990000205]
+	var NAMES: Array[String] = ["rso_smoke_sort_b", "rso_smoke_sort_a", "rso_smoke_sort_c",
+		"rso_smoke_sort_d", "rso_smoke_sort_0"]
+	var lst = RS.pnl_settings.get_node("%pnl_twitch_user_list")
+	var mng: RSSummaryMng = RS.summary_mng
+	var saved_summary: RSSummaryMng.RSSummary = mng.summary
+	var saved_sort: Callable = lst.sort_func
+	var saved_order: bool = lst.order_ascendant
+	var users: Array[RSUser] = []
+	for i: int in IDS.size():
+		var u := RSUser.new()
+		u.user_id = IDS[i]
+		u.username = NAMES[i]
+		u.display_name = u.username
+		users.append(u)
+		RS.user_mng.known[u.user_id] = u
+		RS.user_mng.username_to_user_id[u.username] = u.user_id
+	var B: int = IDS[0]
+	var A: int = IDS[1]
+	var C: int = IDS[2]
+	var D: int = IDS[3]
+	var Z: int = IDS[4]
+	users[0].global_interactions = RSUser.Interactions.new()
+	users[0].global_interactions.messages_count = 2 # 6 points (ties with a)
+	users[1].global_interactions = RSUser.Interactions.new()
+	users[1].global_interactions.messages_count = 2 # 6 points (ties with b)
+	users[2].global_interactions = RSUser.Interactions.new()
+	users[2].global_interactions.messages_count = 1
+	users[2].global_interactions.commands_count = 10 # 3 + 20 = 23 points
+	# users[3] (d): no global_interactions at all -> 0 / 0
+	users[4].global_interactions = RSUser.Interactions.new() # "0": all zero, ties with d
+	# Expected all-time orders (usernames: "..._0" < "..._a" < "..._b" < "..._c" < "..._d").
+	var want_points_desc: Array[int] = [C, A, B, Z, D]
+	var want_points_asc: Array[int] = [Z, D, A, B, C]
+	var want_msgs_desc: Array[int] = [A, B, C, Z, D]
+	var want_msgs_asc: Array[int] = [Z, D, C, A, B]
+
+	# --- no summary: comparators ---
+	mng.summary = null
+	_logger.take_all()
+	_logger.capture_all = true
+	lst.order_ascendant = true
+	lst.populate_user_button_list()
+	var entries: Dictionary = {}
+	for e: RSTwitchUserEntry in lst.entries_list:
+		if e.user.user_id in IDS:
+			entries[e.user.user_id] = e
+	var listed: bool = entries.size() == IDS.size()
+	var cmp_ok := listed
+	var consistent := listed
+	if listed:
+		var mine: Array = []
+		for id: int in IDS:
+			mine.append(entries[id])
+		var cases := [
+			[lst.sort_by_points, true, want_points_desc], [lst.sort_by_points, false, want_points_asc],
+			[lst.sort_by_messages, true, want_msgs_desc], [lst.sort_by_messages, false, want_msgs_asc],
+		]
+		for c: Array in cases:
+			var f: Callable = c[0]
+			var asc: bool = c[1]
+			var want: Array[int] = c[2]
+			var sorted: Array = mine.duplicate()
+			sorted.sort_custom(f.bind(asc))
+			var got: Array[int] = []
+			for e: RSTwitchUserEntry in sorted:
+				got.append(e.user.user_id)
+			cmp_ok = cmp_ok and got == want
+			# strict total order: never both ways, exactly one way for x != y,
+			# and it agrees with the expected order
+			for x: int in IDS:
+				for y: int in IDS:
+					var xy: bool = f.call(entries[x], entries[y], asc)
+					var yx: bool = f.call(entries[y], entries[x], asc)
+					consistent = consistent and (not (xy or yx) if x == y else (xy != yx)) \
+						and xy == (want.find(x) < want.find(y))
+	# null entry / entry without a user count as 0 with an empty name: no error
+	var no_user: RSTwitchUserEntry = RSGlobals.btn_user_pack.instantiate()
+	var null_safe := true
+	for asc: bool in [true, false]:
+		for f: Callable in [lst.sort_by_points, lst.sort_by_messages]:
+			null_safe = null_safe and not f.call(null, null, asc) and not f.call(no_user, no_user, asc)
+			if listed:
+				# "" sorts before every name among the zeros, and both lose to c's > 0
+				null_safe = null_safe and f.call(null, entries[Z], asc) and not f.call(entries[Z], null, asc) \
+					and f.call(no_user, entries[D], asc) \
+					and f.call(entries[C], null, asc) == asc
+	no_user.free()
+
+	# --- no summary: the real list (populate, right-click toggle, messages) ---
+	var list_order := func() -> Array[int]:
+		var out: Array[int] = []
+		for e: RSTwitchUserEntry in lst.entries_list:
+			if e.user.user_id in IDS:
+				out.append(e.user.user_id)
+		return out
+	var list_ok: bool = list_order.call() == want_points_desc
+	lst.order_ascendant = false # what the right-click on btn_sort does
+	list_ok = list_ok and list_order.call() == want_points_asc
+	lst.sort_func = lst.sort_by_messages
+	list_ok = list_ok and list_order.call() == want_msgs_asc
+	lst.order_ascendant = true
+	list_ok = list_ok and list_order.call() == want_msgs_desc
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var errors := PackedStringArray()
+	for line: String in logged:
+		if not line.begins_with("WARNING"):
+			errors.append(line)
+	var errs_no_summary := _logger.take()
+
+	# --- with a summary: per-stream values, unchanged rules ---
+	var test_summary := RSSummaryMng.RSSummary.new()
+	var inter_d := RSUser.Interactions.new()
+	inter_d.messages_count = 20 # d: 60 points / 20 messages this stream (all-time 0)
+	test_summary.user_interactions[D] = inter_d
+	var inter_z := RSUser.Interactions.new()
+	inter_z.messages_count = 10 # "0": 30 points / 10 messages
+	test_summary.user_interactions[Z] = inter_z
+	mng.summary = test_summary
+	var with_ok := false
+	if listed:
+		var ea: RSTwitchUserEntry = entries[A]
+		var eb: RSTwitchUserEntry = entries[B]
+		var ec: RSTwitchUserEntry = entries[C]
+		var ed: RSTwitchUserEntry = entries[D]
+		var ez: RSTwitchUserEntry = entries[Z]
+		# points: d 60 > "0" 30 > c 23 > a 6 == b 6 (all-time would put c first)
+		with_ok = lst.sort_by_points(ed, ez, true) and lst.sort_by_points(ez, ec, true) \
+			and lst.sort_by_points(ec, ea, true) and not lst.sort_by_points(ec, ed, true) \
+			and lst.sort_by_points(ec, ed, false) and not lst.sort_by_points(ed, ec, false) \
+			and not lst.sort_by_points(ea, eb, true) and not lst.sort_by_points(eb, ea, true) \
+			and not lst.sort_by_points(ea, eb, false) and not lst.sort_by_points(eb, ea, false)
+		# messages: d 20 > "0" 10 > a 2 == b 2 > c 1
+		with_ok = with_ok and lst.sort_by_messages(ed, ez, true) and lst.sort_by_messages(ez, ea, true) \
+			and lst.sort_by_messages(ea, ec, true) and not lst.sort_by_messages(ec, ea, true) \
+			and lst.sort_by_messages(ec, ea, false) \
+			and not lst.sort_by_messages(ea, eb, true) and not lst.sort_by_messages(eb, ea, true)
+
+	# --- restore ---
+	mng.summary = saved_summary
+	for u: RSUser in users:
+		RS.user_mng.known.erase(u.user_id)
+		RS.user_mng.username_to_user_id.erase(u.username)
+	lst.order_ascendant = saved_order
+	lst.populate_user_button_list()
+	if saved_sort.is_valid():
+		lst.sort_func = saved_sort
+	await get_tree().process_frame
+	var restored: bool = mng.summary == saved_summary and lst.order_ascendant == saved_order
+	for e: RSTwitchUserEntry in lst.entries_list:
+		if e.user.user_id in IDS:
+			restored = false
+
+	var ok: bool = listed and cmp_ok and consistent and null_safe and list_ok \
+		and errors.is_empty() and errs_no_summary.is_empty() and with_ok and restored
+	_report(NAME, ok,
+		"listed=%s comparators=%s strict_order=%s null_safe=%s list(populate/toggle/messages)=%s errors_no_summary=%d%s with_summary_unchanged=%s restored=%s" % [
+		listed, cmp_ok, consistent, null_safe, list_ok, errors.size() + errs_no_summary.size(),
+		"" if errors.is_empty() and errs_no_summary.is_empty() else " (first: %s)" % (errors[0] if not errors.is_empty() else errs_no_summary[0]),
+		with_ok, restored])
 
 
 func _test_menu_nuke() -> void:

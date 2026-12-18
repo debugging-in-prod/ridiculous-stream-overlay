@@ -51,9 +51,11 @@ func sort_by_added_on(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: boo
 	return a.user.added_on > b.user.added_on == ascendent
 func sort_by_points(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: bool) -> bool:
 	# No summary yet (the list is populated at launch, the summary only loads on
-	# "Save & Start Overlay"): everyone counts as zero points.
+	# "Save & Start Overlay"): sort by each user's saved all-time points
+	# (global_interactions.global_points; no global_interactions counts as 0),
+	# same direction rule as below, ties by username (see _sort_all_time).
 	if not RS.summary_mng.summary:
-		return false
+		return _sort_all_time(a, b, ascendent, false)
 	if not a.user.current_global_interactions or \
 		not b.user.current_global_interactions:
 			return false
@@ -70,10 +72,12 @@ func sort_by_games(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: bool) 
 		return a.user.itchio_app_urls.size() > b.user.itchio_app_urls.size() == ascendent
 	return a_games > b_games == ascendent
 func sort_by_messages(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: bool) -> bool:
-	# Same null handling as sort_by_points: no summary yet, or a user with no
-	# interactions at all, compares as equal.
+	# No summary yet: sort by each user's saved all-time message count
+	# (global_interactions.messages_count; no global_interactions counts as 0),
+	# ties by username (see _sort_all_time). With a summary, unchanged: a user
+	# with no interactions at all compares as equal.
 	if not RS.summary_mng.summary:
-		return false
+		return _sort_all_time(a, b, ascendent, true)
 	if not a.user.current_global_interactions or \
 		not b.user.current_global_interactions:
 			return false
@@ -81,6 +85,35 @@ func sort_by_messages(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: boo
 	var b_msg: int = b.user.current_global_interactions.messages_count
 	if a_msg == b_msg: return false
 	return a_msg > b_msg == ascendent
+
+
+## No-summary fallback for sort_by_points / sort_by_messages: compares the
+## users' saved all-time global_interactions (global_points, or messages_count
+## when by_messages). A missing entry, user or global_interactions counts as 0.
+## Higher first while ascendent is true (the default order_ascendant, i.e. the
+## same rule as the summary comparisons), lower first when false. Equal values
+## always fall back to username ascending (case-sensitive <, as
+## sort_by_username), then user_id, in BOTH directions, so tied users keep
+## one fixed alphabetical order whichever way the list is flipped.
+func _sort_all_time(a: RSTwitchUserEntry, b: RSTwitchUserEntry, ascendent: bool, by_messages: bool) -> bool:
+	var a_val: int = _all_time_value(a, by_messages)
+	var b_val: int = _all_time_value(b, by_messages)
+	if a_val != b_val:
+		return (a_val > b_val) == ascendent
+	var a_name: String = a.user.username if a and a.user else ""
+	var b_name: String = b.user.username if b and b.user else ""
+	if a_name != b_name:
+		return a_name < b_name
+	var a_id: int = a.user.user_id if a and a.user else 0
+	var b_id: int = b.user.user_id if b and b.user else 0
+	return a_id < b_id
+
+
+func _all_time_value(entry: RSTwitchUserEntry, by_messages: bool) -> int:
+	if not entry or not entry.user or not entry.user.global_interactions:
+		return 0
+	var gi: RSUser.Interactions = entry.user.global_interactions
+	return gi.messages_count if by_messages else gi.global_points
 
 #endregion
 
