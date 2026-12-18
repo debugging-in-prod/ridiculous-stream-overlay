@@ -70,12 +70,16 @@ install and cannot be decrypted on your machine; if it is used, Twitch sign-in
 looks successful but EventSub keeps reconnecting with code 4003.
 
 The first-run welcome flow, which used to collect these values, is disabled.
-Until it is replaced, set them by hand with the app closed: in
+Enter your Twitch application's client ID and secret in the config window:
+open **+ Twitch app credentials** (right above **Connect with Twitcher**), fill
+both fields and press Enter, **Connect with Twitcher** or the primary button.
+The secret field is masked and always shows blank; a blank field keeps the
+saved value, and **Forget saved** clears both on the next save.
+The remaining values are still set by hand with the app closed: in
 `<data_dir>/settings.tres` under `[resource]`, set `broadcaster_id`,
-`broadcaster_name`, `client_id`, `client_secret` and `redirect_url` (it must
-match the OAuth redirect URL registered on your Twitch application;
-`redirect_port` defaults to 7170). Then start the app and use **Connect with
-Twitcher** in the config window.
+`broadcaster_name` and `redirect_url` (it must match the OAuth redirect URL
+registered on your Twitch application; `redirect_port` defaults to 7170).
+Then start the app and use **Connect with Twitcher** in the config window.
 
 Keep credentials and tokens out of commits and builds. The OAuth resource files
 `twitch_oauth_setting.tres` and `twitch_oauth_token.tres` are gitignored.

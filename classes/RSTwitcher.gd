@@ -187,7 +187,8 @@ func apply_credentials() -> void:
 	setting.client_id = RS.settings.client_id
 	if not RS.settings.client_secret.is_empty():
 		setting.set_client_secret(RS.settings.client_secret)
-	_log.i("Using Twitch application %s" % setting.client_id)
+	# Never log the client ID or secret (config window drawer, RSWinConfig).
+	_log.i("Using the Twitch application from settings")
 
 
 ## rs_main.tscn ships iRadDev's TwitchUser baked into TwitchChat as both
