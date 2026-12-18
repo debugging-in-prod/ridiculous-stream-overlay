@@ -29,18 +29,19 @@ var is_state_open : bool:
 ## (requests are only accepted from then on). False again when it closes.
 var is_identified := false
 
-# ============================ Stream blackout =================================
-# The OBS connection is used for the stream blackout only (RSCustom: Bits SKU
-# "stream_blackout" and the "Shut down stream" reward, both ending in
+# ============================ Turn Stream Off =================================
+# The OBS connection is used for Turn Stream Off only (RSCustom: the "Turn
+# Stream Off" Power-up and the "Shut down stream" reward, both ending in
 # stop_stream after the 10 s countdown). The rest of this module (start(),
 # start_connection(), the floating-menu OBS buttons) stays disabled, see
 # RSMain.start_everything.
 # Connection rule: connect only after the overlay was started (RSMain startup
 # rule: nothing opens a connection at launch) and only while at least one of
-# RSSettings.stream_blackout_bits_enabled / shut_down_stream_reward_enabled is
-# on (blackout_wanted). sync_blackout_connection() applies that: RSMain calls
-# it from _start_sources, the config window when a toggle or the OBS fields
-# change. With both toggles off nothing connects and an open socket is closed.
+# RSSettings.turn_stream_off_power_up_enabled / shut_down_stream_reward_enabled
+# is on (turn_stream_off_wanted). sync_turn_stream_off_connection() applies
+# that: RSMain calls it from _start_sources, the config window when a toggle or
+# the OBS fields change. With both toggles off nothing connects and an open
+# socket is closed.
 # Secrets: the password and anything derived from it (the Identify
 # authentication string, the base64 secret) are never logged.
 
@@ -55,9 +56,9 @@ var stop_stream_sent: int = 0
 var stop_stream_failed: int = 0
 
 
-## True when at least one stream blackout trigger is switched on.
-static func blackout_wanted(s: RSSettings) -> bool:
-	return s != null and (s.stream_blackout_bits_enabled or s.shut_down_stream_reward_enabled)
+## True when at least one Turn Stream Off trigger is switched on.
+static func turn_stream_off_wanted(s: RSSettings) -> bool:
+	return s != null and (s.turn_stream_off_power_up_enabled or s.shut_down_stream_reward_enabled)
 
 
 ## ws:// URL for an OBS host and port, or "" when either is unusable. A host
@@ -81,21 +82,21 @@ func has_socket() -> bool:
 	return _ws != null
 
 
-## Connects or disconnects to match the blackout toggles (see the notes above).
-## `reconnect`: drop an existing socket and connect again (the host, port or
-## password changed). A no-op before the overlay is started.
-func sync_blackout_connection(reconnect: bool = false) -> void:
+## Connects or disconnects to match the Turn Stream Off toggles (see the notes
+## above). `reconnect`: drop an existing socket and connect again (the host,
+## port or password changed). A no-op before the overlay is started.
+func sync_turn_stream_off_connection(reconnect: bool = false) -> void:
 	if not RS.overlay_active:
 		return
-	if not blackout_wanted(RS.settings):
+	if not turn_stream_off_wanted(RS.settings):
 		if _ws != null:
-			_log.i("Stream blackout toggles are off: closing the OBS connection.")
+			_log.i("Turn Stream Off toggles are off: closing the OBS connection.")
 			disconnect_obs()
 		return
 	if not has_connection_settings():
 		if _ws != null:
 			disconnect_obs()
-		_log.w("Stream blackout is on, but the OBS WebSocket host or port is not set.")
+		_log.w("Turn Stream Off is on, but the OBS WebSocket host or port is not set.")
 		return
 	if reconnect or _ws == null:
 		connect_to_obsws(RS.settings.obs_websocket_port, RS.settings.obs_websocket_password)
@@ -283,14 +284,16 @@ func toggle_brave_mute() -> void:
 	set_input_mute("Brave", is_brave_muted)
 
 
-## Sends OBS StopStream (the end of the stream blackout countdown). If OBS is
-## not connected yet, connects first (only while a blackout toggle is on) and
-## waits up to STOP_STREAM_CONNECT_WAIT_S for Identified.
+## Sends OBS StopStream (the end of the Turn Stream Off countdown). If OBS is
+## not connected yet, connects first (only while a Turn Stream Off toggle is
+## on) and waits up to STOP_STREAM_CONNECT_WAIT_S for Identified. So turning
+## both toggles off, or clearing the OBS host/port and saving it, during the
+## countdown closes the socket and no StopStream is sent when it ends.
 func stop_stream() -> void:
 	if not is_identified:
-		if not RS.overlay_active or not blackout_wanted(RS.settings):
+		if not RS.overlay_active or not turn_stream_off_wanted(RS.settings):
 			stop_stream_failed += 1
-			_log.w("StopStream not sent: OBS is not connected and both stream blackout toggles are off (or the overlay is not started).")
+			_log.w("StopStream not sent: OBS is not connected and both Turn Stream Off toggles are off (or the overlay is not started).")
 			return
 		if _ws == null:
 			connect_to_obsws(RS.settings.obs_websocket_port, RS.settings.obs_websocket_password)
@@ -418,11 +421,16 @@ func _poll_socket() -> void:
 			pass
 		WebSocketPeer.STATE_CLOSED:
 			is_identified = false
-			if _ws.get_close_code() == -1:
+			var close_code: int = _ws.get_close_code()
+			var close_reason: String = _ws.get_close_reason()
+			if close_code == -1:
 				connection_failed.emit()
 			else:
-				connection_closed_clean.emit(_ws.get_close_code(), _ws.get_close_reason())
-			_log.i("Connection closing. Code {}")
+				connection_closed_clean.emit(close_code, close_reason)
+			# Code and reason come from OBS (e.g. 4009 "Authentication failed."
+			# for a wrong password); they never hold the password or the
+			# Identify authentication string. -1 = not a clean close.
+			_log.i("Connection closed. Code %d, reason: \"%s\"" % [close_code, close_reason])
 			_ws = null
 
 

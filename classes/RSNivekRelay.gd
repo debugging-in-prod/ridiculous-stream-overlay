@@ -13,8 +13,8 @@ class_name RSNivekRelay
 ## envelope id and seq (relay_event_id, relay_seq) so paid handlers can dedupe
 ## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers), plus how
 ## it arrived (relay_replay: replayed backlog or flagged replay/backfill;
-## relay_ts / relay_newest_ts: server times) so a live-only effect (the stream
-## blackout, RSCustom.blackout_stale_reason) can refuse replayed or stale
+## relay_ts / relay_newest_ts: server times) so a live-only effect (Turn
+## Stream Off, RSCustom.turn_stream_off_stale_reason) can refuse replayed or stale
 ## events. Every other consumer ignores those, so replay behaves as before. See
 ## ~/code/nivek cmd/core-api overlay relay.
 ##
@@ -405,7 +405,7 @@ func _handle_event(event: Variant) -> void:
 	var replay := not _ready_seen
 	var ts := frame_ts(ev)
 	_newest_ts = maxf(_newest_ts, ts)
-	# For live-only effects (the stream blackout): replayed, or flagged by nivek
+	# For live-only effects (Turn Stream Off): replayed, or flagged by nivek
 	# as a replay/backfill on the envelope or the payload. Set on the
 	# RSTwitchEventData (relay_replay) only; nothing else here changes.
 	var paid_ctx := {"replay": replay or flagged_replay(ev) or flagged_replay(payload), "ts": ts, "newest_ts": _newest_ts}

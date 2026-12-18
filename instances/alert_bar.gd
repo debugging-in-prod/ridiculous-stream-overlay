@@ -12,8 +12,8 @@ var text: String
 
 signal finished(is_completed)
 
-## `cancellable` false: no close button (hidden and disabled), e.g. the stream
-## blackout countdown, which can't be cancelled.
+## `cancellable` false: no close button (hidden and disabled), e.g. the Turn
+## Stream Off countdown, which can't be cancelled.
 func start(bbcode: String, callable_with_bindings: Callable, duration : float, cancellable := true) -> void:
 	btn_close.visible = cancellable
 	btn_close.disabled = not cancellable

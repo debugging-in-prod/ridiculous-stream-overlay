@@ -27,11 +27,11 @@ func start():
 	vb_cnt.child_exiting_tree.connect(func(_n): visible = vb_cnt.get_child_count() > 1)
 
 
-## Stream blackout (RSCustom._start_blackout): countdown banner, then
+## Turn Stream Off (RSCustom._start_turn_stream_off): countdown banner, then
 ## RS.custom.stop_streaming (OBS StopStream). `who` is the viewer's name (the
 ## caller resolves the fallback). No cancel button: the stream ends when the
-## countdown does.
-func initialize_stop_streaming(who: String, message: String) -> void:
+## countdown does. Returns the bar (freed when the countdown ends).
+func initialize_stop_streaming(who: String, message: String) -> Node:
 	var bbcode := "{user} will forcefully end the strem in {sec_left} s\nbecause {message}."
 	bbcode = RSAlertOverlay.decorate_all_tags(bbcode, PRE, SUF)
 	bbcode = bbcode.format(
@@ -39,7 +39,7 @@ func initialize_stop_streaming(who: String, message: String) -> void:
 		"message": RSAlertOverlay.escape_bbcode(message)})
 	#var callable : Callable = (func(): print("Shut down activated") )
 	var callable : Callable = RS.custom.stop_streaming
-	instantiate_new_bar(bbcode, callable, stop_streaming_duration(), false)
+	return instantiate_new_bar(bbcode, callable, stop_streaming_duration(), false)
 
 
 ## Seconds of the stop-stream countdown: DURATION unless a test shortened it.
@@ -80,13 +80,14 @@ func raid_selected_username(to_username: String, from_user: RSUser, message: Str
 	initialize_raid(from_user, user_to_raid, message)
 
 
-## `cancellable` false hides the bar's close (cancel) button.
-func instantiate_new_bar(bbcode: String, callable_with_bindings: Callable, duration := DURATION, cancellable := true) -> void:
+## `cancellable` false hides the bar's close (cancel) button. Returns the new bar.
+func instantiate_new_bar(bbcode: String, callable_with_bindings: Callable, duration := DURATION, cancellable := true) -> Node:
 	sfx_alert.play()
 	var new_bar := BAR_PACK.instantiate()
 	vb_cnt.add_child(new_bar)
 	new_bar.start(bbcode, callable_with_bindings, duration, cancellable)
 	show()
+	return new_bar
 
 static func decorate_all_tags(text: String, prefix: String, suffix: String) -> String:
 	var regex = RegEx.new()

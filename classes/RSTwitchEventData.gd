@@ -31,7 +31,7 @@ var product_sku: String
 # (RSCustom.paid_seen). relay_seq is the per-broadcaster relay log seq.
 var relay_event_id: String
 var relay_seq: int
-# Also set by RSNivekRelay, for live-only effects (RSCustom.blackout_stale_reason):
+# Also set by RSNivekRelay, for live-only effects (RSCustom.turn_stream_off_stale_reason):
 # relay_replay is true when the event came with the replayed backlog (before
 # "ready", e.g. after a reconnect) or nivek flagged it replay/backfill;
 # relay_ts is the unix time of its server timestamp `ts` and relay_newest_ts the

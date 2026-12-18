@@ -8,7 +8,7 @@
 #               still on disk with its fixture value after a debounced save,
 #               a close-request save and a Discord invite field save (new
 #               fields may be added); discord_url, absent from the fixture,
-#               loads as RSSettings.DISCORD_URL_DEFAULT; the stream blackout
+#               loads as RSSettings.DISCORD_URL_DEFAULT; the Turn Stream Off
 #               toggles (absent) load and save as false, the fixture's OBS
 #               values show in the config window. Retired keys
 #               (RETIRED_KEYS, fields removed from RSSettings on purpose) are
@@ -16,6 +16,16 @@
 #               proof, the file must still load as RSSettings without being
 #               quarantined, the key must be gone from the script, and the
 #               saves drop it from disk.
+#   turn_stream_off_migrate
+#               the same checks on tests/fixtures/upgrade_v2 (upgrade_v1 plus
+#               the Turn Stream Off settings as PR #66 saved them before the
+#               rename: the Power-up toggle under its old key, on, and the
+#               "Shut down stream" reward toggle on). Renamed keys
+#               (RSSettings.LEGACY_RENAMED_KEYS) are compared under their new
+#               name: the old key's value loads into the new key (true, the
+#               config toggle shows it), the OBS values and the reward toggle
+#               keep theirs, OBS is not connected, and every save writes the
+#               new key and drops the old one.
 #   corrupt     settings.tres is garbage text,
 #   wrong_type  settings.tres is a valid resource that is not an RSSettings:
 #               the save block is on, a backup copy exists with the same bytes,
@@ -30,6 +40,7 @@
 # Prints one "UPGRADE <name> OK|FAIL <detail>" line per check, then UPGRADE_OK
 # (exit 0) or UPGRADE_FAIL (exit 1). Run it through the wrapper only:
 #   tests/run_upgrade.sh <godot> upgrade_preserve
+#   tests/run_upgrade.sh <godot> upgrade_turn_stream_off
 #
 # Offline: the fixture itself keeps Twitch (empty redirect_url) and the relay
 # (empty nivek_relay_url) off, so nothing is blanked in memory (that would be
@@ -39,8 +50,10 @@ extends Node
 
 const Isolation := preload("res://tests/test_isolation.gd")
 const FIXTURE_SETTINGS := "res://tests/fixtures/upgrade_v1/data/settings.tres"
+## Case turn_stream_off_migrate: upgrade_v1 plus the pre-rename Turn Stream Off keys.
+const FIXTURE_SETTINGS_V2 := "res://tests/fixtures/upgrade_v2/data/settings.tres"
 const BOOT_TIMEOUT_S := 20.0
-const CASES: Array[String] = ["preserve", "corrupt", "wrong_type"]
+const CASES: Array[String] = ["preserve", "turn_stream_off_migrate", "corrupt", "wrong_type"]
 ## Fixture keys whose RSSettings field was removed on purpose. Old settings.tres
 ## files still contain them; they are ignored on load and dropped on save. Every
 ## other fixture key must still round-trip.
@@ -95,7 +108,7 @@ func _run(started: Array) -> void:
 	var expected_dir := OS.get_environment("RSO_UPGRADE_DATA_DIR")
 	_report("data_dir_from_settings_ini", _same_path(RSSettings.data_dir, expected_dir),
 		"RSSettings.data_dir='%s' expected '%s'" % [RSSettings.data_dir, expected_dir])
-	if _case == "preserve":
+	if _case == "preserve" or _case == "turn_stream_off_migrate":
 		await _check_preserve()
 	else:
 		await _check_blocked()
@@ -104,15 +117,25 @@ func _run(started: Array) -> void:
 
 func _check_preserve() -> void:
 	var fixture := _fixture_values()
+	var migrate: bool = _case == "turn_stream_off_migrate"
 	# Split the fixture into retired keys (checked separately below) and the
-	# keys that must keep their value.
+	# keys that must keep their value. Renamed keys must keep their value under
+	# the new name.
 	var expected := fixture.duplicate()
 	var retired: Dictionary = {}
 	for key in RETIRED_KEYS:
 		if expected.has(key):
 			retired[key] = expected[key]
 			expected.erase(key)
-	_report("fixture_parsed", expected.size() >= 15 and expected.has("client_secret"), "parsed %d keys from %s" % [fixture.size(), FIXTURE_SETTINGS])
+	var renamed: Dictionary = {} # old key -> new key, for the ones in the fixture
+	for old_key: StringName in RSSettings.LEGACY_RENAMED_KEYS:
+		if expected.has(String(old_key)):
+			var new_key: String = String(RSSettings.LEGACY_RENAMED_KEYS[old_key])
+			renamed[String(old_key)] = new_key
+			expected[new_key] = expected[String(old_key)]
+			expected.erase(String(old_key))
+	_report("fixture_parsed", expected.size() >= 15 and expected.has("client_secret") and (not migrate or renamed.size() >= 1),
+		"parsed %d keys (%d renamed) from %s" % [fixture.size(), renamed.size(), _fixture_path()])
 	var loader: RSLoader = RS.loader
 	_report("save_not_blocked", not loader.is_settings_save_blocked(), loader.settings_save_block_reason)
 	# The staged file (with the retired keys) loaded as RSSettings and was not
@@ -143,21 +166,37 @@ func _check_preserve() -> void:
 	_report("roulette_widget_default", roulette_default, "fixture_has_key=%s roulette_widget_enabled=%s toggle=%s" % [
 		expected.has("roulette_widget_enabled"), RS.settings.roulette_widget_enabled, wc.ck_roulette_widget.button_pressed])
 
-	# Stream blackout toggles are newer than the fixture: both load as false,
-	# even though the fixture has kevin_channel_extras = true (they are not
-	# Kevin extras). The fixture's OBS WebSocket values show in the config
-	# window's drawer (collapsed, password field secret), and OBS is not
-	# connected. Booleans only in the detail: no values are printed.
-	var bo_off: bool = not expected.has("stream_blackout_bits_enabled") and not expected.has("shut_down_stream_reward_enabled") \
-		and RS.settings.stream_blackout_bits_enabled == false and RS.settings.shut_down_stream_reward_enabled == false \
-		and not wc.ck_stream_blackout_bits.button_pressed and not wc.ck_shut_down_stream_reward.button_pressed
+	# The fixture's OBS WebSocket values show in the config window's drawer
+	# (collapsed, password field secret), and OBS is not connected (the overlay
+	# was not started). Booleans only in the details: no values are printed.
 	var obs_fields: bool = wc.ln_obs_host.text == str(expected.get("obs_websocket_url", "?")) \
 		and wc.ln_obs_port.text == str(expected.get("obs_websocket_port", "?")) \
 		and wc.ln_obs_password.text == str(expected.get("obs_websocket_password", "?")) \
 		and wc.ln_obs_password.secret and not wc.is_obs_drawer_open()
 	var obs_idle: bool = not RS.no_obs_ws.has_socket() and RS.no_obs_ws.connect_attempts == 0
-	_report("stream_blackout_defaults", bo_off and obs_fields and obs_idle,
-		"toggles_off=%s obs_fields_shown=%s obs_not_connected=%s" % [bo_off, obs_fields, obs_idle])
+	if migrate:
+		# The pre-rename keys: the Power-up toggle's old key (true) loads into
+		# turn_stream_off_power_up_enabled and the toggle shows it; the reward
+		# toggle keeps its value; the old key was recorded as migrated.
+		var pu_on: bool = renamed.get("stream_blackout_bits_enabled", "") == "turn_stream_off_power_up_enabled" \
+			and expected.get("turn_stream_off_power_up_enabled") == true \
+			and RS.settings.turn_stream_off_power_up_enabled == true and wc.ck_turn_stream_off_power_up.button_pressed \
+			and RS.settings.migrated_keys.has("stream_blackout_bits_enabled")
+		var reward_kept: bool = expected.get("shut_down_stream_reward_enabled") == true \
+			and RS.settings.shut_down_stream_reward_enabled == true and wc.ck_shut_down_stream_reward.button_pressed
+		_report("turn_stream_off_migrated", pu_on and reward_kept and obs_fields and obs_idle,
+			"power_up_toggle_migrated_on=%s reward_toggle_kept=%s obs_fields_shown=%s obs_not_connected=%s" % [
+			pu_on, reward_kept, obs_fields, obs_idle])
+	else:
+		# Turn Stream Off toggles are newer than the fixture: both load as false,
+		# even though the fixture has kevin_channel_extras = true (they are not
+		# Kevin extras), and nothing is migrated.
+		var tso_off: bool = not expected.has("turn_stream_off_power_up_enabled") and not expected.has("shut_down_stream_reward_enabled") \
+			and RS.settings.turn_stream_off_power_up_enabled == false and RS.settings.shut_down_stream_reward_enabled == false \
+			and not wc.ck_turn_stream_off_power_up.button_pressed and not wc.ck_shut_down_stream_reward.button_pressed \
+			and RS.settings.migrated_keys.is_empty()
+		_report("turn_stream_off_defaults", tso_off and obs_fields and obs_idle,
+			"toggles_off=%s obs_fields_shown=%s obs_not_connected=%s" % [tso_off, obs_fields, obs_idle])
 
 	var path := RSSettings.get_settings_filepath()
 	var saves0: int = loader.settings_saves_ok
@@ -195,10 +234,24 @@ func _check_preserve() -> void:
 	var discord_written: bool = after_discord != null and after_discord.discord_url == DISCORD
 	_report("discord_url_save_preserves", discord_written and bad3.is_empty(),
 		"discord_url_written=%s differs: %s" % [discord_written, ", ".join(bad3)])
-	# The rewritten file still has both stream blackout toggles off.
-	var bo_disk: bool = after_discord != null and after_discord.stream_blackout_bits_enabled == false \
-		and after_discord.shut_down_stream_reward_enabled == false
-	_report("stream_blackout_saved_off", bo_disk, "toggles off on disk after the saves=%s" % bo_disk)
+	if migrate:
+		# The rewritten file holds the new key (true), not the old one, and the
+		# reward toggle (true). Both are also in `expected`, so _diff above
+		# already compared every save.
+		var text := FileAccess.get_file_as_string(path)
+		var new_on_disk: bool = after_discord != null and after_discord.turn_stream_off_power_up_enabled == true \
+			and after_discord.shut_down_stream_reward_enabled == true \
+			and text.contains("\nturn_stream_off_power_up_enabled = true")
+		var old_gone: bool = true
+		for old_key: String in renamed:
+			old_gone = old_gone and not text.contains("\n%s = " % old_key)
+		_report("turn_stream_off_saved_migrated", new_on_disk and old_gone,
+			"new_key_on_disk=%s old_key_dropped=%s" % [new_on_disk, old_gone])
+	else:
+		# The rewritten file still has both Turn Stream Off toggles off.
+		var tso_disk: bool = after_discord != null and after_discord.turn_stream_off_power_up_enabled == false \
+			and after_discord.shut_down_stream_reward_enabled == false
+		_report("turn_stream_off_saved_off", tso_disk, "toggles off on disk after the saves=%s" % tso_disk)
 	_report("retired_keys_dropped_discord", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# All three saves above went through tmp + rename. Boot-time saves are not counted.
@@ -255,7 +308,7 @@ func _check_retired_loaded(retired: Dictionary) -> void:
 		var gone: bool = not script_props.has(key) and not (key in RS.settings) and RS.settings.get(key) == null
 		print("UPGRADE retired_key %s fixture_value=%s in_fixture=%s gone_from_RSSettings=%s loaded_as_RSSettings=%s (ignored on load, not compared)" % [
 			key, retired.get(key, "<absent>"), in_fixture, gone, RS.settings is RSSettings])
-		_report("retired_key_in_fixture", in_fixture, "%s is not in %s; keep it there as the old-format proof" % [key, FIXTURE_SETTINGS])
+		_report("retired_key_in_fixture", in_fixture, "%s is not in %s; keep it there as the old-format proof" % [key, _fixture_path()])
 		_report("retired_key_gone", gone, "%s is still a property of RSSettings" % key)
 
 
@@ -270,12 +323,17 @@ func _retired_on_disk(path: String) -> PackedStringArray:
 
 
 # ============================== helpers =======================================
+## The repo copy of the settings.tres this case staged.
+func _fixture_path() -> String:
+	return FIXTURE_SETTINGS_V2 if _case == "turn_stream_off_migrate" else FIXTURE_SETTINGS
+
+
 ## key -> value for every property in the fixture's [resource] section (the
 ## pristine copy in the repo, not the staged one).
 func _fixture_values() -> Dictionary:
 	var out: Dictionary = {}
 	var in_resource := false
-	for raw: String in FileAccess.get_file_as_string(FIXTURE_SETTINGS).split("\n"):
+	for raw: String in FileAccess.get_file_as_string(_fixture_path()).split("\n"):
 		var line := raw.strip_edges()
 		if line.begins_with("["):
 			in_resource = line == "[resource]"

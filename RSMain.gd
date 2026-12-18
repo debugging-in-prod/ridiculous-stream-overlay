@@ -220,9 +220,9 @@ func start_everything() -> void:
 	vetting.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.
 	# (obs_use_module defaults to true, so this must stay commented out.) The
-	# stream blackout uses its own connection path instead, started with the
-	# sources and only while a blackout toggle is on (_start_sources,
-	# NoOBSWS.sync_blackout_connection).
+	# Turn Stream Off uses its own connection path instead, started with the
+	# sources and only while a Turn Stream Off toggle is on (_start_sources,
+	# NoOBSWS.sync_turn_stream_off_connection).
 	#if settings.obs_use_module:
 		#no_obs_ws.start()
 	btn_floating_menu.start()
@@ -288,10 +288,10 @@ func _start_sources() -> void:
 	goal_unlock.start()
 	shoutout_mng.start()
 	summary_mng.start()
-	# OBS WebSocket for the stream blackout: connects only if at least one of
-	# the two blackout toggles is on (RSSettings.stream_blackout_bits_enabled,
+	# OBS WebSocket for Turn Stream Off: connects only if at least one of the
+	# two Turn Stream Off toggles is on (RSSettings.turn_stream_off_power_up_enabled,
 	# shut_down_stream_reward_enabled) and the OBS host/port are set.
-	no_obs_ws.sync_blackout_connection()
+	no_obs_ws.sync_turn_stream_off_connection()
 
 
 ## The config window's X (close_requested). Before the overlay was started this
@@ -488,6 +488,12 @@ func load_settings():
 		# settings.tres exists but could not be read, and the defaults are now in
 		# memory: keep the file, back it up and refuse every save this session.
 		loader.quarantine_unreadable_settings()
+	elif settings != null and not settings.migrated_keys.is_empty():
+		# An older settings.tres with renamed keys (RSSettings.LEGACY_RENAMED_KEYS):
+		# their values are already in the new properties. Save once (debounced)
+		# so the file holds the new keys; nothing is reset. Names only, no values.
+		_log.i("Settings: migrated renamed key(s) %s; saving them under the new names." % ", ".join(settings.migrated_keys))
+		mark_settings_dirty()
 
 
 func save_settings():

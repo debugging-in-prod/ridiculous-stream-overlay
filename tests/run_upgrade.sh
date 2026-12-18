@@ -15,7 +15,13 @@
 #                         be in settings.tres. settings.ini, auth.conf and
 #                         encryption_key.cfg must be byte-identical, the relay cursor
 #                         unchanged or advanced, no file deleted.
-#   upgrade_corrupt       Same, but settings.tres is garbage text: it must stay
+#   upgrade_turn_stream_off  Same as upgrade_preserve with tests/fixtures/upgrade_v2's
+#                         settings.tres (the PR #66 settings before the rename: the
+#                         Power-up toggle under its old key, on): the value must load
+#                         into turn_stream_off_power_up_enabled, the OBS fields and the
+#                         reward toggle keep theirs, and the saved file holds the new
+#                         key and not the old one.
+#   upgrade_corrupt      Same, but settings.tres is garbage text: it must stay
 #                         byte-identical, one backup copy with the same bytes must
 #                         exist, all saves are refused, the config window warns.
 #   upgrade_wrong_type    Same as upgrade_corrupt with a valid Gradient resource.
@@ -54,6 +60,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 FIXTURE="$REPO/tests/fixtures/upgrade_v1"
+# upgrade_turn_stream_off: only its settings.tres differs (user files from upgrade_v1).
+FIXTURE_V2="$REPO/tests/fixtures/upgrade_v2"
 SCENE="res://tests/upgrade_check.tscn"
 TIMEOUT="${SMOKE_TIMEOUT:-90}"
 REPAIR_TIMEOUT="${UPGRADE_REPAIR_TIMEOUT:-300}"
@@ -66,7 +74,7 @@ STALE_CACHE_EXIT=3 # RSBoot.STALE_CACHE_EXIT
 
 usage() {
 	echo "usage: tests/run_upgrade.sh /path/to/godot CASE" >&2
-	echo "  CASE: upgrade_preserve upgrade_corrupt upgrade_wrong_type stale_cache_dry_run stale_cache_repair stale_cache_no_godot" >&2
+	echo "  CASE: upgrade_preserve upgrade_turn_stream_off upgrade_corrupt upgrade_wrong_type stale_cache_dry_run stale_cache_repair stale_cache_no_godot" >&2
 	exit 2
 }
 
@@ -74,7 +82,7 @@ GODOT_BIN="${1:-}"
 CASE="${2:-}"
 [[ -n "$GODOT_BIN" && -n "$CASE" ]] || usage
 case "$CASE" in
-	upgrade_preserve|upgrade_corrupt|upgrade_wrong_type|stale_cache_dry_run|stale_cache_repair|stale_cache_no_godot) ;;
+	upgrade_preserve|upgrade_turn_stream_off|upgrade_corrupt|upgrade_wrong_type|stale_cache_dry_run|stale_cache_repair|stale_cache_no_godot) ;;
 	*) usage ;;
 esac
 if [[ "$GODOT_BIN" != */* || ! -f "$GODOT_BIN" || ! -x "$GODOT_BIN" ]]; then
@@ -394,6 +402,24 @@ case_preserve() {
 	check_settings_rewritten
 }
 
+# The pre-rename Turn Stream Off keys (upgrade_v2): the saved file holds the
+# new key with the old value and not the old key; the OBS fields and the reward
+# toggle are still there (independent of Godot's loader).
+case_turn_stream_off() {
+	local f="$SETTINGS_DIR/settings.tres" line
+	grep -qxF 'stream_blackout_bits_enabled = true' "$FIXTURE_V2/data/settings.tres" \
+		|| fail "the upgrade_v2 fixture lacks the old key"
+	boot_case "$FIXTURE_V2/data/settings.tres" turn_stream_off_migrate
+	check_settings_rewritten
+	for line in 'turn_stream_off_power_up_enabled = true' 'shut_down_stream_reward_enabled = true' \
+			'obs_websocket_url = "ws://127.0.0.1"' 'obs_websocket_port = 4466' \
+			'obs_websocket_password = "fixture-obs-password-not-real"'; do
+		grep -qxF "$line" "$f" || fail "saved settings.tres lacks: ${line%% =*}"
+	done
+	grep -q '^stream_blackout_bits_enabled' "$f" && fail "saved settings.tres still holds the old key"
+	echo "run_upgrade: settings.tres migrated (new key written, old key dropped, OBS fields and reward toggle kept)"
+}
+
 case_blocked() {
 	local src="$1" check_case="$2" backups f
 	boot_case "$src" "$check_case"
@@ -502,6 +528,7 @@ echo "run_upgrade: log=$LOG"
 
 case "$CASE" in
 	upgrade_preserve) case_preserve ;;
+	upgrade_turn_stream_off) case_turn_stream_off ;;
 	upgrade_corrupt) case_blocked "$FIXTURE/corrupt/settings_garbage.tres" corrupt ;;
 	upgrade_wrong_type) case_blocked "$FIXTURE/corrupt/settings_not_rssettings.tres" wrong_type ;;
 	stale_cache_dry_run) case_dry_run ;;

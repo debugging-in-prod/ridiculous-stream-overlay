@@ -98,7 +98,7 @@ func start() -> void:
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
-	_build_blackout_controls()
+	_build_turn_stream_off_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
 	if RS.nivek_relay:
@@ -153,9 +153,10 @@ func save_and_start() -> void:
 	RS.enter_overlay_mode()
 	clear_twitch_result()
 	# "Save & Return" with new OBS settings: reconnect with them (only while a
-	# blackout toggle is on). The first Start connects in RSMain._start_sources.
+	# Turn Stream Off toggle is on). The first Start connects in
+	# RSMain._start_sources.
 	if was_active and obs_changed:
-		RS.no_obs_ws.sync_blackout_connection(true)
+		RS.no_obs_ws.sync_turn_stream_off_connection(true)
 
 
 ## X while the overlay is running: what was not saved is dropped. The device
@@ -894,14 +895,15 @@ func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 #endregion
 
 
-#region Stream blackout (OBS)
+#region Turn Stream Off (OBS)
 # Built in code right below the goal unlock toggles, before fit_to_content()
 # measures the window (start()), so every control exists before the window is
 # first shown. Same row rules as above (one setting per row, short texts).
 # - Two opt-in toggles, both off by default (RSSettings
-#   stream_blackout_bits_enabled / shut_down_stream_reward_enabled). Like the
-#   other toggles they write RS.settings at once (debounced save), and connect
-#   or disconnect OBS once the overlay runs (NoOBSWS.sync_blackout_connection).
+#   turn_stream_off_power_up_enabled / shut_down_stream_reward_enabled). Like
+#   the other toggles they write RS.settings at once (debounced save), and
+#   connect or disconnect OBS once the overlay runs
+#   (NoOBSWS.sync_turn_stream_off_connection).
 # - The OBS WebSocket host, port and password (RSSettings obs_websocket_url /
 #   _port / _password) sit in a drawer, collapsed by default and again whenever
 #   the window is hidden; btn_obs_drawer opens and closes it. Committed like
@@ -912,9 +914,9 @@ func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 # taller content never resizes it: the content scrolls instead (a vertical
 # scrollbar may appear; every row's width already leaves room for it). Nothing
 # here calls a resize (smoke checks config_obs_drawer and config_shown_once).
-const OBS_DRAWER_CLOSED_TEXT := "+ OBS WebSocket (for stream blackout)"
-const OBS_DRAWER_OPEN_TEXT := "- OBS WebSocket (for stream blackout)"
-var ck_stream_blackout_bits: CheckButton
+const OBS_DRAWER_CLOSED_TEXT := "+ OBS WebSocket (for Turn Stream Off)"
+const OBS_DRAWER_OPEN_TEXT := "- OBS WebSocket (for Turn Stream Off)"
+var ck_turn_stream_off_power_up: CheckButton
 var ck_shut_down_stream_reward: CheckButton
 var btn_obs_drawer: Button
 ## The drawer body (hidden = collapsed).
@@ -924,23 +926,23 @@ var ln_obs_port: LineEdit
 var ln_obs_password: LineEdit
 
 
-func _build_blackout_controls() -> void:
-	if ck_stream_blackout_bits != null:
+func _build_turn_stream_off_controls() -> void:
+	if ck_turn_stream_off_power_up != null:
 		return
 	var row_after := ck_goal_unlock_thanks
 	var vb := row_after.get_parent() as Container
 	var at: int = row_after.get_index() + 1
 
 	var hs := HSeparator.new()
-	hs.name = &"hs_blackout"
+	hs.name = &"hs_turn_stream_off"
 
-	ck_stream_blackout_bits = CheckButton.new()
-	ck_stream_blackout_bits.name = &"ck_stream_blackout_bits"
-	ck_stream_blackout_bits.text = "Stream blackout (Bits)"
-	ck_stream_blackout_bits.tooltip_text = "Viewers can use Bits for a stream blackout (extension product \"%s\" or the Power-up \"%s\"): a %d s countdown with no cancel, then OBS stops the stream. Needs the OBS WebSocket settings." % [
-		RSCustom.STREAM_BLACKOUT_SKU, RSCustom.TURN_STREAM_OFF_POWER_UP, int(RSAlertOverlay.DURATION)]
-	ck_stream_blackout_bits.set_pressed_no_signal(RS.settings.stream_blackout_bits_enabled)
-	ck_stream_blackout_bits.toggled.connect(_on_ck_stream_blackout_bits_toggled)
+	ck_turn_stream_off_power_up = CheckButton.new()
+	ck_turn_stream_off_power_up.name = &"ck_turn_stream_off_power_up"
+	ck_turn_stream_off_power_up.text = "\"%s\" Power-up" % RSCustom.TURN_STREAM_OFF_POWER_UP
+	ck_turn_stream_off_power_up.tooltip_text = "The \"%s\" Power-up (Bits): a %d s countdown with no cancel, then OBS stops the stream. Off: the Power-up does nothing. Needs the OBS WebSocket settings." % [
+		RSCustom.TURN_STREAM_OFF_POWER_UP, int(RSAlertOverlay.DURATION)]
+	ck_turn_stream_off_power_up.set_pressed_no_signal(RS.settings.turn_stream_off_power_up_enabled)
+	ck_turn_stream_off_power_up.toggled.connect(_on_ck_turn_stream_off_power_up_toggled)
 
 	ck_shut_down_stream_reward = CheckButton.new()
 	ck_shut_down_stream_reward.name = &"ck_shut_down_stream_reward"
@@ -979,7 +981,7 @@ func _build_blackout_controls() -> void:
 	gc_obs.add_child(ln_obs_password)
 	load_obs_fields()
 
-	for n: Control in [hs, ck_stream_blackout_bits, ck_shut_down_stream_reward, btn_obs_drawer, gc_obs]:
+	for n: Control in [hs, ck_turn_stream_off_power_up, ck_shut_down_stream_reward, btn_obs_drawer, gc_obs]:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
@@ -1033,12 +1035,12 @@ func load_obs_fields() -> void:
 
 
 ## Enter in an OBS field: saves the three fields now and, once the overlay
-## runs, reconnects OBS with them (only while a blackout toggle is on).
+## runs, reconnects OBS with them (only while a Turn Stream Off toggle is on).
 func apply_obs_fields() -> void:
 	var changed: bool = _take_obs_fields()
 	RS.save_settings()
 	if changed and RS.overlay_active:
-		RS.no_obs_ws.sync_blackout_connection(true)
+		RS.no_obs_ws.sync_turn_stream_off_connection(true)
 
 
 ## Copies the OBS fields into RS.settings (no save). The host is trimmed; a
@@ -1071,14 +1073,14 @@ func _take_obs_fields() -> bool:
 	return changed
 
 
-func _on_ck_stream_blackout_bits_toggled(toggled_on: bool) -> void:
-	RS.settings.stream_blackout_bits_enabled = toggled_on
+func _on_ck_turn_stream_off_power_up_toggled(toggled_on: bool) -> void:
+	RS.settings.turn_stream_off_power_up_enabled = toggled_on
 	RS.mark_settings_dirty()
-	RS.no_obs_ws.sync_blackout_connection()
+	RS.no_obs_ws.sync_turn_stream_off_connection()
 
 
 func _on_ck_shut_down_stream_reward_toggled(toggled_on: bool) -> void:
 	RS.settings.shut_down_stream_reward_enabled = toggled_on
 	RS.mark_settings_dirty()
-	RS.no_obs_ws.sync_blackout_connection()
+	RS.no_obs_ws.sync_turn_stream_off_connection()
 #endregion
