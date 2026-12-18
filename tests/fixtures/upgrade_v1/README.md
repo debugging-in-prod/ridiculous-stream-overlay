@@ -17,10 +17,13 @@ these files. The wrapper copies them into a throwaway dir before Godot starts.
 | `corrupt/settings_garbage.tres` | `<data_dir>/settings.tres` | `upgrade_corrupt`: text that is not a resource. |
 | `corrupt/settings_not_rssettings.tres` | `<data_dir>/settings.tres` | `upgrade_wrong_type`: a valid Gradient resource. |
 
-The settings keep the run offline without blanking anything in memory:
-`redirect_url` is empty, so `RSSettings.is_twitcher_setup()` is false and
-`RSTwitcher.start()` stops; `nivek_relay_url` is `""`, so the relay is
-disabled even though a device token is set.
+The settings keep the run offline without blanking anything in memory: the
+upgrade check never starts the overlay, so `RSTwitcher.start()` never runs
+(`auto_connect` is absent, i.e. off); `nivek_relay_url` is `""`, so the relay is
+disabled even though a device token is set. `redirect_url` is absent: since M3
+Task 2 a blank one means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, so
+`RSSettings.is_twitcher_setup()` is now true for this fixture (checked by
+`twitch_zero_setup_complete`); the blank is never written as the default.
 
 `max_messages_in_chat = 42` is a retired key (removed from `RSSettings` in
 M1.5). It stays in the fixture on purpose as proof that an old file holding it

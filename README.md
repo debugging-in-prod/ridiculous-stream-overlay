@@ -75,11 +75,24 @@ open **+ Twitch app credentials** (right above **Connect with Twitcher**), fill
 both fields and press Enter, **Connect with Twitcher** or the primary button.
 The secret field is masked and always shows blank; a blank field keeps the
 saved value, and **Forget saved** clears both on the next save.
-The remaining values are still set by hand with the app closed: in
-`<data_dir>/settings.tres` under `[resource]`, set `broadcaster_id`,
-`broadcaster_name` and `redirect_url` (it must match the OAuth redirect URL
-registered on your Twitch application; `redirect_port` defaults to 7170).
-Then start the app and use **Connect with Twitcher** in the config window.
+Nothing else needs editing by hand:
+- **Redirect URL**: the drawer shows it read-only (`http://localhost:18297`,
+  the one the sign-in listens on). Add exactly that URL as an OAuth Redirect
+  URL of your Twitch application. A blank `redirect_url` in `settings.tres`
+  means this default.
+- **Broadcaster**: press **Connect with Twitcher** and sign in in the browser.
+  A blank `broadcaster_id` (and a blank `broadcaster_name`) is filled from the
+  account you signed in with and saved. A saved value is never replaced; to
+  change channel, edit `broadcaster_id` / `broadcaster_name` in
+  `settings.tres` with the app closed.
+
+Changing the client ID (another application, or **Forget saved**) also clears
+the saved Twitch sign-in, because a token only works with the application that
+issued it; sign in again afterwards.
+
+Without a Twitch application the overlay runs relay-only: with just a
+peanutbudder device token, **Save & Start Overlay** starts the relay and leaves
+Twitch off (one warning in the log, no reconnect loop).
 
 Keep credentials and tokens out of commits and builds. The OAuth resource files
 `twitch_oauth_setting.tres` and `twitch_oauth_token.tres` are gitignored.

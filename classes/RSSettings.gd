@@ -234,18 +234,45 @@ func _set(property: StringName, value: Variant) -> bool:
 @export var nivek_device_token: String = ""
 
 # Twitcher settings
+## Blank on a fresh install: filled (with broadcaster_name, when that is blank
+## too) from the signed-in account after the first Twitch sign-in
+## (RSTwitcher.ensure_broadcaster_id). A saved value is never replaced.
 @export var broadcaster_id: String
 @export var broadcaster_name: String
 @export var client_id: String
 @export var client_secret: String
+## Blank means TWITCH_REDIRECT_URL_DEFAULT (effective_redirect_url). The blank
+## is kept as it is (never written as the default), so a saved value keeps its
+## meaning and an old settings.tres needs no migration.
 @export var redirect_url: String
 @export var redirect_port: int = 7170
 
+## The local OAuth redirect URL Twitcher listens on in this repo: the
+## OAuthSetting in rs_main.tscn (smoke check twitch_zero_setup compares them).
+## Register exactly this URL as an "OAuth Redirect URL" of the Twitch
+## application (dev.twitch.tv/console); the config window's credentials drawer
+## shows it.
+const TWITCH_REDIRECT_URL_DEFAULT := "http://localhost:18297"
 
-func is_twitcher_setup() -> bool:
-	if !broadcaster_id: return false
+
+## redirect_url, or TWITCH_REDIRECT_URL_DEFAULT when it is blank.
+func effective_redirect_url() -> String:
+	var url: String = redirect_url.strip_edges()
+	return url if not url.is_empty() else TWITCH_REDIRECT_URL_DEFAULT
+
+
+## The Twitch application is set up: client ID and secret (config window
+## drawer) and a redirect URL (blank = the default). Enough to sign in; the
+## broadcaster is read from that sign-in when it is blank.
+func is_twitch_app_setup() -> bool:
 	if !client_id: return false
 	if !client_secret: return false
-	if !redirect_url: return false
+	if effective_redirect_url().is_empty(): return false
 	if !redirect_port: return false
 	return true
+
+
+## Everything Twitch needs to subscribe: the application and the broadcaster.
+func is_twitcher_setup() -> bool:
+	if !broadcaster_id: return false
+	return is_twitch_app_setup()

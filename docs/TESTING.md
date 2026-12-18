@@ -92,7 +92,8 @@ A `--script` run is only offline when all three of these hold:
 2. **A throwaway user data dir.** It holds `settings.tres` (Twitch and
    relay credentials), `auth.conf` (Twitch token) and the relay cursor.
    With an empty data dir, `RSTwitcher.start()` stops at
-   `is_twitcher_setup()` and the relay has no token from settings.
+   `RSTwitcher.start_skip_reason` (no client ID/secret: relay-only) and the
+   relay has no token from settings.
 3. **`NIVEK_DEVICE_TOKEN` and `NIVEK_RELAY_URL` unset** in the environment
    that Godot actually runs in.
 
@@ -100,8 +101,10 @@ Other config sources, checked by reading the code. None needs a precaution
 beyond the three above:
 - `twitch_oauth_*.tres` are gitignored, and `rs_main.tscn` doesn't reference
   them.
-- The Twitch values baked into `rs_main.tscn` are only used after the
-  `is_twitcher_setup()` check, which reads from the user data dir.
+- The Twitch values baked into `rs_main.tscn` are never used for a sign-in:
+  `RSTwitcher.apply_credentials` replaces (or, with blank settings, clears)
+  the client ID and secret first, and `RSTwitcher.start()` stops at
+  `start_skip_reason` without a client ID/secret in the user data dir.
 - `project.godot` has no `ridiculous_stream/*` credential settings.
 - The OBS module is disabled.
 
@@ -310,9 +313,11 @@ wrote (44d70fa format, fake dummy values only; see its README): `settings.ini`
 pointing at a separate data folder whose path has a space (the split layout),
 `settings.tres` with the credentials and a set of non-default values,
 `auth.conf`, `encryption_key.cfg` and `nivek_relay_cursor.txt`. The wrapper
-copies it in before Godot starts. Nothing is blanked in memory: the fixture's
-empty `redirect_url` stops `RSTwitcher.start()` and its empty
-`nivek_relay_url` keeps the relay disabled; the scene pins the relay's
+copies it in before Godot starts. Nothing is blanked in memory: the overlay is
+never started (so `RSTwitcher.start()` never runs; the fixture's blank
+`redirect_url` now means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, so its
+Twitch setup is complete, `twitch_zero_setup_*`), `auto_connect` is off, and
+its empty `nivek_relay_url` keeps the relay disabled; the scene pins the relay's
 `nivek_relay.env` cache empty. `tests/fixtures/upgrade_v2/` holds only a
 `settings.tres` (the `upgrade_v1` one plus the pre-rename Turn Stream Off keys,
 see its README) for `upgrade_turn_stream_off`; its other user files come from
@@ -320,7 +325,7 @@ see its README) for `upgrade_turn_stream_off`; its other user files come from
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and `shut_down_stream_reward_enabled = true`; the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the reward toggle stays true, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. The wrapper also greps the saved file for the new key, the reward toggle and the three OBS lines, and that the old key is gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
@@ -1107,6 +1112,33 @@ the event consumers are not bound there yet.
   them, so Twitch stays off at Start). Everything logged or printed meanwhile
   (`SmokeLogger` `capture_all` + `capture_prints`) must not contain any of the
   dummy values. The detail prints booleans and key names, never values.
+- `twitch_zero_setup` (right after `config_twitch_credentials_drawer`, before
+  Start, on the shown window, drawer open; M3 Task 2, zero hand-editing). No
+  network: the sign-in and the account lookup are stubbed (RSTwitcher seams
+  `authorize_hook` / `current_user_hook`). Dummy values only
+  (`SMOKE_ZERO_*`). One flag per part:
+  `redirect_default` (a fresh `RSSettings` has a blank `redirect_url` whose
+  `effective_redirect_url()` is `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, the
+  redirect URL of `rs_main.tscn`'s OAuthSetting; a saved value is kept;
+  `is_twitcher_setup()` is true with it blank; the drawer's read-only
+  `ln_twitch_redirect_url` shows it), `broadcaster` (a sign-in with a blank
+  `broadcaster_id` fills id + login and saves them, re-read from disk; a saved
+  id is never replaced and no lookup is made; a saved name is kept when only
+  the id was blank; a failed lookup fails the sign-in with a reason; a stubbed
+  sign-in without `current_user_hook` makes no lookup), `forget_in_memory`
+  (drawer credentials reach Twitcher's OAuthSetting at once; "Forget saved" +
+  save clears them there at once, no restart; `apply_credentials` with blank
+  settings clears them too), `client_switch` (a fake saved sign-in, a fake
+  section under the real token's identifier in the throwaway
+  `user://auth.conf`, is cleared when the saved client ID changes, also
+  before "Connect with Twitcher" signs in; a secret-only change and the same
+  ID again keep it; the file is restored afterwards), `skip_reasons`
+  (`RSTwitcher.start_skip_reason`: relay-only for a device-token-only
+  install, waits for a sign-in with no broadcaster and no connect coming,
+  starts otherwise), `same_size` (window size, `natural_height` and shown
+  resizes unchanged through all of it, drawer opened and closed), and
+  `not_logged` (no dummy value in anything logged or printed). Settings,
+  seams, chat identity and sign-in state are restored and saved.
 - `discord_url_old_settings`: a probe `settings.tres` in the smoke data dir
   written without `discord_url` (older format) loads with every value it holds
   and the default link; saved and re-read it keeps them all plus the new
@@ -1221,6 +1253,14 @@ the event consumers are not bound there yet.
   `settings_saves_ok` unchanged) and without quitting. Reopened again, Save &
   Return saves once and returns to the running overlay. The main window stays
   released (shown) through the reopen, X and Save & Return.
+- `relay_only_start` (right after `startup_reopen`): after the real "Save &
+  Start Overlay" with no Twitch application in the settings, Twitch was told
+  to start (`started`) but stayed off with no error: not ready, not connected,
+  no connect error, EventSub and chat not bound (nothing to reconnect, so no
+  reconnect loop). Then with the settings of a device-token-only install
+  (dummy token, relay URL set; `RSNivekRelay.start` is not called again, no
+  socket): the relay is the cheer source, `RSTwitcher.start()` again stays
+  off for the relay-only reason, nothing raises an error. Restored after.
 
 `config_warning_band` fails on 4441eec on `warning_outside_container` (the
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec
