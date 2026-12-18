@@ -118,7 +118,9 @@ func generate_text_rigidbody(text : String, col : Color, lb_font_size : int):
 	_add_rigid.call_deferred(lb_body, pos, linear_velocity, angular_velocity, true)
 
 
-func add_image_bodies(params : RSBeansParam, pos = null, linear_velocity = null, angular_velocity = null):
+## group: also adds every new body to this group (RSGoalUnlock tags its chaos
+## beans so clear_bodies(group) can free only those).
+func add_image_bodies(params : RSBeansParam, pos = null, linear_velocity = null, angular_velocity = null, group: StringName = &""):
 	if params.img_paths.is_empty():
 		print("RSPhysics: no image passed to 'add_image_bodies()'")
 		return
@@ -142,6 +144,8 @@ func add_image_bodies(params : RSBeansParam, pos = null, linear_velocity = null,
 		physic_material.friction = 0.95
 		physic_material.bounce = 0.25
 		body.physics_material_override = physic_material
+		if not group.is_empty():
+			body.add_to_group(group)
 		var final_pos := Vector2()
 		if not pos:
 			#var safe = 120
@@ -324,15 +328,31 @@ func nuke():
 	await sfx_nuke.finished
 	sfx_boom.play()
 	start_bottom_fire(2.5)
-	for body: RigidBody2D in bodies.get_children():
-		body.queue_free()
-	if is_instance_valid(laser_scene):
-		laser_scene.queue_free()
+	clear_bodies()
 	await sfx_boom.finished
 	sfx_pluck.play()
 	await get_tree().create_timer(10).timeout
 	is_nuking = false
-	
+
+
+## The nuke's clearing part, silent and instant (no sound, no fire, no
+## is_nuking): frees every body (queue_free, so no destroy() shards) and the
+## laser. With a group, frees only the bodies in that group and leaves the
+## laser alone (RSGoalUnlock's chaos end cleanup: only its own beans). Returns
+## the number of bodies freed. obj_count drops when they leave the tree (end of
+## frame).
+func clear_bodies(group: StringName = &"") -> int:
+	var n := 0
+	for body: RigidBody2D in bodies.get_children():
+		if not group.is_empty() and not body.is_in_group(group):
+			continue
+		if not body.is_queued_for_deletion():
+			n += 1
+		body.queue_free()
+	if group.is_empty() and is_instance_valid(laser_scene):
+		laser_scene.queue_free()
+	return n
+
 
 ## Returns the fire's tween so a caller (RSGoalUnlock) can stop its own fire
 ## early; nuke() ignores it.

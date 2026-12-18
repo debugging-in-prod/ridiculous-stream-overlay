@@ -474,6 +474,7 @@ func _run() -> void:
 	await _test_goal_unlock_chaos()
 	await _test_goal_unlock_chaos_stop()
 	await _test_goal_unlock_chaos_cap()
+	await _test_goal_unlock_chaos_cleanup()
 	await _test_goal_unlock_generic()
 	await _test_goal_unlock_thanks()
 	await _test_goal_unlock_settings()
@@ -5908,7 +5909,8 @@ func _fire_visible() -> bool:
 ## the shakes apply their impulses, and near the end (end - 15 %) the speed
 ## lines, boosted snow and the bundle's fire are still on. The bundle ends within
 ## its bounded duration (effect_finished); speed lines, snow, snow boost and fire
-## are cleared; the body count stays within the cap. The shipped constants:
+## are cleared; the body count peaks within the cap and the end cleanup frees
+## every chaos bean (count back to the start). The shipped constants:
 ## CHAOS_BEANS 840 under the cap, waves of <= WAVE_MAX at full size, shakes
 ## stronger than !shake. The same unlock again (relay frame, then the handler
 ## directly) runs nothing; with the setting off an unlock runs nothing. Nuke
@@ -5935,7 +5937,11 @@ func _test_goal_unlock_chaos() -> void:
 	u.effect_finished.connect(on_finished)
 	var c0 := u.chaos_runs
 	var a0 := u.accepted
+	await _settle()
 	var b0 := _bodies()
+	var peak := [b0]
+	var on_count := func(c: int) -> void: peak[0] = maxi(peak[0], c)
+	ps.count_updated.connect(on_count)
 	var rows0 := _snow_rows()
 	var waves := RSGoalUnlock.bean_waves()
 	var full_wave: int = ceili(float(RSGoalUnlock.CHAOS_BEANS) / waves)
@@ -6005,8 +6011,13 @@ func _test_goal_unlock_chaos() -> void:
 		and not u.is_snow_boosted() and is_equal_approx(_snow_rows(), rows0) \
 		and not u.is_fire_showing() and not _fire_visible()
 	await _settle()
+	ps.count_updated.disconnect(on_count)
 	var b1 := _bodies()
-	var bodies_ok: bool = b1 > b0 and b1 <= ps.SHARD_BODIES_CAP
+	# The beans came (peak above the start, within the cap) and the end cleanup
+	# freed them all again (back to the start).
+	var freed_n := u.last_beans_cleared # the lockout run below resets it
+	var bodies_ok: bool = peak[0] > b0 and peak[0] <= ps.SHARD_BODIES_CAP and b1 == b0 \
+		and freed_n == spawned
 
 	var runs1 := u.chaos_runs
 	var d0 := u.duplicates
@@ -6041,11 +6052,11 @@ func _test_goal_unlock_chaos() -> void:
 	_report("goal_unlock_chaos", calm and consts_ok and started and visuals_on and zero_g and late_on and bounded \
 		and steps_ok and waves_ok and shakes_ok and cleared and bodies_ok and no_rerun and off_ok and lockout \
 		and gravity_back and speed_mat_ok,
-		"calm=%s consts=%s (beans %d, %d waves of <= %d) started_via_registry=%s visuals_on=%s zero_g=%s late_on=%s ended_in=%.2fs (bundle %.2fs) bounded=%s steps=%s(%s) waves=%s spawned=%d (%s) shakes=%d impulses=%d (%s) cleared=%s bodies %d -> %d (cap %d)=%s duplicate_no_rerun=%s off_runs_nothing=%s nuke_lockout=%s (skipped %d) gravity_back=%s speed_mat_ok=%s (shader_material=%s noise_tex=%s line_alpha=%.2f)" % [
+		"calm=%s consts=%s (beans %d, %d waves of <= %d) started_via_registry=%s visuals_on=%s zero_g=%s late_on=%s ended_in=%.2fs (bundle %.2fs) bounded=%s steps=%s(%s) waves=%s spawned=%d (%s) shakes=%d impulses=%d (%s) cleared=%s bodies %d -> peak %d -> %d (cap %d, end cleanup freed %d)=%s duplicate_no_rerun=%s off_runs_nothing=%s nuke_lockout=%s (skipped %d) gravity_back=%s speed_mat_ok=%s (shader_material=%s noise_tex=%s line_alpha=%.2f)" % [
 		calm, consts_ok, RSGoalUnlock.CHAOS_BEANS, waves, full_wave, started, visuals_on, zero_g, late_on,
 		secs, chaos_secs, bounded, steps_desc, steps_ok, wave_sizes, spawned, waves_ok,
-		shakes, pulses, shakes_ok, cleared, b0, b1,
-		ps.SHARD_BODIES_CAP, bodies_ok, no_rerun, off_ok, lockout, locked, gravity_back,
+		shakes, pulses, shakes_ok, cleared, b0, peak[0], b1,
+		ps.SHARD_BODIES_CAP, freed_n, bodies_ok, no_rerun, off_ok, lockout, locked, gravity_back,
 		speed_mat_ok, speed_mat != null, speed_noise_ok, speed_alpha])
 
 
@@ -6154,6 +6165,91 @@ func _test_goal_unlock_chaos_cap() -> void:
 		"calm=%s accepted=%s done=%s capped=%s (spawned %d, waves %s, peak %d, end %d, cap %d) gravity_back=%s" % [
 		calm, accepted, done, capped, u.last_beans_spawned, u.last_wave_sizes, peak[0], at_end,
 		ps.SHARD_BODIES_CAP, gravity_back])
+
+
+## End cleanup, CHAOS_CLEANUP_RUNS chaos bundles in a row (scaled to 0.1 = 1.6 s,
+## 27 beans each), with one plain fake bean (not chaos's) on screen before: each
+## bundle spawns its beans (peak above the baseline) and at its end frees them
+## all (last_beans_cleared == last_beans_spawned), so after every end obj_count is
+## back to the pre-chaos baseline (nothing piles up across runs), no body is left
+## in CHAOS_BODY_GROUP, the pre-existing bean is untouched, no nuke lockout is
+## left behind (is_nuking off, the next run skips no step), the speed lines and
+## fire are gone, and gravity comes back to default. The marker bean is removed
+## after it.
+const CHAOS_CLEANUP_RUNS := 2
+
+
+func _test_goal_unlock_chaos_cleanup() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var ps: RSPhysicsScene = RS.physic_scene
+	var saved := _unlock_save()
+	var calm: bool = await _until(func(): return not ps.is_nuking and not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0 and is_equal_approx(_gravity(), ps.default_gravity), 15.0)
+	RS.settings.goal_unlock_effects_enabled = true
+	u.seconds_scale = 0.1
+	u.beans_override = 27
+	_chaos_test_timing()
+	var finished: Array[String] = []
+	var on_finished := func(k: String) -> void: finished.append(k)
+	u.effect_finished.connect(on_finished)
+	var peak := [0]
+	var on_count := func(c: int) -> void: peak[0] = maxi(peak[0], c)
+	ps.count_updated.connect(on_count)
+
+	# A bean that was on screen before chaos mode (not tagged): must survive.
+	var marker_before := {}
+	for b in ps.bodies.get_children():
+		marker_before[b] = true
+	ps.add_image_bodies(RSCustom.fake_beans_param())
+	await _settle()
+	var pre: Array[Node] = []
+	for b in ps.bodies.get_children():
+		if not b.is_queued_for_deletion():
+			pre.append(b)
+	var marker_ok: bool = pre.size() > marker_before.size()
+	var b0 := _bodies()
+
+	var runs_ok := true
+	var desc := PackedStringArray()
+	for i: int in CHAOS_CLEANUP_RUNS:
+		peak[0] = _bodies()
+		var accepted: bool = u.play(RSGoalUnlock.KEY_CHAOS)
+		var done: bool = await _until(func(): return finished.size() == i + 1 and not u.is_busy(), u.chaos_s() + 3.0)
+		var spawned := u.last_beans_spawned
+		var freed := u.last_beans_cleared
+		var no_lock: bool = not ps.is_nuking and u.last_skipped.is_empty()
+		var visuals_gone: bool = not u.is_speed_lines_showing() and not u.is_fire_showing() and not _fire_visible()
+		await _settle()
+		var now := _bodies()
+		var tagged := 0
+		for b in ps.bodies.get_children():
+			if b.is_in_group(RSGoalUnlock.CHAOS_BODY_GROUP) and not b.is_queued_for_deletion():
+				tagged += 1
+		var pre_alive := true
+		for b in pre:
+			if not is_instance_valid(b) or b.is_queued_for_deletion():
+				pre_alive = false
+		var ok: bool = accepted and done and finished[i] == RSGoalUnlock.KEY_CHAOS and spawned > 0 \
+			and peak[0] > b0 and freed == spawned and now == b0 and tagged == 0 and pre_alive \
+			and no_lock and visuals_gone
+		runs_ok = runs_ok and ok
+		desc.append("run %d: ok=%s spawned=%d freed=%d peak=%d end=%d tagged_left=%d pre_alive=%s no_lock=%s visuals_gone=%s" % [
+			i + 1, ok, spawned, freed, peak[0], now, tagged, pre_alive, no_lock, visuals_gone])
+
+	ps.count_updated.disconnect(on_count)
+	var gravity_back: bool = await _until(func(): return is_equal_approx(_gravity(), ps.default_gravity), 10.0)
+	u.effect_finished.disconnect(on_finished)
+	_unlock_restore(saved)
+	var removed := 0
+	for b in ps.bodies.get_children():
+		if not marker_before.has(b) and not b.is_queued_for_deletion():
+			b.queue_free()
+			removed += 1
+	await get_tree().process_frame
+	_report("goal_unlock_chaos_cleanup", calm and marker_ok and runs_ok and gravity_back,
+		"calm=%s marker=%s baseline=%d %s gravity_back=%s (removed %d bodies after)" % [
+		calm, marker_ok, b0, "; ".join(desc), gravity_back, removed])
 
 
 ## Unknown effect_key and empty effect_key -> the generic celebration (snow for

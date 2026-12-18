@@ -841,7 +841,8 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   skipped; the waves add up to 27 beans, each <= `WAVE_MAX`; the shakes apply
   at least 60 impulses; the bundle ends within its length + 1 s
   (`effect_finished`); speed lines, snow, snow boost (rows restored) and fire
-  are cleared; bodies were added and stay within `SHARD_BODIES_CAP`. The same
+  are cleared; the body count peaks above the start within `SHARD_BODIES_CAP`
+  and the end cleanup frees every chaos bean (count back to the start). The same
   unlock again (relay frame, then the handler directly) runs nothing, and with
   the setting off an unlock runs nothing. Nuke lockout (bundle scaled to
   0.8 s): with `is_nuking` set, all 21 physics steps (beans, zero-G, shakes,
@@ -857,7 +858,7 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   `effect_finished` is not emitted, the queue frees up, and gravity comes back.
   The beans it spawned are removed afterwards, so the later checks don't carry
   the extra bodies.
-- The three chaos checks shorten the goal unlock queue's gap to 0.1 s
+- The four chaos checks shorten the goal unlock queue's gap to 0.1 s
   (`queue.gap_s`) and zero-G's gravity ramp back to 0.3 s
   (`RSPhysicsScene.gravity_ramp_s`, `GRAVITY_RAMP_S` 5 s otherwise); both are
   restored after each check. Neither is what they test, and the unscaled 5 s
@@ -866,6 +867,13 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   for 10 bodies; a 27-bean bundle (scaled to 1.6 s) gives out exactly 10
   beans over its waves and `obj_count` never passes `SHARD_BODIES_CAP`; the
   offset is removed again.
+- `goal_unlock_chaos_cleanup`: with one plain fake bean (not chaos's) on
+  screen, two 27-bean bundles (scaled to 1.6 s) run back to back. After
+  each end, every bean it spawned is freed (`last_beans_cleared` ==
+  `last_beans_spawned`), `obj_count` is back to the pre-chaos baseline (no pile
+  up), no body is left in `CHAOS_BODY_GROUP`, the plain bean survives, no nuke
+  lockout is left (`is_nuking` off, the next run skips no step), speed lines
+  and fire are gone, and gravity comes back. The plain bean is removed after.
 - `goal_unlock_generic`: an unknown `effect_key` and an empty one each play
   the celebration (snow, scaled to 0.5 s), are counted as unknown, run no chaos,
   and the snow is off again after each. `resolve_key` is checked. It starts
