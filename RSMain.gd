@@ -66,6 +66,13 @@ var wheel_of_random: RSWheelOfRandom
 ## first import, so it is not a source for the startup rule.
 const CustomMediaStore := preload("res://classes/RSCustomMedia.gd")
 var custom_media: CustomMediaStore = CustomMediaStore.new()
+## Plays custom media on the overlay (M5 Task 2, classes/RSCustomMediaPlayer.gd,
+## no class_name): audio on the Effects bus, .ogv on its own CanvasLayer.
+## Created in start_everything() under Modules. Opens no connection and
+## receives no events (RSCustom's channel-point dispatch, started after Start,
+## calls play_reward), so it is not a source for the startup rule.
+const CustomMediaPlayer := preload("res://classes/RSCustomMediaPlayer.gd")
+var custom_media_player: CustomMediaPlayer
 
 # Debounced settings save (mark_settings_dirty). Created in code in _ready().
 const SETTINGS_SAVE_DELAY_S := 0.75
@@ -238,6 +245,9 @@ func start_everything() -> void:
 	goal_unlock = RSGoalUnlock.new()
 	goal_unlock.name = &"RSGoalUnlock"
 	$Modules.add_child(goal_unlock)
+	custom_media_player = CustomMediaPlayer.new()
+	custom_media_player.name = &"RSCustomMediaPlayer"
+	$Modules.add_child(custom_media_player)
 	cheer.start()
 	thanks.start()
 	vetting.start()

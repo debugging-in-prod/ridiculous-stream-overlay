@@ -200,6 +200,15 @@ Known issues:
   `!scawy`, `!irad`, `!pandano`, `!toggle_music`.
 - A few features are Windows-only (Brave history reward, the floating-menu
   "test" button, which shells out to PowerShell).
+- Custom media (M5) is stored in `user://custom_media/`, i.e. Godot's user
+  data dir, and does **not** follow a custom data folder set in
+  `settings.ini` (`RSSettings.data_dir`), unlike `settings.tres`. Moving the
+  data folder leaves the media (and the registry's files) behind in the
+  default location; the entries still play from there. Decide whether to move
+  it under `RSSettings.data_dir` (needs a migration that moves existing
+  files).
+- Custom media file picker on Linux: the native dialog needs the XDG desktop
+  portal; without it Godot shows its own file dialog (works, looks different).
 - `rs_main.tscn` still contains the original author's Twitch application
   credentials. They are not used (credentials come from `RSSettings`), but they
   are exposed in the repo.
@@ -649,9 +658,32 @@ Work items, in order:
    `custom_media_defaults`, `custom_media_not_written`). Smoke:
    `custom_media_agreement_gate`, `custom_media_formats_load`,
    `custom_media_unsupported_ffmpeg_hint`, `custom_media_path_guard`,
-   `custom_media_persist_remove`. **Next (M5 Task 2):** the agreement checkbox
-   and add/remove list in the config window (without resizing the shown
-   window), and playing entries from effects.
+   `custom_media_persist_remove`.
+   **Config UI and playback done** (M5 Task 2, `feat/m5-custom-media-ui`): the
+   config window's "Custom sounds & videos" drawer (collapsed, below the OBS
+   drawer, built before `fit_to_content`, so the shown window is never
+   resized) has the copyright agreement checkbox, "Add sound" / "Add video"
+   (native file dialog, `ACCESS_FILESYSTEM`, format filters; disabled with an
+   inline hint until the agreement is ticked), the ffmpeg command, a status
+   line (green / red) and the item list with Preview and Remove.
+   `classes/RSCustomMediaPlayer.gd` (no `class_name`, `RS.custom_media_player`)
+   plays audio on the Effects bus (scaled by the Effects volume slider, players
+   freed on finish) and `.ogv` on its own overlay CanvasLayer (aspect-fit to
+   the viewport, hidden and freed on finish, a video that doesn't start within
+   1.5 s is dropped). A channel-point reward titled exactly like an item plays
+   it (after built-in titles; generic, not paid); code can call
+   `play_by_name` / `play`. Missing, empty or corrupt files are refused
+   without errors. Smoke: `config_custom_media_drawer`,
+   `custom_media_persist_failure`, `custom_media_playback`.
+   #77 lows: import checks are "audio decoded, video header checked" (Theora
+   frames decode only in a playing VideoStreamPlayer; the runtime watchdog
+   covers a damaged body); `_persist()` returns the `RS.save_settings()` Error
+   and a failed save rolls the import / remove back and returns `save_failed`
+   instead of `ok: true`; the custom data folder issue is a known issue below.
+   Follow-ups: look at the drawer and a video on Windows and Wayland by eye; a
+   large video copies synchronously (the window freezes for the copy); maybe a
+   per-item trigger field or chat command later (needs a decision on viewer
+   spam).
 3. Late, low priority: automatic mp4 → `.ogv` conversion with ffmpeg. Decide
    on bundling first (section 7).
 

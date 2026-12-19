@@ -426,8 +426,10 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 	var user: RSUser = await RS.user_mng.get_any_user_from_username(data.username)
 	#if await !RS.no_obs_ws.is_stream_on: chat_on_stream_off(data.username); return
 	# Precedence: generic literal titles, then the Cheer! title (a setting), then
-	# Kevin's titles (only with kevin_channel_extras, read after the await).
-	# Unknown titles do nothing.
+	# Kevin's titles (only with kevin_channel_extras, read after the await),
+	# then the streamer's own custom media named exactly like the reward (M5,
+	# RSCustomMediaPlayer.play_reward; generic, ungated, not paid). Other titles
+	# do nothing.
 	var title: String = data.reward_title
 	var e: RSEffects.Entry = reward_effects.find(title)
 	# Generic entries are open (GATE_NONE) except the opt-in ones ("Shut down
@@ -443,6 +445,8 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 		e = kevin_reward_effects.find(title)
 	if e != null:
 		RSEffects.run(e, user, data)
+	elif is_instance_valid(RS.custom_media_player):
+		RS.custom_media_player.play_reward(title)
 
 
 func _toggle_mic_mute(user: RSUser) -> void:

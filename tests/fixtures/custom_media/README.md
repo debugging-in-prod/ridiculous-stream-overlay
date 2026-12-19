@@ -2,8 +2,9 @@
 
 Tiny procedural media for the custom media smoke checks
 (`custom_media_formats_load`, `custom_media_unsupported_ffmpeg_hint`,
-`custom_media_path_guard`, `custom_media_persist_remove` in
-`tests/smoke_all.gd`). Original (generated locally with ffmpeg from sine tones
+`custom_media_path_guard`, `custom_media_persist_remove`,
+`config_custom_media_drawer`, `custom_media_persist_failure`,
+`custom_media_playback` in `tests/smoke_all.gd`). Original (generated locally with ffmpeg from sine tones
 and the `testsrc` pattern); no downloaded or third-party material, so they stay
 valid after the `local_res/` copyright clean-up (`docs/ASSET_AUDIT.md`).
 

@@ -251,10 +251,13 @@ What it adds on top of the wrapper:
 - Requires each `ISOLATION … OK` line, including the positive control
   `control_connects`, the `STRESS: relay and Twitch inert` line, and no
   `SMOKE … FAIL` line, on top of the pass markers.
-- Requires the M5 / #76 smoke lines (`custom_media_agreement_gate`,
+- Requires the M5 / #76 / #77 smoke lines (`custom_media_agreement_gate`,
   `custom_media_formats_load`, `custom_media_unsupported_ffmpeg_hint`,
   `custom_media_path_guard`, `custom_media_persist_remove`,
-  `sign_in_reset_marker_retry`) next to the earlier required ones.
+  `config_custom_media_drawer`, `custom_media_persist_failure`,
+  `custom_media_playback`, `sign_in_reset_marker_retry`) and
+  `config_shown_once OK resized_while_shown=[]` next to the earlier required
+  ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`
   and `custom_media_not_written` in `upgrade_preserve` and
   `upgrade_turn_stream_off`) and the `RSBOOT missing=`
@@ -1463,6 +1466,50 @@ source folder and imported by absolute path.
   `custom_media` key, so untouched installs and the upgrade fixtures gain no
   lines (also checked on the real boot path by `custom_media_defaults` and
   `custom_media_not_written` in `upgrade_preserve` / `upgrade_turn_stream_off`).
+
+### Custom media UI and playback (M5 Task 2)
+
+- `config_custom_media_drawer` (before `config_shown_once`, so that check
+  covers it too): on the shown window before Start, with `RS.custom_media`
+  pointed at the scratch folder (restored after; `user://custom_media/` is
+  never created): the drawer sits below the OBS drawer, collapsed; with the
+  agreement off (default) "Add sound" / "Add video" are disabled, the status
+  line shows the gate hint, `open_custom_media_picker` refuses (no dialog) and
+  an import through the drawer is refused (`not_agreed`). Opened and the
+  agreement ticked (clicks): both buttons enabled, the picker opens with the
+  audio filter (`*.wav, *.ogg, *.mp3`) or the video filter (`*.ogv`) (test
+  hook instead of the dialog), the dialog is an open-file dialog with
+  `ACCESS_FILESYSTEM`, the ffmpeg command is shown verbatim. Adding the `.ogg`
+  and `.ogv` fixtures (as `file_selected` would) adds two rows with Preview /
+  Remove (name field used, then cleared; green status); an `.mp4` is refused
+  with a red status holding the ffmpeg command. Removing both deletes the
+  copies and shows "No sounds or videos added yet." Through all of it the
+  window size and `natural_height` never change and no shown resize is
+  recorded (`shown_resizes +0`).
+- `custom_media_persist_failure` (#77 low, after `custom_media_persist_remove`):
+  a scratch store whose `persist` returns `ERR_FILE_CANT_WRITE`: the import
+  fails with `save_failed` ("could not be saved"), registry unchanged, copy
+  deleted; with a good persist it imports; a failing remove returns
+  `save_failed`, the entry is back and its file still plays; then the remove
+  works. Real wiring: `RS.custom_media` with `RS.save_settings` refused
+  (`RSLoader.settings_save_block_reason`, the expected `push_error` dropped)
+  imports nothing, `RS.settings` is unchanged and the drawer shows the error
+  in red.
+- `custom_media_playback` (after `reward_beer_nye`, overlay started), with a
+  scratch store set as `RS.custom_media_player.store`: a `.wav` plays on one
+  `AudioStreamPlayer` on the Effects bus, freed when it finishes; the `.ogv`
+  shows layer 100 with a full-viewport `AspectRatioContainer` (fit) and an
+  expanding `VideoStreamPlayer` on the Effects bus, playing, mouse ignored;
+  when it finishes the layer hides, the stream is dropped and `video_ended`
+  says `finished`. An EventSub channel-point reward titled like the entry
+  plays it; an unknown title plays nothing. Fallback without errors: an
+  unknown id, a deleted copy, a copy overwritten with junk (corrupt video) and
+  an emptied copy are all refused (`last_error` says why), nothing is added or
+  shown, four refusals counted.
+- Not covered headless: a `.ogv` whose header is fine but whose frames don't
+  decode (the player's 1.5 s start watchdog hides it); building such a file
+  without an engine run to confirm it raises no engine error was not worth the
+  flakiness. Check by hand (docs/FEATURES.md manual checklist).
 
 `config_warning_band` fails on 4441eec on `warning_outside_container` (the
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec

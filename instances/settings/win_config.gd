@@ -103,6 +103,8 @@ func start() -> void:
 	# Inserted right below the goal unlock toggles, so the volume row ends up
 	# above the Turn Stream Off rows built just before it.
 	_build_effects_volume_controls()
+	# Right below the OBS drawer (collapsed, so it adds two rows to the height).
+	_build_custom_media_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
 	if RS.nivek_relay:
@@ -131,6 +133,10 @@ func refresh_for_mode() -> void:
 	refresh_twitch_button()
 	load_obs_fields()
 	load_twitch_credential_fields()
+	if ck_custom_media_agree != null:
+		ck_custom_media_agree.set_pressed_no_signal(RS.settings.custom_media_copyright_agreed)
+		_refresh_custom_media_gate()
+		refresh_custom_media_list()
 	btn_primary.text = PRIMARY_RETURN_TEXT if RS.overlay_active else PRIMARY_START_TEXT
 	btn_primary.tooltip_text = "Saves the settings and returns to the running overlay." if RS.overlay_active \
 		else "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
@@ -175,6 +181,8 @@ func discard_unsaved() -> void:
 	ln_discord_url.text = RS.settings.discord_url
 	load_obs_fields()
 	load_twitch_credential_fields()
+	if ln_custom_media_name != null:
+		ln_custom_media_name.text = ""
 #endregion
 
 
@@ -1425,4 +1433,400 @@ func _take_twitch_credentials() -> bool:
 			RS.twitcher.apply_credentials()
 		refresh_twitch_button()
 	return changed
+#endregion
+
+
+#region Custom media (M5: the streamer's own sounds and videos)
+# Built in code right below the OBS drawer (start(), after
+# _build_effects_volume_controls()), before fit_to_content() measures the
+# window, so every control exists before the window is first shown. Same
+# drawer as the OBS / Twitch credentials ones: collapsed by default and again
+# whenever the window is hidden, it opens inside scr_config, so the window is
+# never resized. Opening it, adding or removing items and every status message
+# only change the scrolled content (smoke checks config_custom_media_drawer and
+# config_shown_once).
+# - The copyright agreement checkbox (RSSettings.custom_media_copyright_agreed,
+#   default off; a toggle like the others: written at once, debounced save).
+#   Until it is ticked, "Add sound" / "Add video" are disabled and the status
+#   line says why; RSCustomMedia refuses imports without it as well.
+# - "Add sound" (.wav/.ogg/.mp3) / "Add video" (.ogv) open a FileDialog on the
+#   whole file system (ACCESS_FILESYSTEM, the OS dialog when there is one).
+#   The picked file is copied into user://custom_media/ on this PC
+#   (RS.custom_media.import_file, which saves the settings); nothing is
+#   uploaded. The optional name field names it (blank = the file name); that
+#   name is also the channel-point reward title that plays it.
+# - The ffmpeg command for converting other video is shown, selectable.
+# - One row per item: its name, Preview (plays it now; videos only once the
+#   overlay is started, since the overlay draws nothing before Start) and
+#   Remove (stops it, removes it from the list and deletes its copy).
+# - lb_custom_media_status: the result of the last add / remove / preview, in
+#   green or red (errors include the reason, e.g. the ffmpeg hint for an
+#   unsupported file or a failed settings save).
+const CustomMediaStore := preload("res://classes/RSCustomMedia.gd")
+const CUSTOM_MEDIA_DRAWER_CLOSED_TEXT := "+ Custom sounds & videos"
+const CUSTOM_MEDIA_DRAWER_OPEN_TEXT := "- Custom sounds & videos"
+const CUSTOM_MEDIA_AGREE_TEXT := "I won't breach copyright"
+const CUSTOM_MEDIA_AGREEMENT := "By ticking this, I confirm that every sound and video I add is my own or that I have permission to use it on stream, and that adding it breaches no one's copyright. Added files stay on this PC and are never uploaded."
+const CUSTOM_MEDIA_GATE_HINT := "Tick the copyright agreement above to add sounds and videos."
+const CUSTOM_MEDIA_FORMATS_HINT := "Plays .wav, .ogg and .mp3 sounds and .ogv (Ogg Theora) videos. Convert other videos with ffmpeg:"
+const CUSTOM_MEDIA_TRIGGER_HINT := "A channel-point reward named exactly like an item plays it."
+const CUSTOM_MEDIA_AUDIO_FILTER := "*.wav, *.ogg, *.mp3 ; Sounds (.wav, .ogg, .mp3)"
+const CUSTOM_MEDIA_VIDEO_FILTER := "*.ogv ; Ogg Theora videos (.ogv)"
+const CUSTOM_MEDIA_OK_COLOR := Color(0.45, 0.88, 0.5)
+const CUSTOM_MEDIA_ERROR_COLOR := Color(1.0, 0.47, 0.42)
+var hs_custom_media: HSeparator
+var btn_custom_media_drawer: Button
+## The drawer body (hidden = collapsed).
+var vb_custom_media: VBoxContainer
+var ck_custom_media_agree: CheckBox
+var ln_custom_media_name: LineEdit
+var btn_custom_media_add_audio: Button
+var btn_custom_media_add_video: Button
+var ln_custom_media_ffmpeg: LineEdit
+var lb_custom_media_status: Label
+## One row per entry (rebuilt by refresh_custom_media_list).
+var vb_custom_media_list: VBoxContainer
+## Created at the first "Add ..." click (a Window child: no layout effect).
+var fd_custom_media: FileDialog
+## "audio" or "video": what the open picker adds.
+var custom_media_picker_kind: String = ""
+## Tests only: when valid, open_custom_media_picker calls it with (kind,
+## filters) instead of showing the file dialog.
+var custom_media_picker_hook: Callable = Callable()
+## The last status: text and whether it was an error (for tests and tooltips).
+var custom_media_status_text: String = ""
+var custom_media_status_error := false
+
+
+func _build_custom_media_controls() -> void:
+	if btn_custom_media_drawer != null:
+		return
+	var row_after: Control = gc_obs if gc_obs != null else ck_goal_unlock_thanks
+	var vb := row_after.get_parent() as Container
+	var at: int = row_after.get_index() + 1
+
+	hs_custom_media = HSeparator.new()
+	hs_custom_media.name = &"hs_custom_media"
+
+	btn_custom_media_drawer = Button.new()
+	btn_custom_media_drawer.name = &"btn_custom_media_drawer"
+	btn_custom_media_drawer.toggle_mode = true
+	btn_custom_media_drawer.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn_custom_media_drawer.clip_text = true
+	btn_custom_media_drawer.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn_custom_media_drawer.text = CUSTOM_MEDIA_DRAWER_CLOSED_TEXT
+	btn_custom_media_drawer.tooltip_text = "Shows or hides your own sounds and videos. They are copied to this PC's user data folder and never uploaded."
+	btn_custom_media_drawer.toggled.connect(_on_btn_custom_media_drawer_toggled)
+
+	vb_custom_media = VBoxContainer.new()
+	vb_custom_media.name = &"vb_custom_media"
+	vb_custom_media.visible = false
+
+	ck_custom_media_agree = CheckBox.new()
+	ck_custom_media_agree.name = &"ck_custom_media_agree"
+	ck_custom_media_agree.text = CUSTOM_MEDIA_AGREE_TEXT
+	ck_custom_media_agree.tooltip_text = CUSTOM_MEDIA_AGREEMENT
+	ck_custom_media_agree.set_pressed_no_signal(RS.settings.custom_media_copyright_agreed)
+	ck_custom_media_agree.toggled.connect(_on_ck_custom_media_agree_toggled)
+	var lb_agreement := _custom_media_wrap_label(&"lb_custom_media_agreement", CUSTOM_MEDIA_AGREEMENT)
+
+	ln_custom_media_name = LineEdit.new()
+	ln_custom_media_name.name = &"ln_custom_media_name"
+	ln_custom_media_name.placeholder_text = "Name / reward title (optional)"
+	ln_custom_media_name.tooltip_text = "Name for the next file you add. Blank uses the file name. A channel-point reward with exactly this title plays it."
+	ln_custom_media_name.max_length = CustomMediaStore.MAX_NAME_LENGTH
+	ln_custom_media_name.caret_blink = true
+
+	var row_add := HBoxContainer.new()
+	row_add.name = &"hb_custom_media_add"
+	btn_custom_media_add_audio = Button.new()
+	btn_custom_media_add_audio.name = &"btn_custom_media_add_audio"
+	btn_custom_media_add_audio.text = "Add sound"
+	btn_custom_media_add_audio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_custom_media_add_audio.pressed.connect(func() -> void: open_custom_media_picker(CustomMediaStore.KIND_AUDIO))
+	btn_custom_media_add_video = Button.new()
+	btn_custom_media_add_video.name = &"btn_custom_media_add_video"
+	btn_custom_media_add_video.text = "Add video"
+	btn_custom_media_add_video.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_custom_media_add_video.pressed.connect(func() -> void: open_custom_media_picker(CustomMediaStore.KIND_VIDEO))
+	row_add.add_child(btn_custom_media_add_audio)
+	row_add.add_child(btn_custom_media_add_video)
+
+	lb_custom_media_status = _custom_media_wrap_label(&"lb_custom_media_status", "")
+
+	var lb_formats := _custom_media_wrap_label(&"lb_custom_media_formats", CUSTOM_MEDIA_FORMATS_HINT)
+	ln_custom_media_ffmpeg = LineEdit.new()
+	ln_custom_media_ffmpeg.name = &"ln_custom_media_ffmpeg"
+	ln_custom_media_ffmpeg.editable = false
+	ln_custom_media_ffmpeg.selecting_enabled = true
+	ln_custom_media_ffmpeg.text = CustomMediaStore.FFMPEG_OGV_COMMAND
+	ln_custom_media_ffmpeg.tooltip_text = "Select and copy this command; replace input.mp4 / output.ogv with your file names. ffmpeg is a free tool you install yourself."
+	var lb_trigger := _custom_media_wrap_label(&"lb_custom_media_trigger", CUSTOM_MEDIA_TRIGGER_HINT)
+
+	vb_custom_media_list = VBoxContainer.new()
+	vb_custom_media_list.name = &"vb_custom_media_list"
+
+	for n: Control in [ck_custom_media_agree, lb_agreement, ln_custom_media_name, row_add, lb_custom_media_status,
+			lb_formats, ln_custom_media_ffmpeg, lb_trigger, vb_custom_media_list]:
+		vb_custom_media.add_child(n)
+	refresh_custom_media_list()
+	_refresh_custom_media_gate()
+
+	for n: Control in [hs_custom_media, btn_custom_media_drawer, vb_custom_media]:
+		vb.add_child(n)
+		vb.move_child(n, at)
+		at += 1
+	# Collapsed again whenever the window is hidden: closed each time it shows.
+	visibility_changed.connect(_on_visibility_changed_custom_media_drawer)
+	# Video previews become available at Start.
+	if not RS.overlay_activated.is_connected(refresh_custom_media_list):
+		RS.overlay_activated.connect(refresh_custom_media_list)
+
+
+func _custom_media_wrap_label(node_name: StringName, text: String) -> Label:
+	var lb := Label.new()
+	lb.name = node_name
+	lb.text = text
+	lb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return lb
+
+
+## The store the drawer adds to and removes from (RS.custom_media).
+func custom_media_store() -> CustomMediaStore:
+	return RS.custom_media
+
+
+## True while the custom media drawer is open.
+func is_custom_media_drawer_open() -> bool:
+	return vb_custom_media != null and vb_custom_media.visible
+
+
+## Opens or closes the drawer (same as clicking btn_custom_media_drawer).
+func set_custom_media_drawer_open(open: bool) -> void:
+	if btn_custom_media_drawer == null:
+		return
+	if btn_custom_media_drawer.button_pressed != open:
+		btn_custom_media_drawer.button_pressed = open # emits toggled
+	else:
+		_on_btn_custom_media_drawer_toggled(open)
+
+
+func _on_btn_custom_media_drawer_toggled(toggled_on: bool) -> void:
+	vb_custom_media.visible = toggled_on
+	btn_custom_media_drawer.text = CUSTOM_MEDIA_DRAWER_OPEN_TEXT if toggled_on else CUSTOM_MEDIA_DRAWER_CLOSED_TEXT
+
+
+func _on_visibility_changed_custom_media_drawer() -> void:
+	if not visible:
+		set_custom_media_drawer_open(false)
+		set_custom_media_status("", false)
+		if ln_custom_media_name != null:
+			ln_custom_media_name.text = ""
+		if fd_custom_media != null and fd_custom_media.visible:
+			fd_custom_media.hide()
+
+
+func _on_ck_custom_media_agree_toggled(toggled_on: bool) -> void:
+	RS.settings.custom_media_copyright_agreed = toggled_on
+	RS.mark_settings_dirty()
+	set_custom_media_status("", false)
+	_refresh_custom_media_gate()
+
+
+## True when adding is allowed (the copyright agreement is ticked).
+func is_custom_media_add_allowed() -> bool:
+	return RS.settings.custom_media_copyright_agreed
+
+
+## Add buttons enabled only with the agreement; the status line shows the gate
+## hint while it is missing (unless a newer message is showing).
+func _refresh_custom_media_gate() -> void:
+	if btn_custom_media_add_audio == null:
+		return
+	var allowed: bool = is_custom_media_add_allowed()
+	btn_custom_media_add_audio.disabled = not allowed
+	btn_custom_media_add_video.disabled = not allowed
+	btn_custom_media_add_audio.tooltip_text = "Pick a .wav, .ogg or .mp3 file to copy into the overlay's media folder." if allowed else CUSTOM_MEDIA_GATE_HINT
+	btn_custom_media_add_video.tooltip_text = "Pick an .ogv (Ogg Theora) video to copy into the overlay's media folder." if allowed else CUSTOM_MEDIA_GATE_HINT
+	if not allowed and custom_media_status_text.is_empty():
+		_show_custom_media_status(CUSTOM_MEDIA_GATE_HINT, true)
+	elif allowed and lb_custom_media_status.text == CUSTOM_MEDIA_GATE_HINT and custom_media_status_text.is_empty():
+		_show_custom_media_status("", false)
+
+
+## Shows `text` in the status line (red when `error`). "" clears it (then the
+## gate hint shows again while the agreement is missing).
+func set_custom_media_status(text: String, error: bool) -> void:
+	custom_media_status_text = text
+	custom_media_status_error = error and not text.is_empty()
+	if text.is_empty() and btn_custom_media_add_audio != null and not is_custom_media_add_allowed():
+		_show_custom_media_status(CUSTOM_MEDIA_GATE_HINT, true)
+		return
+	_show_custom_media_status(text, error)
+
+
+func _show_custom_media_status(text: String, error: bool) -> void:
+	if lb_custom_media_status == null:
+		return
+	lb_custom_media_status.text = text
+	lb_custom_media_status.add_theme_color_override(&"font_color", CUSTOM_MEDIA_ERROR_COLOR if error else CUSTOM_MEDIA_OK_COLOR)
+
+
+## "Add sound" / "Add video": opens the file picker for `kind` ("audio" /
+## "video"). Refused (false, the gate hint in the status line, no dialog) until
+## the copyright agreement is ticked.
+func open_custom_media_picker(kind: String) -> bool:
+	if not is_custom_media_add_allowed():
+		set_custom_media_status(CUSTOM_MEDIA_GATE_HINT, true)
+		return false
+	custom_media_picker_kind = kind
+	var filters := PackedStringArray([CUSTOM_MEDIA_VIDEO_FILTER if kind == CustomMediaStore.KIND_VIDEO else CUSTOM_MEDIA_AUDIO_FILTER])
+	if custom_media_picker_hook.is_valid():
+		custom_media_picker_hook.call(kind, filters)
+		return true
+	var fd := _custom_media_dialog()
+	fd.filters = filters
+	fd.title = "Add a video (.ogv)" if kind == CustomMediaStore.KIND_VIDEO else "Add a sound (.wav, .ogg, .mp3)"
+	# Its own window (embed_subwindows=false): this window keeps its size.
+	fd.popup_centered_ratio(0.6)
+	return true
+
+
+## The picker: open one file anywhere on this PC. The OS dialog where Godot has
+## one (Windows; Linux through the XDG desktop portal), Godot's own otherwise.
+func _custom_media_dialog() -> FileDialog:
+	if fd_custom_media != null:
+		return fd_custom_media
+	fd_custom_media = FileDialog.new()
+	fd_custom_media.name = &"fd_custom_media"
+	fd_custom_media.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	fd_custom_media.access = FileDialog.ACCESS_FILESYSTEM
+	fd_custom_media.use_native_dialog = true
+	fd_custom_media.file_selected.connect(_on_custom_media_file_selected)
+	add_child(fd_custom_media)
+	return fd_custom_media
+
+
+func _on_custom_media_file_selected(path: String) -> void:
+	import_custom_media(path)
+
+
+## Copies the file at `path` into the media folder (named from the name field,
+## blank = the file name), refreshes the list and shows the result. Returns the
+## store's result.
+func import_custom_media(path: String) -> Dictionary:
+	var store := custom_media_store()
+	var r: Dictionary = store.import_file(path, ln_custom_media_name.text if ln_custom_media_name != null else "")
+	if r.ok:
+		ln_custom_media_name.text = ""
+		set_custom_media_status("Added %s '%s'." % [_custom_media_kind_word(str(r.entry.kind)), str(r.entry.name)], false)
+	else:
+		set_custom_media_status(str(r.error), true)
+	refresh_custom_media_list()
+	return r
+
+
+## Remove: stops it if it plays, removes it from the list and deletes its copy.
+func remove_custom_media(id: String) -> Dictionary:
+	if is_instance_valid(RS.custom_media_player):
+		RS.custom_media_player.stop_id(id)
+	var r: Dictionary = custom_media_store().remove_entry(id)
+	if r.ok:
+		var note: String = str(r.get("warning", ""))
+		set_custom_media_status(note if not note.is_empty() else "Removed '%s'." % str(r.entry.get("name", "")), not note.is_empty())
+	else:
+		set_custom_media_status(str(r.error), true)
+	refresh_custom_media_list()
+	return r
+
+
+## Preview: plays it now (sounds on the Effects bus; videos on the overlay,
+## only once it is started). True when it started.
+func preview_custom_media(id: String) -> bool:
+	var entry: Dictionary = custom_media_store().find_entry(id)
+	if entry.is_empty():
+		set_custom_media_status("That item is no longer in the list.", true)
+		refresh_custom_media_list()
+		return false
+	if str(entry.get("kind", "")) == CustomMediaStore.KIND_VIDEO and not RS.overlay_active:
+		set_custom_media_status("Video previews play on the overlay once it is started (Save & Start Overlay).", true)
+		return false
+	if not is_instance_valid(RS.custom_media_player) or not RS.custom_media_player.play_entry(entry):
+		var why: String = RS.custom_media_player.last_error if is_instance_valid(RS.custom_media_player) else "no player"
+		set_custom_media_status("Could not play '%s': %s" % [str(entry.get("name", "")), why], true)
+		return false
+	set_custom_media_status("Playing '%s'." % str(entry.get("name", "")), false)
+	return true
+
+
+static func _custom_media_kind_word(kind: String) -> String:
+	return "video" if kind == "video" else "sound"
+
+
+## Rebuilds the item rows from the store: name (cut with an ellipsis, full
+## details in its tooltip), Preview and Remove. Entries that can't play (file
+## missing, hand-edited) show why and can only be removed.
+func refresh_custom_media_list() -> void:
+	if vb_custom_media_list == null:
+		return
+	for c: Node in vb_custom_media_list.get_children():
+		vb_custom_media_list.remove_child(c)
+		c.queue_free()
+	var store := custom_media_store()
+	if store == null:
+		return
+	var entries: Array[Dictionary] = store.list_entries()
+	if entries.is_empty():
+		var lb := Label.new()
+		lb.name = &"lb_custom_media_empty"
+		lb.text = "No sounds or videos added yet."
+		vb_custom_media_list.add_child(lb)
+		return
+	for e: Dictionary in entries:
+		var id: String = str(e.get("id", ""))
+		var problem: String = store.validate_entry(e)
+		var kind_word: String = _custom_media_kind_word(str(e.get("kind", "")))
+		var row := HBoxContainer.new()
+		row.name = "hb_custom_media_%s" % id.validate_node_name()
+		row.set_meta(&"custom_media_id", id)
+		var lb := Label.new()
+		lb.name = &"lb_name"
+		lb.text = "%s (%s)" % [str(e.get("name", "?")), kind_word if problem.is_empty() else "can't play"]
+		lb.clip_text = true
+		lb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lb.mouse_filter = Control.MOUSE_FILTER_PASS
+		lb.tooltip_text = "%s\n%s, file %s\n%s" % [str(e.get("name", "?")), kind_word, str(e.get("file", "?")),
+			("Plays when a channel-point reward titled exactly \"%s\" is redeemed." % str(e.get("name", ""))) if problem.is_empty() else "Can't play: " + problem]
+		var btn_preview := Button.new()
+		btn_preview.name = &"btn_preview"
+		btn_preview.text = "Preview"
+		var video_waits: bool = kind_word == "video" and not RS.overlay_active
+		btn_preview.disabled = not problem.is_empty() or video_waits
+		btn_preview.tooltip_text = "Can't play: " + problem if not problem.is_empty() \
+			else ("Available once the overlay is started (Save & Start Overlay)." if video_waits else "Plays it now.")
+		# Deferred: both can rebuild the list, i.e. free the row of the button
+		# whose `pressed` is being emitted.
+		btn_preview.pressed.connect(func() -> void: preview_custom_media.call_deferred(id))
+		var btn_remove := Button.new()
+		btn_remove.name = &"btn_remove"
+		btn_remove.text = "Remove"
+		btn_remove.tooltip_text = "Removes it from the list and deletes its copy in the media folder (your original file is not touched)."
+		btn_remove.pressed.connect(func() -> void: remove_custom_media.call_deferred(id))
+		row.add_child(lb)
+		row.add_child(btn_preview)
+		row.add_child(btn_remove)
+		vb_custom_media_list.add_child(row)
+
+
+## The list rows (one per entry; the "nothing added" label is not a row).
+func custom_media_rows() -> Array[HBoxContainer]:
+	var out: Array[HBoxContainer] = []
+	if vb_custom_media_list == null:
+		return out
+	for c: Node in vb_custom_media_list.get_children():
+		if c is HBoxContainer and not c.is_queued_for_deletion():
+			out.append(c)
+	return out
 #endregion
