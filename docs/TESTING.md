@@ -251,11 +251,13 @@ What it adds on top of the wrapper:
 - Requires each `ISOLATION … OK` line, including the positive control
   `control_connects`, the `STRESS: relay and Twitch inert` line, and no
   `SMOKE … FAIL` line, on top of the pass markers.
-- Requires the M5 / #76 / #77 smoke lines (`custom_media_agreement_gate`,
+- Requires the M5 / #76 / #77 / #78 smoke lines (`custom_media_agreement_gate`,
   `custom_media_formats_load`, `custom_media_unsupported_ffmpeg_hint`,
   `custom_media_path_guard`, `custom_media_persist_remove`,
   `config_custom_media_drawer`, `custom_media_persist_failure`,
-  `custom_media_playback`, `sign_in_reset_marker_retry`) and
+  `custom_media_playback`, `custom_media_no_frame_fallback`,
+  `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
+  gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
   ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`
@@ -860,6 +862,35 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     mentions Turn Stream Off / Shut down stream, and SKU frames
     `turn_stream_off`, `Turn Stream Off` and `Shut down stream` start no
     countdown and credit nothing.
+- M2, right after those, extras still off (both required lines of step 3 in
+  `tests/verify_isolation.sh`). Chat lines go to `RSCustom.chat_hook` and the
+  actions on Kevin's hardcoded OBS names to `RSCustom.obs_hook`, so nothing
+  reaches Twitch or OBS:
+  - `kevin_chat_commands_gated`: with the extras off, `!c_source`, `!mika`,
+    `!scawy`, `!irad`, `!toggle_music`, `!pandano`, `!b vex` and the
+    `toggle_cig_overlay` / `suggest_no_ads` / `_toggle_mic_mute` /
+    `change_streamer_colour` / `play_doit` actions (direct calls, plus the
+    rewards `Do it!`, `Change streamer colour`, `remove the cig break
+    overlay`, `Toggle mute mic on stream` over EventSub) send no chat line, no
+    OBS action, no sound and no body, and the 12 direct calls are counted in
+    `kevin_extras_refused`; the floating-menu mic / browser sound / pixelate
+    buttons leave the OBS state alone; `!snow` still snows, without the
+    Manadono line; `sync_kevin_commands` (with `_commands_added` forced, no
+    Twitch connection) registers none of `KEVIN_CHAT_COMMANDS`. With the extras
+    on: exactly `KEVIN_CHAT_COMMANDS` are registered (idempotent), a
+    `command_received` on `!irad` posts its two lines, `!irad`,
+    `!toggle_music` (gingerc4t line + `Mozilla`), `!pandano` (`Panda_no`),
+    `play_doit` and the `Do it!` reward (`do_it_N.mp4`), the colour, cig,
+    suggest and mic (trickylady line) actions all reach the hooks, `!b vex` is
+    no longer refused and `!snow` posts the Manadono line. Turning the extras
+    off removes the commands again. Not run with the extras on: `!c_source`,
+    `!mika`, `!scawy` (their sounds come from the user's sfx folder, absent in
+    the clean data dir) and the `!b` presets other than the refusal check (their
+    images aren't in `local_res`).
+  - `kevin_extras_generic_commands`: with the extras off, `!discord` with a
+    configured invite posts it, `!knock` and `!d` play, `!b 2` spawns beans,
+    `!snow` snows with no chat line, every `GENERIC_EXTENSION_SKUS` entry is
+    ungated, and none of it counts as a Kevin refusal.
 - `menu_beans`, `reward_beans`, `cmd_fake_beans`, `reward_cheer` and
   `relay_extension_test_beans` also run with the extras off. `_run` then sets
   `RS.settings.kevin_channel_extras = true` (in memory only). Every later
@@ -1506,10 +1537,25 @@ source folder and imported by absolute path.
   unknown id, a deleted copy, a copy overwritten with junk (corrupt video) and
   an emptied copy are all refused (`last_error` says why), nothing is added or
   shown, four refusals counted.
-- Not covered headless: a `.ogv` whose header is fine but whose frames don't
-  decode (the player's 1.5 s start watchdog hides it); building such a file
-  without an engine run to confirm it raises no engine error was not worth the
-  flakiness. Check by hand (docs/FEATURES.md manual checklist).
+- `custom_media_no_frame_fallback` (#78 low, right after
+  `custom_media_playback`): `requires_video_frame` is false for `headless`
+  only (true for Windows, X11, Wayland, macOS) and the live player follows its
+  display server; `is_video_frame` needs a sized texture. With a shortened poll
+  (`video_frame_poll_frames = 5`, so the 1 s clip can't finish first) and
+  `video_texture_probe` faking the frame: frame required + no frame drops the
+  video as `failed` (`videos_failed` + 1, `last_error` "showed no picture",
+  layer hidden, stream dropped); frame required + a 64x48 frame plays on with
+  a 4:3 box; frame not required (the headless policy) + no frame plays on.
+- `custom_media_pick_ignored_hidden` (#78 low, next): with the config window
+  hidden (after Start), the agreement on and `RS.custom_media` on a scratch
+  folder, `_on_custom_media_file_selected` imports nothing (no entry, no copy,
+  no row), saves nothing (`settings_saves_ok` / `_refused` and the dirty flag
+  unchanged), leaves the status line alone and counts
+  `custom_media_picks_ignored`.
+- Not covered headless: a real `.ogv` whose header is fine but whose frames
+  don't decode (the dummy renderer makes no frame textures, so the no-frame
+  path is driven through `video_texture_probe` above). Check by hand on a real
+  display (docs/FEATURES.md manual checklist).
 
 `config_warning_band` fails on 4441eec on `warning_outside_container` (the
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec

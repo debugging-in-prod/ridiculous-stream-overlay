@@ -103,9 +103,37 @@ const EVENT_ALERT_COLOR_SUB := RSEventAlerts.EVENT_ALERT_COLOR_SUB
 const CHEER_REWARD_TITLE := RSCheer.CHEER_REWARD_TITLE
 ## !discord posts this followed by RS.settings.discord_url (discord_reply).
 const DISCORD_REPLY_PREFIX := "Join Discord: "
-## Test hook: when valid, discord() passes its chat reply here instead of
-## sending it with RS.twitcher.chat (tests/smoke_all.gd, discord_command).
+## Test hook: when valid, chat lines sent through _chat() (!discord and Kevin's
+## channel-specific commands) go here instead of RS.twitcher.chat
+## (tests/smoke_all.gd: discord_command, kevin_chat_commands_gated).
 var chat_hook: Callable = Callable()
+## Test hook: when valid, the actions on Kevin's hardcoded OBS scene/source
+## names call it with (action, args) instead of talking to RS.no_obs_ws (no
+## OBS in tests). Only reached once the kevin_channel_extras gate passed.
+var obs_hook: Callable = Callable()
+
+# ===================== Kevin's channel-specific chat (M2) =====================
+# Chat commands that name other streamers or drive Kevin's own OBS sources.
+# Gated by kevin_channel_extras (default off), like kevin_reward_effects:
+# - registered with Twitch only while the gate is on (sync_kevin_commands, at
+#   connect and when the config checkbox changes), so !help never lists them
+#   for another streamer;
+# - each one also refuses at call time while the gate is off (_kevin_refused),
+#   which covers a command left registered and the floating-menu OBS buttons.
+# Generic commands (!discord, !b, !g, !laser, !snow, !knock, !quack, ...) are
+# registered for everyone in add_commands.
+## Command names registered only with kevin_channel_extras on.
+const KEVIN_CHAT_COMMANDS: Array[String] = ["c_source", "pandano", "toggle_music", "mika", "scawy", "irad"]
+## !b variants named after other streamers (chat shout-outs, custom looks).
+## With the gate off "!b vex" does what any other non-number word does: nothing.
+const KEVIN_BEANS_VARIANTS: Array[String] = ["temptic", "giganzo", "jake", "anihan", "vex", "mrwho"]
+## Kevin-only commands / OBS actions refused because the gate was off (read by
+## the smoke test).
+var kevin_extras_refused: int = 0
+## Kevin's chat commands while registered (empty while the gate is off).
+var _kevin_commands: Array[TwitchCommand] = []
+## True once add_commands ran (after the Twitch connection).
+var _commands_added: bool = false
 ## Test hook: when valid, speak_tts() passes (text, voice_id, volume, pitch,
 ## rate) here instead of calling DisplayServer.tts_speak (tests/smoke_all.gd,
 ## effects_volume_tts).
@@ -345,16 +373,10 @@ func _build_effects() -> void:
 func add_commands() -> void:
 	_cmd("add_me", RS.user_mng._on_user_request_add, "Adds you to the known users of the Ridiculous Stream.")
 	_cmd("discord", discord, "Get an invite to the best discord server ever, with so many channels!")
-	_cmd("c_source", c_source, "Get a link to Finisfine voice acting master class.")
 	_cmd("knock", knock, "knock")
-	_cmd("pandano", pandano, "Complain about pandacoder with our truly Jern!")
 	_cmd("whostream", whostream, "Shows who, in the known users, is streaming at the moment.")
 	_cmd("d", play_discord_notification, "Plays a discord notification.")
 	_cmd("quack", RS.play_sfx.bind("quack"), "Quack!")
-	_cmd("toggle_music", toggle_music, "Vex667 can toggle the music on stream. You too!")
-	_cmd("mika", play_mika_system_of_a_down, "System of a down is like... by Mika_Shiyu")
-	_cmd("scawy", play_scawy_dunkaccino, "What's my name? Scawy Pastry!")
-	_cmd("irad", play_irad_being_irad, "How it is to be like the streamer?")
 	_cmd("beginning", play_beginning, "Plays \"In the beginning\".")
 	_cmd("yippee", play_yippee, "Plays \"Yippee!\".")
 	_cmd("fart", play_fart, "Plays a random fart sound")
@@ -363,13 +385,92 @@ func add_commands() -> void:
 	_cmd("b", spawn_fake_beans, "Those beans are fake!", 0, 1)
 	_cmd("n", add_name_to_scene, "Add your smol name to the stream.")
 	_cmd("shake", shake_bodies, "These beans on stream need shaking!")
-	_cmd("snow", let_it_snow, "Manadono has snow on stream, we have our snow at home!")
+	_cmd("snow", let_it_snow, "Manadono has snow on stream, we have our snow at home!" if kevin_extras_on() else "Let it snow on stream!")
 	_cmd("laser", laser, "Laseeeeeeerrsss!", 0, 1)
 	_cmd("nuke", nuke, "Too many beans, too many...")
 	_cmd("zeroG", zero_g, "Beans in space!", 0, -1, ["zerog", "0g", "0G"])
 	_cmd("g", spawn_grenade, "Spawn grenades on stream", 0, 1, ["grenade", "granade", "grandma", "grenades"])
 
+	_commands_added = true
+	sync_kevin_commands()
 	_log.i("Command added to the handler.")
+
+
+## Kevin's channel-specific chat commands: [name, callback, description].
+## Names must match KEVIN_CHAT_COMMANDS.
+func _kevin_command_specs() -> Array:
+	return [
+		["c_source", c_source, "Get a link to Finisfine voice acting master class."],
+		["pandano", pandano, "Complain about pandacoder with our truly Jern!"],
+		["toggle_music", toggle_music, "Vex667 can toggle the music on stream. You too!"],
+		["mika", play_mika_system_of_a_down, "System of a down is like... by Mika_Shiyu"],
+		["scawy", play_scawy_dunkaccino, "What's my name? Scawy Pastry!"],
+		["irad", play_irad_being_irad, "How it is to be like the streamer?"],
+	]
+
+
+## Registers Kevin's chat commands while kevin_channel_extras is on and removes
+## them while it is off. Does nothing before add_commands ran (no Twitch
+## connection yet). Called from add_commands and when the config window's
+## "Kevin channel extras" checkbox changes, so no reconnect is needed.
+func sync_kevin_commands() -> void:
+	if not _commands_added:
+		return
+	if kevin_extras_on():
+		if not _kevin_commands.is_empty():
+			return
+		for spec: Array in _kevin_command_specs():
+			var cmd: TwitchCommand = _cmd(spec[0], spec[1], spec[2])
+			if cmd != null:
+				_kevin_commands.append(cmd)
+		_log.i("Kevin channel extras: %d chat commands registered." % _kevin_commands.size())
+	elif not _kevin_commands.is_empty():
+		for cmd in _kevin_commands:
+			if is_instance_valid(cmd):
+				cmd.queue_free()
+		_kevin_commands.clear()
+		_log.i("Kevin channel extras off: channel-specific chat commands removed.")
+
+
+## Names of Kevin's chat commands registered right now (smoke test).
+func kevin_command_names() -> PackedStringArray:
+	var out := PackedStringArray()
+	for cmd in _kevin_commands:
+		if is_instance_valid(cmd) and not cmd.is_queued_for_deletion():
+			out.append(cmd.command)
+	return out
+
+
+## True while kevin_channel_extras is on (RSEffects.GATE_KEVIN open).
+static func kevin_extras_on() -> bool:
+	return RS.settings != null and RSEffects.gate_open(RSEffects.GATE_KEVIN)
+
+
+## True (and logged, counted) when a Kevin-only command or OBS action must not
+## run because kevin_channel_extras is off.
+func _kevin_refused(what: String) -> bool:
+	if kevin_extras_on():
+		return false
+	kevin_extras_refused += 1
+	_log.i("%s ignored: kevin_channel_extras is off" % what)
+	return true
+
+
+## A chat line from the overlay (chat_hook in tests, else Twitch chat).
+func _chat(msg: String) -> void:
+	if chat_hook.is_valid():
+		chat_hook.call(msg)
+	else:
+		RS.twitcher.chat(msg)
+
+
+## Test seam for the OBS actions on Kevin's hardcoded names: true when obs_hook
+## took the call (the caller returns), false to talk to OBS as before.
+func _obs_hooked(action: String, args: Array = []) -> bool:
+	if not obs_hook.is_valid():
+		return false
+	obs_hook.call(action, args)
+	return true
 
 
 func _cmd(
@@ -379,11 +480,14 @@ func _cmd(
 		args_min: int = 0,
 		args_max: int = -1,
 		aliases: Array[String] = []
-	) -> void:
+	) -> TwitchCommand:
 	var cmd: TwitchCommand = RS.twitcher.add_command(cmd_name, callback, args_min, args_max)
+	if cmd == null:
+		return null
 	cmd.description = description
 	for alias in aliases:
 		cmd.add_alias(alias)
+	return cmd
 
 
 func on_chat(t_message: TwitchChatMessage) -> void:
@@ -450,12 +554,15 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 
 
 func _toggle_mic_mute(user: RSUser) -> void:
-	if user.username == "trickylady":
+	# Kevin's OBS mic source ("Mic/Aux", hardcoded in NoOBSWS).
+	if _kevin_refused("Toggle mute mic on stream"): return
+	if user != null and user.username == "trickylady":
 		var messages: Array[String] = [
 			"C'mon Tricky!",
 			"Seems out Tricky has nothing to do in her life. Nothing at all.",
 		]
-		RS.twitcher.chat(messages.pick_random() )
+		_chat(messages.pick_random() )
+	if _obs_hooked("toggle_mic_mute"): return
 	RS.no_obs_ws.toggle_mic_mute()
 
 
@@ -649,10 +756,16 @@ func parse_tts_command(_info: TwitchCommandInfo = null, args := [], localizazion
 	tts(text, localizazion)
 
 func play_doit():
-	RS.no_obs_ws.restart_media("do_it_%s.mp4" % randi_range(1,3))
+	# Kevin's OBS media sources do_it_1..3.mp4.
+	if _kevin_refused("Do it!"): return
+	var media := "do_it_%s.mp4" % randi_range(1,3)
+	if _obs_hooked("restart_media", [media]): return
+	RS.no_obs_ws.restart_media(media)
 
 
 func change_streamer_colour(user_input: String) -> void:
+	# Kevin's OBS sources Cam-cutout / Cam-composite and their filters.
+	if _kevin_refused("Change streamer colour"): return
 	if not user_input.is_valid_html_color():
 		_log.w("Change streamer colour didn't work. Colour: %s" % user_input)
 		return
@@ -667,6 +780,7 @@ func change_streamer_colour(user_input: String) -> void:
 	var settings_composite: Dictionary = {
 		"opacity": col.a,
 	}
+	if _obs_hooked("set_item_filter_setting", ["Cam-cutout", "Cam-composite", settings_cutout, settings_composite]): return
 	RS.no_obs_ws.set_item_filter_setting("Cam-cutout", "Colour Correction", settings_cutout)
 	RS.no_obs_ws.set_item_filter_setting("Cam-composite", "Colour Correction", settings_composite)
 
@@ -745,10 +859,7 @@ func discord(
 		_log.i("!discord: no Discord invite URL set, nothing posted.")
 		return
 	RS.play_sfx("", null, PackedStringArray(), "discord")
-	if chat_hook.is_valid():
-		chat_hook.call(msg)
-	else:
-		RS.twitcher.chat(msg)
+	_chat(msg)
 
 
 ## The !discord reply for the saved invite URL (RSSettings.discord_url).
@@ -768,11 +879,12 @@ func c_source(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
+	if _kevin_refused("!c_source"): return
 	$sfx_custom.stop()
 	$sfx_custom.stream = RS.loader.load_sfx_from_sfx_folder("sfx_scissors.ogg")
 	$sfx_custom.play()
 	var msg = "Check out Trickylady first published game with finisfine special guest: https://trickylady.itch.io/the-exam-scam"
-	RS.twitcher.chat(msg)
+	_chat(msg)
 
 func knock(
 		_from_username: String = "",
@@ -849,6 +961,12 @@ static func fake_beans_param() -> RSBeansParam:
 	return fake_beans
 
 
+## True when `arg` names one of the !b variants for other streamers
+## (KEVIN_BEANS_VARIANTS) and kevin_channel_extras is off.
+static func beans_variant_refused(arg: String) -> bool:
+	return KEVIN_BEANS_VARIANTS.has(arg) and not kevin_extras_on()
+
+
 func spawn_fake_beans(
 			_from_username: String = "",
 			_info: TwitchCommandInfo = null,
@@ -858,6 +976,10 @@ func spawn_fake_beans(
 
 	var count: int = 1
 	if !args.is_empty():
+		# Named variants (other streamers' looks + shout-outs) are Kevin extras.
+		if beans_variant_refused(args[0]):
+			_kevin_refused("!b %s" % args[0])
+			return
 		count = ceili( float(args[0]) )
 		if count > 100:
 			count = randi_range(50, 100)
@@ -880,7 +1002,7 @@ func spawn_fake_beans(
 				await get_tree().create_timer(1.5).timeout
 				zero_g()
 				var msg = "Say buongiorno to Temptic here -> https://twitch.tv/temptic404 <-"
-				RS.twitcher.chat(msg)
+				_chat(msg)
 			"giganzo":
 				count = 100
 			"jake":
@@ -888,7 +1010,7 @@ func spawn_fake_beans(
 				fake_beans.scale = randf_range(0.05, 0.25)
 				count = 69
 				var msg = "Wishlist Amelorn! by Jake RetroBright <3 -> https://s.team/a/3642760 <-"
-				RS.twitcher.chat(msg)
+				_chat(msg)
 			"anihan":
 				var rand_idx: int = randi_range(0,1)
 				fake_beans.img_paths = [
@@ -918,13 +1040,13 @@ func spawn_fake_beans(
 				fake_beans.scale = randf_range(0.25, 0.35)
 				count = 67
 				var msg = "BUY Zooika! by Vex667 <3 -> https://s.team/a/2994730 <-"
-				RS.twitcher.chat(msg)
+				_chat(msg)
 			"mrwho":
 				fake_beans.img_paths = ["Benji1.png", "Benji2.png"]
 				fake_beans.scale = randf_range(0.45, 0.65)
 				count = 42
 				var msg = "Wishlist Benjumping Hopkins! by MrWhoMan (that has average pickels) <3 -> https://s.team/a/4091420 <-"
-				RS.twitcher.chat(msg)
+				_chat(msg)
 	
 	for i: int in count:
 		fake_beans.coll_mask = fake_beans.coll_layer + 0b001
@@ -973,8 +1095,11 @@ func toggle_music(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
+	# Kevin's OBS audio input "Mozilla".
+	if _kevin_refused("!toggle_music"): return
 	if _from_username == "gingerc4t":
-		RS.twitcher.chat("C'mon gingerc4t!")
+		_chat("C'mon gingerc4t!")
+	if _obs_hooked("toggle_input_mute", ["Mozilla"]): return
 	var is_mozilla_input_mute: bool = await RS.no_obs_ws.get_input_mute("Mozilla")
 	RS.no_obs_ws.set_input_mute("Mozilla", !is_mozilla_input_mute)
 
@@ -984,7 +1109,8 @@ func play_mika_system_of_a_down(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	RS.twitcher.chat("Ask spaghetti recipes to Mika: twitch.tv/mika_shiyu")
+	if _kevin_refused("!mika"): return
+	_chat("Ask spaghetti recipes to Mika: twitch.tv/mika_shiyu")
 	$sfx_custom.stop()
 	$sfx_custom.stream = RS.loader.load_sfx_from_sfx_folder("sfx_chop_suey_by_Mika.ogg")
 	$sfx_custom.play()
@@ -995,7 +1121,8 @@ func play_scawy_dunkaccino(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	RS.twitcher.chat("This is scawy fault, ge tell the dude: twitch.tv/scarypastry")
+	if _kevin_refused("!scawy"): return
+	_chat("This is scawy fault, ge tell the dude: twitch.tv/scarypastry")
 	$sfx_custom.stop()
 	$sfx_custom.stream = RS.loader.load_sfx_from_sfx_folder("mus_dunk-acino-song.mp3")
 	$sfx_custom.play()
@@ -1006,8 +1133,9 @@ func play_irad_being_irad(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	RS.twitcher.chat("I'm going to be on a cigarette break, BRB!")
-	RS.twitcher.chat("Also ask spaghetti's recipes to Mika: twitch.tv/mika_shiyu")
+	if _kevin_refused("!irad"): return
+	_chat("I'm going to be on a cigarette break, BRB!")
+	_chat("Also ask spaghetti's recipes to Mika: twitch.tv/mika_shiyu")
 
 
 func play_beginning(
@@ -1072,7 +1200,7 @@ func destructibles_names(username := "", quantity: int = 1, font_size := 96):
 	elif user.custom_chat_color != Color.TRANSPARENT:
 		col = user.custom_chat_color
 	
-	if username == "dawdle":
+	if username == "dawdle" and kevin_extras_on():
 		font_size = 32
 		quantity *= 10
 	
@@ -1085,6 +1213,9 @@ func pandano(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
+	# Kevin's OBS media source "Panda_no".
+	if _kevin_refused("!pandano"): return
+	if _obs_hooked("restart_media", ["Panda_no"]): return
 	RS.no_obs_ws.restart_media("Panda_no")
 
 func whostream(
@@ -1100,13 +1231,21 @@ func whostream(
 #endregion
 
 
+## Kevin's OBS scene STREAM_OVERLAY_SCENE, source "BRB_text" (reward "remove
+## the cig break overlay", floating-menu cig button). Gated by kevin_channel_extras.
 func toggle_cig_overlay():
+	if _kevin_refused("Toggle cig break overlay"): return
+	if _obs_hooked("toggle_item_enabled", [STREAM_OVERLAY_SCENE, "BRB_text"]): return
 	var item_id = await RS.no_obs_ws.get_scene_item_id(STREAM_OVERLAY_SCENE, "BRB_text")
 	var scene_item_enabled = await RS.no_obs_ws.get_item_enabled(STREAM_OVERLAY_SCENE, item_id)
 	RS.no_obs_ws.set_item_enabled(STREAM_OVERLAY_SCENE, item_id, !scene_item_enabled)
 
 
+## Floating-menu cig button: reads Kevin's BRB_text source and posts a
+## "watch <live known streamer> instead" line. Gated by kevin_channel_extras.
 func suggest_no_ads(on_cig_break_activation := true) -> void:
+	if _kevin_refused("Suggest no ads"): return
+	if _obs_hooked("suggest_no_ads", [STREAM_OVERLAY_SCENE, "BRB_text"]): return
 	if on_cig_break_activation:
 		var item_id = await RS.no_obs_ws.get_scene_item_id(STREAM_OVERLAY_SCENE, "BRB_text")
 		var scene_item_enabled = await RS.no_obs_ws.get_item_enabled(STREAM_OVERLAY_SCENE, item_id)
@@ -1119,7 +1258,7 @@ func suggest_no_ads(on_cig_break_activation := true) -> void:
 	var msg := """Do not watch the ADS.
 	 Excessive ad exposure manipulates behavior, fuels anxiety, and undermines mental well-being by promoting
 	unrealistic standards and decision fatigue. Watch twitch.tv/%s instead, they are live NOW!""" % streamer.username
-	RS.twitcher.chat(msg)
+	_chat(msg)
 
 
 ## "Shut down stream" channel-point reward (gate shut_down_stream_reward_enabled).
@@ -1572,7 +1711,9 @@ func let_it_snow(
 	if RS.manadono_snow.visible:
 		return
 	
-	RS.twitcher.chat("Manadono has snow in the overlay, check it out: twitch.tv/manadono")
+	# The snow is generic; the shout-out to Manadono is a Kevin extra.
+	if kevin_extras_on():
+		_chat("Manadono has snow in the overlay, check it out: twitch.tv/manadono")
 	RS.manadono_snow.show()
 	await get_tree().create_timer(10.0).timeout
 	RS.manadono_snow.hide()

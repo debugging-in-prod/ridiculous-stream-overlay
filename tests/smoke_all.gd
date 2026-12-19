@@ -541,6 +541,11 @@ func _run() -> void:
 	# --- M4: the public Extension Bits catalog works with the extras off; Kevin's
 	# extras stay gated; Turn Stream Off has no Extension SKU ---
 	await _test_extension_catalog_extras_off()
+	# --- M2: Kevin's channel-specific chat commands and hardcoded OBS actions
+	# are silent with the extras off and work with them on; generic commands
+	# work with them off ---
+	await _test_kevin_chat_commands_gated()
+	await _test_kevin_extras_generic_commands()
 
 	# --- physics effects ---
 	# Generic effects run with kevin_channel_extras still off.
@@ -600,6 +605,10 @@ func _run() -> void:
 	# M5 Task 2: custom media playback (Effects bus audio, overlay video, reward
 	# title trigger, clean refusals).
 	await _test_custom_media_playback()
+	# #78 lows: a no-frame video falls back cleanly; a file picked after the
+	# config window closed is not imported.
+	await _test_custom_media_no_frame()
+	await _test_custom_media_pick_hidden()
 	await _test_chat_notification(user)
 	await _test_names_toggle_off()
 	await _test_eventsub_events_dispatch()
@@ -3447,6 +3456,207 @@ func _test_kevin_extras_off() -> void:
 	_report("kevin_extras_off", default_off and silent and generic_ok,
 		"default_off=%s no_beans=%s (%d -> %d) no_jumpscare=%s no_beer_nye=%s no_alert=%s no_smoke_chirp=%s generic_fart_plays=%s" % [
 		default_off, no_beans, bodies_before, _bodies(), no_jumpscare, no_video, no_alert, no_sfx, generic_ok])
+
+
+## M2: Kevin's channel-specific chat commands and the actions on his hardcoded
+## OBS scene/source names are gated by kevin_channel_extras. Chat lines go to
+## RSCustom.chat_hook and OBS actions to RSCustom.obs_hook (no Twitch, no OBS).
+## - extras off: !c_source, !mika, !scawy, !irad, !toggle_music, !pandano,
+##   "!b vex", the cig overlay / suggest-no-ads / mic / colour / Do it! actions
+##   (direct calls and the four OBS rewards over EventSub) send no chat, no OBS
+##   action, no sound, no body; each direct call is counted in
+##   kevin_extras_refused; the floating-menu mic / Brave / pixelate buttons
+##   change no OBS state; !snow still snows but without the Manadono line;
+##   sync_kevin_commands registers none of KEVIN_CHAT_COMMANDS.
+## - extras on: sync_kevin_commands registers exactly KEVIN_CHAT_COMMANDS (a
+##   command_received on !irad posts its two lines), !irad / !toggle_music
+##   (gingerc4t line + Mozilla mute) / !pandano / Do it! / colour / cig / suggest
+##   / mic (trickylady line) reach chat_hook / obs_hook, the "Do it!" reward does
+##   too, "!b vex" is no longer refused, !snow posts the Manadono line; turning
+##   the extras off again removes the commands.
+## !c_source / !mika / !scawy are only checked refused: with the extras on they
+## load sounds from the user's sfx folder, absent on the clean smoke data dir.
+func _test_kevin_chat_commands_gated() -> void:
+	await _settle()
+	_begin()
+	const NAME := "kevin_chat_commands_gated"
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var extras_was: bool = s.kevin_channel_extras
+	var default_off: bool = extras_was == false
+	s.kevin_channel_extras = false
+	var sent: Array[String] = []
+	var obs: Array = []
+	c.chat_hook = func(m: String) -> void: sent.append(m)
+	c.obs_hook = func(action: String, args: Array) -> void: obs.append([action, args])
+	var custom_sfx: AudioStreamPlayer = RS.custom.get_node("sfx_custom")
+	custom_sfx.stop()
+	var tricky := RSUser.new()
+	tricky.username = "trickylady"
+	var ws: NoOBSWS = RS.no_obs_ws
+	var obs_state0 := [ws.is_mic_muted, ws.is_brave_muted, ws.is_pixelate_on]
+	RS.manadono_snow.hide()
+	var bodies0 := _bodies()
+	var refused0: int = c.kevin_extras_refused
+
+	# --- extras off ---
+	c.c_source()
+	c.play_mika_system_of_a_down()
+	c.play_scawy_dunkaccino()
+	c.play_irad_being_irad()
+	c.toggle_music("gingerc4t")
+	c.pandano()
+	c.spawn_fake_beans("", null, PackedStringArray(["vex"]))
+	c.toggle_cig_overlay()
+	c.suggest_no_ads()
+	c._toggle_mic_mute(tricky)
+	c.change_streamer_colour("#ff0000")
+	c.play_doit()
+	const DIRECT_CALLS := 12
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Do it!"))
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Change streamer colour", "#00ff00"))
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("remove the cig break overlay"))
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Toggle mute mic on stream"))
+	RS.btn_floating_menu._on_btn_mic_pressed()
+	RS.btn_floating_menu._on_btn_brave_sound_pressed()
+	RS.btn_floating_menu._on_btn_pixelate_pressed()
+	c.let_it_snow()
+	var snow_off: bool = RS.manadono_snow.visible
+	RS.manadono_snow.hide()
+	await _wait(0.5)
+	var refused_n: int = c.kevin_extras_refused - refused0
+	var obs_state_same: bool = [ws.is_mic_muted, ws.is_brave_muted, ws.is_pixelate_on] == obs_state0
+	var off_silent: bool = sent.is_empty() and obs.is_empty() and not custom_sfx.playing and _bodies() == bodies0 \
+		and refused_n == DIRECT_CALLS and obs_state_same and snow_off and RSCustom.beans_variant_refused("vex")
+	var off_detail := "chat=%s obs=%s sfx=%s bodies %d->%d refused=%d/%d obs_state_same=%s snow_still_generic=%s" % [
+		sent, obs, custom_sfx.playing, bodies0, _bodies(), refused_n, DIRECT_CALLS, obs_state_same, snow_off]
+
+	# --- registration follows the gate (no Twitch connection here) ---
+	var added_was: bool = c._commands_added
+	c._commands_added = true
+	c.sync_kevin_commands()
+	var none_registered: bool = c.kevin_command_names().is_empty() and not _command_registered("mika")
+	s.kevin_channel_extras = true
+	c.sync_kevin_commands()
+	var names: PackedStringArray = c.kevin_command_names()
+	var want := PackedStringArray(RSCustom.KEVIN_CHAT_COMMANDS)
+	names.sort()
+	want.sort()
+	var all_registered: bool = names == want
+	for n: String in want:
+		all_registered = all_registered and _command_registered(n)
+	c.sync_kevin_commands() # idempotent: no duplicates
+	all_registered = all_registered and c.kevin_command_names().size() == want.size()
+	sent.clear()
+	for cmd: TwitchCommand in c._kevin_commands:
+		if cmd.command == "irad":
+			cmd.command_received.emit(SMOKE_USER, null, PackedStringArray())
+	var dispatched: bool = sent.size() == 2 and sent[0].contains("cigarette break")
+
+	# --- extras on ---
+	sent.clear()
+	obs.clear()
+	refused0 = c.kevin_extras_refused
+	c.play_irad_being_irad()
+	c.toggle_music("gingerc4t")
+	c.pandano()
+	c.play_doit()
+	c.change_streamer_colour("#ff0000")
+	c.toggle_cig_overlay()
+	c.suggest_no_ads()
+	c._toggle_mic_mute(tricky)
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Do it!"))
+	await _until(func(): return obs.size() >= 8, 1.0)
+	c.let_it_snow()
+	var snow_on: bool = RS.manadono_snow.visible
+	RS.manadono_snow.hide()
+	var actions: PackedStringArray = []
+	for o: Array in obs:
+		actions.append("%s%s" % [o[0], o[1]])
+	var joined := " ".join(actions)
+	var chat_joined := " | ".join(sent)
+	var on_works: bool = c.kevin_extras_refused == refused0 and obs.size() == 8 \
+		and joined.contains("toggle_input_mute[\"Mozilla\"]") and joined.contains("restart_media[\"Panda_no\"]") \
+		and joined.count("restart_media[\"do_it_") == 2 and joined.contains("set_item_filter_setting[\"Cam-cutout\"") \
+		and joined.contains("toggle_item_enabled[\"%s\", \"BRB_text\"]" % RSCustom.STREAM_OVERLAY_SCENE) \
+		and joined.contains("suggest_no_ads") and joined.contains("toggle_mic_mute") \
+		and chat_joined.contains("cigarette break") and chat_joined.contains("C'mon gingerc4t!") \
+		and chat_joined.contains("Tricky") and chat_joined.contains("twitch.tv/manadono") and snow_on \
+		and not RSCustom.beans_variant_refused("vex")
+
+	# --- off again: commands removed ---
+	s.kevin_channel_extras = false
+	c.sync_kevin_commands()
+	await get_tree().process_frame
+	var removed: bool = c.kevin_command_names().is_empty() and c._kevin_commands.is_empty()
+	for n: String in want:
+		removed = removed and not _command_registered(n)
+	c._commands_added = added_was
+	c.chat_hook = Callable()
+	c.obs_hook = Callable()
+	s.kevin_channel_extras = extras_was
+	_report(NAME, default_off and off_silent and none_registered and all_registered and dispatched and on_works and removed,
+		"default_off=%s off_silent=%s(%s) off_registers_none=%s on_registers=%s(%s) irad_dispatch=%s on_works=%s(obs=[%s] chat=[%s] snow=%s) off_again_removed=%s" % [
+		default_off, off_silent, off_detail, none_registered, all_registered, names, dispatched, on_works, joined, chat_joined, snow_on, removed])
+
+
+## A TwitchCommand named `cmd_name` is in the tree (TwitchCommand.ALL_COMMANDS).
+func _command_registered(cmd_name: String) -> bool:
+	for cmd: TwitchCommand in TwitchCommand.ALL_COMMANDS:
+		if is_instance_valid(cmd) and cmd.command == cmd_name and not cmd.is_queued_for_deletion():
+			return true
+	return false
+
+
+## M2: generic commands and effects still work with kevin_channel_extras off:
+## !discord with a configured invite posts it, !knock and !d play, "!b 2" spawns
+## beans, !snow snows (no Manadono line), the public Extension catalog SKUs are
+## ungated, and none of it counts as a Kevin refusal.
+func _test_kevin_extras_generic_commands() -> void:
+	await _settle()
+	_begin()
+	const NAME := "kevin_extras_generic_commands"
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var extras_was: bool = s.kevin_channel_extras
+	var url_was: String = s.discord_url
+	s.kevin_channel_extras = false
+	var sent: Array[String] = []
+	c.chat_hook = func(m: String) -> void: sent.append(m)
+	var refused0: int = c.kevin_extras_refused
+
+	s.discord_url = "https://discord.gg/smokeGeneric"
+	c.discord()
+	var discord_ok: bool = sent.size() == 1 and sent[0] == "Join Discord: https://discord.gg/smokeGeneric"
+	var custom_sfx: AudioStreamPlayer = c.get_node("sfx_custom")
+	custom_sfx.stop()
+	c.knock()
+	var knock_ok: bool = await _until(func(): return custom_sfx.playing and custom_sfx.stream != null, 1.0)
+	custom_sfx.stop()
+	var d_player: AudioStreamPlayer = RS.get_node("sfx/discord")
+	d_player.stop()
+	c.play_discord_notification()
+	var d_ok: bool = await _until(func(): return d_player.playing, 1.0)
+	d_player.stop()
+	var bodies0 := _bodies()
+	c.spawn_fake_beans("", null, PackedStringArray(["2"]))
+	var beans_ok: bool = await _until(func(): return _bodies() >= bodies0 + 2, 2.0)
+	sent.clear()
+	RS.manadono_snow.hide()
+	c.let_it_snow()
+	var snow_ok: bool = RS.manadono_snow.visible and sent.is_empty()
+	RS.manadono_snow.hide()
+	var skus_ok := true
+	for sku: String in RSCustom.GENERIC_EXTENSION_SKUS:
+		skus_ok = skus_ok and c.extension_effects.find(sku) != null and RSEffects.gate_open(c.extension_effects.gate_for(sku))
+	var not_refused: bool = c.kevin_extras_refused == refused0
+
+	c.chat_hook = Callable()
+	s.discord_url = url_was
+	s.kevin_channel_extras = extras_was
+	_report(NAME, discord_ok and knock_ok and d_ok and beans_ok and snow_ok and skus_ok and not_refused,
+		"discord_configured=%s knock=%s d=%s b_2_beans=%s(%d -> %d) snow_no_shoutout=%s extension_skus_ungated=%s not_refused=%s" % [
+		discord_ok, knock_ok, d_ok, beans_ok, bodies0, _bodies(), snow_ok, skus_ok, not_refused])
 
 
 ## True if on-stream text talks about paying for Bits (never allowed on stream:
@@ -7431,6 +7641,134 @@ func _test_custom_media_playback() -> void:
 		"audio_effects_bus=%s audio_freed_on_finish=%s video_overlay_fit=%s(viewport %s box %s) video_hidden_on_finish=%s(%s) reward_title_plays=%s unknown_title_silent=%s refused_unknown=%s refused_missing=%s refused_corrupt=%s refused_empty=%s refusals_counted=%s last_error='%s'" % [
 		audio_ok, audio_freed, video_ok, vp_size, p.video_box.size, video_done, ended, reward_ok, not_named,
 		unknown_ok, missing_ok, corrupt_ok, empty_ok, counted, p.last_error])
+
+
+## #78 low: the custom media picker's file_selected after the config window was
+## closed (here: hidden after Start, as when it is closed while the native
+## picker is still open) imports nothing and saves nothing: no entry, no copy
+## in the (scratch) media folder, no settings save, status unchanged,
+## custom_media_picks_ignored + 1. The agreement is on and RS.custom_media
+## points at a scratch folder, so a broken guard would show up as an import.
+## The visible-window import is config_custom_media_drawer.
+func _test_custom_media_pick_hidden() -> void:
+	_begin()
+	const NAME := "custom_media_pick_ignored_hidden"
+	var wc: RSWinConfig = RS.win_config
+	if wc.visible or not _cm_reset_dirs():
+		_report(NAME, false, "config window visible (%s) or scratch folders not in the smoke data dir" % wc.visible)
+		return
+	var s: RSSettings = RS.settings
+	var agreed_was: bool = s.custom_media_copyright_agreed
+	var entries_was: Array[Dictionary] = s.custom_media_entries.duplicate()
+	s.custom_media_copyright_agreed = true
+	RS.custom_media.root = CM_ROOT
+	var src := _cm_source("tone_660hz.ogg")
+	var saves0: int = RS.loader.settings_saves_ok
+	var refused0: int = RS.loader.settings_saves_refused
+	var dirty0: bool = RS._settings_dirty
+	var status0: String = wc.custom_media_status_text
+	var rows0: int = wc.custom_media_rows().size()
+	var ignored0: int = wc.custom_media_picks_ignored
+	var entries0: int = s.custom_media_entries.size()
+	wc._on_custom_media_file_selected(src)
+	await get_tree().process_frame
+	var ignored: bool = wc.custom_media_picks_ignored == ignored0 + 1
+	var nothing_imported: bool = s.custom_media_entries.size() == entries0 and _cm_files().is_empty() \
+		and wc.custom_media_rows().size() == rows0
+	var nothing_saved: bool = RS.loader.settings_saves_ok == saves0 and RS.loader.settings_saves_refused == refused0 \
+		and RS._settings_dirty == dirty0
+	var status_same: bool = wc.custom_media_status_text == status0
+	var still_hidden: bool = not wc.visible
+	_cm_restore_rs(agreed_was, entries_was)
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, ignored and nothing_imported and nothing_saved and status_same and still_hidden,
+		"ignored=%s nothing_imported=%s nothing_saved=%s(saves %d -> %d) status_unchanged=%s window_still_hidden=%s" % [
+		ignored, nothing_imported, nothing_saved, saves0, RS.loader.settings_saves_ok, status_same, still_hidden])
+
+
+## #78 low: a .ogv that starts playing but never shows a decoded frame (good
+## header, damaged body) is dropped as failed outside headless. On
+## RS.custom_media_player with a scratch store and a shortened poll
+## (video_frame_poll_frames = 5, so the 1 s clip can't finish first):
+## - policy: requires_video_frame is false for "headless" only, true for
+##   Windows / X11 / Wayland / macOS; the live player follows its display
+##   server (headless in smoke: off); is_video_frame needs a sized texture;
+## - require_video_frame on + no frame (video_texture_probe returns null):
+##   video_ended "failed", videos_failed + 1, last_error "showed no picture",
+##   layer hidden, stream dropped;
+## - require_video_frame on + a 64x48 frame: plays on, box ratio 4:3, no failure;
+## - require_video_frame off (headless) + no frame: plays on, no failure.
+func _test_custom_media_no_frame() -> void:
+	_begin()
+	const NAME := "custom_media_no_frame_fallback"
+	var p = RS.custom_media_player
+	if p == null or not _cm_reset_dirs():
+		_report(NAME, false, "RS.custom_media_player missing (%s) or scratch folders not in the smoke data dir" % (p == null))
+		return
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	var store := CustomMedia.new(s, CM_ROOT)
+	var v: Dictionary = store.import_file(_cm_source("testsrc_64x48.ogv"), "Smoke no frame")
+	if not v.ok:
+		_report(NAME, false, "fixture import failed: %s" % v.error)
+		return
+	var policy: bool = not CustomMediaPlayerScript.requires_video_frame("headless") \
+		and CustomMediaPlayerScript.requires_video_frame("Windows") and CustomMediaPlayerScript.requires_video_frame("X11") \
+		and CustomMediaPlayerScript.requires_video_frame("Wayland") and CustomMediaPlayerScript.requires_video_frame("macOS") \
+		and p.require_video_frame == CustomMediaPlayerScript.requires_video_frame(DisplayServer.get_name())
+	var frame_tex := ImageTexture.create_from_image(Image.create_empty(64, 48, false, Image.FORMAT_RGB8))
+	var frame_check: bool = not CustomMediaPlayerScript.is_video_frame(null) and not CustomMediaPlayerScript.is_video_frame(ImageTexture.new()) \
+		and CustomMediaPlayerScript.is_video_frame(frame_tex)
+	var require_was: bool = p.require_video_frame
+	p.stop_all()
+	p.store = store
+	p.video_frame_poll_frames = 5
+	var ended: Array = []
+	var on_ended := func(id: String, reason: String) -> void: ended.append([id, reason])
+	p.video_ended.connect(on_ended)
+	var id := str(v.entry.id)
+
+	# No frame, frame required: dropped as failed.
+	p.require_video_frame = true
+	p.video_texture_probe = func() -> Texture2D: return null
+	var failed0: int = p.videos_failed
+	var started_a: bool = p.play(id)
+	var dropped: bool = await _until(func(): return not ended.is_empty(), 3.0)
+	var no_frame_ok: bool = started_a and dropped and ended[0] == [id, "failed"] and p.videos_failed == failed0 + 1 \
+		and p.last_error.contains("showed no picture") and not p.is_video_showing() and not p.video_layer.visible \
+		and p.video_player.stream == null
+
+	# A frame, frame required: plays on with the frame's aspect ratio.
+	ended.clear()
+	p.video_texture_probe = func() -> Texture2D: return frame_tex
+	var started_b: bool = p.play(id)
+	var fitted: bool = await _until(func(): return is_equal_approx(p.video_box.ratio, 64.0 / 48.0), 2.0)
+	await _physics_frames(8)
+	var frame_ok: bool = started_b and fitted and p.videos_failed == failed0 + 1 \
+		and not ended.any(func(e): return e[1] == "failed")
+	p.stop_video()
+
+	# No frame, frame not required (headless policy): plays on.
+	ended.clear()
+	p.require_video_frame = false
+	p.video_texture_probe = func() -> Texture2D: return null
+	var started_c: bool = p.play(id)
+	await _physics_frames(10)
+	var headless_ok: bool = started_c and p.videos_failed == failed0 + 1 and not ended.any(func(e): return e[1] == "failed")
+	p.stop_video()
+
+	p.video_ended.disconnect(on_ended)
+	p.video_texture_probe = Callable()
+	p.video_frame_poll_frames = CustomMediaPlayerScript.VIDEO_FRAME_POLL_FRAMES
+	p.require_video_frame = require_was
+	p.stop_all()
+	p.store = null
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, policy and frame_check and no_frame_ok and frame_ok and headless_ok,
+		"policy_headless_only=%s(live=%s on %s) frame_check=%s no_frame_dropped=%s(%s last_error='%s') frame_plays_4_3=%s headless_no_frame_plays=%s" % [
+		policy, p.require_video_frame, DisplayServer.get_name(), frame_check, no_frame_ok, ended, p.last_error, frame_ok, headless_ok])
 
 
 ## #76 low: the sign-in reset marker can't be written after a good
