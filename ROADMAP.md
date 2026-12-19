@@ -790,3 +790,25 @@ retries (smoke `sign_in_reset_marker_retry`).
   rate limits; the poll interval; how to detect touchdowns (score deltas or
   play data); how it reaches the overlay (likely a new relay kind); and the
   chat command shape for setting the team.
+- **Opt-in diagnostics upload (parked, needs Kevin's go-ahead).** Not
+  started; needs Kevin's go-ahead. Idea: a "Share diagnostics" toggle in the
+  overlay settings, **default off**, that uploads error logs to a server
+  endpoint (peanutbudderbot.com or similar), so Kevin can pull logs from
+  streamers who opted in instead of asking non-technical users to find and
+  send log files. Privacy requirements: (a) explicit opt-in consent through
+  the default-off toggle; nothing is sent while it is off; (b) a
+  one-sentence explanation in the UI, next to the toggle, of what is sent;
+  (c) channel names, usernames and tokens/secrets (device token, Twitch
+  client secret and OAuth tokens, OBS password) are sanitized out before
+  upload; (d) a manual "Send diagnostics" button as the alternative, for a
+  deliberate one-off report after a crash or error. This is separate from
+  the decision that user-added content stays local (section 1): only
+  sanitized logs are sent, never sounds, videos or `settings.tres`. Current
+  state: no upload path exists; logs stay in the user data dir. Open
+  questions: the endpoint, its auth and retention; which log files and how
+  much of them; how the toggle and button fit in the config window without
+  resizing it once shown (CLAUDE.md startup rule); whether the toggle uploads
+  only after Start (`_start_sources`, as it opens a connection) or the button
+  may also send from config mode; and the settings key (a new key with a
+  default that is never written, so old `settings.tres` files load
+  unchanged).
