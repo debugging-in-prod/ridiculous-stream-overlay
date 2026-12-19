@@ -612,13 +612,55 @@ Formats (checked against the Godot 4.6 docs):
 
 Work items, in order:
 1. Audit `local_res/` and replace copyrighted assets.
+   **Audit done, replacement waiting for Kevin** (`feat/m5-audit-custom-media`,
+   M5 Task 1): every built-in audio, image and video file is catalogued in
+   [`docs/ASSET_AUDIT.md`](docs/ASSET_AUDIT.md) (path, format, size, where it is
+   used, provenance). Nothing was downloaded, deleted or replaced. Of the 85
+   media files in `local_res/`, 17 are likely copyrighted, 16 have no recorded
+   source, 26 came from upstream with no recorded source and 10 are
+   freesound.org sounds with no recorded licence; the ones to replace first, all used by live effects: the
+   fart sounds (7 tagged `copyright=Epidemic Sound`), the Cheer! cheerleader
+   cut-outs (from a third-party photo), the paid jumpscare image and scream,
+   the Beer Nye clip, and the freesound.org can / notification sounds with no
+   recorded licence. Only `local_res/slots/` (synthesized) and AnihanShard's
+   bean/cheese pixel art are known original. Eight `local_res/` files and 65
+   reward icons are unused and can go without code changes; two licence
+   notices (Bootstrap Icons, JetBrains Mono) are missing. Kevin decides what
+   is replaced (ASSET_AUDIT.md, "Next steps").
 2. Build the local add/import flow for WAV, Ogg, MP3 and `.ogv`. Tell the user
    how to convert other video formats themselves, for example:
    `ffmpeg -i input.mp4 -q:v 6 -q:a 6 -g:v 64 output.ogv`
    (the Godot docs recommend ffmpeg with libtheora/libvorbis, at 1080p30 or
    below).
+   **Store and loaders done** (M5 Task 1, no UI yet): `classes/RSCustomMedia.gd`
+   (no `class_name`; `RS.custom_media` is bound to `RS.settings` and saves after
+   each change) copies `.wav` / `.ogg` / `.mp3` / `.ogv` files into
+   `user://custom_media/` (created at the first import, never at launch; never
+   uploaded) and keeps a registry in `RSSettings.custom_media_entries`
+   (`{id, name, kind, file}`). Imports are refused until
+   `RSSettings.custom_media_copyright_agreed` is true (default false); other
+   extensions are refused with the ffmpeg command above; headers are checked
+   and each import is test-decoded; file names are sanitized and
+   collision-free, sources must be absolute with no `..`, and stored names can
+   never leave the folder. Loaders: `AudioStreamWAV` / `AudioStreamOggVorbis` /
+   `AudioStreamMP3` `.load_from_file` and `VideoStreamTheora` (`file` = the copy).
+   Both settings fields are new keys with defaults that are never written, so
+   old `settings.tres` files load unchanged (no migration; upgrade checks
+   `custom_media_defaults`, `custom_media_not_written`). Smoke:
+   `custom_media_agreement_gate`, `custom_media_formats_load`,
+   `custom_media_unsupported_ffmpeg_hint`, `custom_media_path_guard`,
+   `custom_media_persist_remove`. **Next (M5 Task 2):** the agreement checkbox
+   and add/remove list in the config window (without resizing the shown
+   window), and playing entries from effects.
 3. Late, low priority: automatic mp4 → `.ogv` conversion with ffmpeg. Decide
    on bundling first (section 7).
+
+Also in M5 Task 1 (#76 low): if writing the Twitch sign-in reset marker fails
+after a good `RS.save_settings()`, `RSTwitcher.sync_sign_in_reset_marker()`
+keeps the pending reset (and a failed removal keeps the cancel), sets
+`sign_in_reset_marker_failed` (the Connect button tooltip says it is retried),
+and `RS.save_settings()` stays dirty so the next save, close request or quit
+retries (smoke `sign_in_reset_marker_retry`).
 
 ## 5. Testing and quality
 
@@ -651,6 +693,9 @@ Work items, in order:
   before monetization, and remove them from the scene.
 - Twitch Extension review and Bits requirements: still to research.
 - Whether to bundle ffmpeg (only needed once automatic conversion is built).
+- M5 asset replacement: which built-in assets flagged in
+  [`docs/ASSET_AUDIT.md`](docs/ASSET_AUDIT.md) to replace, keep (with a licence
+  found) or drop, and where replacements come from.
 - **Headless CLI control (parked, needs Kevin's go-ahead).** Not started;
   needs Kevin's go-ahead. Idea: the live overlay listens on a local socket or
   port, so terminal commands can trigger effects, change settings and query

@@ -81,6 +81,17 @@ var sign_in_reset_pending := false
 ## after settings.tres was saved OK, so the marker always matches the client ID
 ## on disk (a failed save leaves both as they were).
 const SIGN_IN_RESET_MARKER := "user://twitch_sign_in_reset.pending"
+## Where the marker is written (SIGN_IN_RESET_MARKER; tests point it at a path
+## that can't be written, sign_in_reset_marker_retry).
+var sign_in_reset_marker_path: String = SIGN_IN_RESET_MARKER
+## The last sync_sign_in_reset_marker() could not bring the marker in line with
+## the saved settings (writing it failed, or removing a cancelled one failed).
+## The pending / cancelled state is kept, so the next good save retries, and
+## RSMain.save_settings() stays dirty so a close request or quit retries too.
+## The config window's connect button tooltip says so (refresh_twitch_button).
+var sign_in_reset_marker_failed := false
+## How often writing or removing the marker failed (tests).
+var sign_in_reset_marker_failures := 0
 ## A pending reset was cancelled (the ID changed back) and the marker may still
 ## be on disk: sync_sign_in_reset_marker() removes it after the next good save.
 var _sign_in_reset_cancelled := false
@@ -91,7 +102,7 @@ func _ready() -> void:
 		return
 	# A client ID change mid-stream in the previous run: clear the old sign-in
 	# now, before anything can use it (nothing connects at launch).
-	if FileAccess.file_exists(SIGN_IN_RESET_MARKER):
+	if FileAccess.file_exists(sign_in_reset_marker_path):
 		apply_pending_sign_in_reset()
 
 
@@ -309,18 +320,40 @@ func defer_sign_in_reset() -> bool:
 ## reset writes the marker, a cancelled one removes it. Otherwise (nothing
 ## pending, nothing cancelled) it leaves the file alone, so a marker a previous
 ## run left is still applied by _ready. Holds no value, only a fixed line.
-func sync_sign_in_reset_marker() -> void:
+## Returns false when the marker could not be written or removed (#76 low): the
+## pending / cancelled state is kept (never cleared on a failure), so the next
+## call, after the next good save, retries; sign_in_reset_marker_failed is set
+## until a call succeeds. The warning is logged once per failure streak.
+func sync_sign_in_reset_marker() -> bool:
+	var path: String = sign_in_reset_marker_path
 	if sign_in_reset_pending:
-		if not FileAccess.file_exists(SIGN_IN_RESET_MARKER):
-			var f := FileAccess.open(SIGN_IN_RESET_MARKER, FileAccess.WRITE)
+		if not FileAccess.file_exists(path):
+			var f := FileAccess.open(path, FileAccess.WRITE)
 			if f == null:
-				_log.w("Could not write the sign-in reset marker (error %d); sign in again after a restart" % FileAccess.get_open_error())
-				return
+				_marker_sync_failed("write", FileAccess.get_open_error())
+				return false
 			f.store_line("Twitch client ID changed while the overlay ran; sign in again.")
+			var write_err: Error = f.get_error()
 			f.close()
+			if write_err != OK or not FileAccess.file_exists(path):
+				_marker_sync_failed("write", write_err)
+				return false
 	elif _sign_in_reset_cancelled:
+		if not _remove_sign_in_reset_marker():
+			_marker_sync_failed("remove", ERR_CANT_OPEN)
+			return false
 		_sign_in_reset_cancelled = false
-		_remove_sign_in_reset_marker()
+	if sign_in_reset_marker_failed:
+		_log.i("Sign-in reset marker is up to date again")
+	sign_in_reset_marker_failed = false
+	return true
+
+
+func _marker_sync_failed(action: String, err: int) -> void:
+	sign_in_reset_marker_failures += 1
+	if not sign_in_reset_marker_failed:
+		_log.w("Could not %s the sign-in reset marker (error %d); it is retried at the next settings save. \"Reconnect with Twitcher\" applies the change now." % [action, err])
+	sign_in_reset_marker_failed = true
 
 
 ## Applies a deferred sign-in reset (defer_sign_in_reset, or the marker a
@@ -328,18 +361,22 @@ func sync_sign_in_reset_marker() -> void:
 ## caller applies the new credentials (authorize / connect_to_twitch do so right
 ## after). Returns whether a reset ran.
 func apply_pending_sign_in_reset() -> bool:
-	if not sign_in_reset_pending and not FileAccess.file_exists(SIGN_IN_RESET_MARKER):
+	if not sign_in_reset_pending and not FileAccess.file_exists(sign_in_reset_marker_path):
 		return false
 	sign_in_reset_pending = false
 	_sign_in_reset_cancelled = false
 	forget_saved_sign_in()
 	_remove_sign_in_reset_marker()
+	sign_in_reset_marker_failed = false
 	return true
 
 
-func _remove_sign_in_reset_marker() -> void:
-	if FileAccess.file_exists(SIGN_IN_RESET_MARKER):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(SIGN_IN_RESET_MARKER))
+## Removes the marker. Returns true when it is gone afterwards.
+func _remove_sign_in_reset_marker() -> bool:
+	var path: String = sign_in_reset_marker_path
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	return not FileAccess.file_exists(path)
 
 
 ## The redirect URL the sign-in actually uses (rs_main.tscn's OAuthSetting,

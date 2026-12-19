@@ -293,6 +293,8 @@ func refresh_twitch_button() -> void:
 		else "Signs in to Twitch. Chat and events connect when the overlay starts."
 	if RS.twitcher.sign_in_reset_pending:
 		tip += "\nThe Twitch application changed: this signs in again with the new one."
+	if RS.twitcher.sign_in_reset_marker_failed:
+		tip += "\nThe note that clears the old sign-in at restart could not be saved yet; it is retried at the next save."
 	if showing and not twitch_result_ok:
 		tip = twitch_result_text + "\n" + tip
 	btn_connect_twitch.tooltip_text = tip

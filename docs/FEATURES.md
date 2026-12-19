@@ -760,3 +760,43 @@ says buy, spend, purchase or donate about Bits.
   nothing is reset, the OBS fields and the reward toggle keep their values)
   and is saved once with the new key (`settings_turn_stream_off_migration`,
   `upgrade_turn_stream_off`).
+
+## Custom media (M5, local store; no UI yet)
+
+Foundation for streamers' own sounds and videos (`classes/RSCustomMedia.gd`,
+no `class_name`; `RS.custom_media` is bound to `RS.settings` and saves
+through `RS.save_settings()` after each import or remove). The config window
+UI and effect playback come in M5 Task 2, so nothing is user-visible yet.
+
+- **Local only.** Files are copied into `user://custom_media/` on the
+  streamer's PC and played from there; nothing is uploaded or hosted. The
+  folder is created at the first import, never at launch.
+- **Copyright agreement.** `RSSettings.custom_media_copyright_agreed`
+  (default false). Every import is refused until it is true
+  (`custom_media_agreement_gate`).
+- **Formats.** `.wav`, `.ogg` (Vorbis), `.mp3` and `.ogv` (Ogg Theora).
+  Anything else is refused with the conversion command
+  `ffmpeg -i input.mp4 -q:v 6 -q:a 6 -g:v 64 output.ogv` (and an `.ogg`
+  command for audio formats such as `.flac`); a file whose header doesn't
+  match its extension is refused too (`custom_media_unsupported_ffmpeg_hint`).
+  Size caps: 100 MB audio, 1 GB video.
+- **Registry.** `RSSettings.custom_media_entries`: `{id, name, kind
+  ("audio"/"video"), file}`, `file` being a bare generated name inside the
+  media folder. Old `settings.tres` files have no key for either field and
+  load false / empty; defaults are never written, so the file gains no lines
+  (`custom_media_persist_remove`, `custom_media_defaults`,
+  `custom_media_not_written`).
+- **Safety.** Sources must be absolute paths with no `..`; missing and empty
+  files are refused. Stored names are lower case `[a-z0-9_-]` + extension,
+  collision-free (`_2`, `_3`, ... compared case-insensitively, as on
+  Windows) and never a Windows device name. A hand-edited entry pointing
+  outside the folder never loads and removing it touches no file
+  (`custom_media_path_guard`).
+- **Loaders** (Godot 4.6 runtime loaders, no import step):
+  `AudioStreamWAV.load_from_file`, `AudioStreamOggVorbis.load_from_file`,
+  `AudioStreamMP3.load_from_file`, and a `VideoStreamTheora` whose `file` is
+  the copy in the media folder (`custom_media_formats_load`). Each import is
+  test-decoded once; a file Godot can't decode is removed again.
+- **Platform**: same on Linux and Windows (paths through
+  `ProjectSettings.globalize_path`, case-insensitive collision check, Windows
+  reserved names avoided).

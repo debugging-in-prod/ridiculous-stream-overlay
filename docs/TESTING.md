@@ -251,7 +251,13 @@ What it adds on top of the wrapper:
 - Requires each `ISOLATION … OK` line, including the positive control
   `control_connects`, the `STRESS: relay and Twitch inert` line, and no
   `SMOKE … FAIL` line, on top of the pass markers.
-- Requires `UPGRADE_OK` in the `upgrade_*` logs and the `RSBOOT missing=`
+- Requires the M5 / #76 smoke lines (`custom_media_agreement_gate`,
+  `custom_media_formats_load`, `custom_media_unsupported_ffmpeg_hint`,
+  `custom_media_path_guard`, `custom_media_persist_remove`,
+  `sign_in_reset_marker_retry`) next to the earlier required ones.
+- Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`
+  and `custom_media_not_written` in `upgrade_preserve` and
+  `upgrade_turn_stream_off`) and the `RSBOOT missing=`
   decision line in the `stale_cache_*` logs, on top of `run_upgrade.sh`'s
   own checks.
 - Writes one log per step (`00-godot-version.log`, `01-isolation_check.log`,
@@ -396,7 +402,7 @@ see its README) for `upgrade_turn_stream_off`; its other user files come from
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries and no `user://custom_media/` folder exists (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and `shut_down_stream_reward_enabled = true`; the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the reward toggle stays true, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. The wrapper also greps the saved file for the new key, the reward toggle and the three OBS lines, and that the old key is gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
@@ -1395,6 +1401,68 @@ the event consumers are not bound there yet.
   a previous run clears the saved sign-in in `RSTwitcher._ready`),
   `same_size` (shown resizes +0), `not_logged`. Token, `auth.conf`, settings
   and window state are restored.
+- `sign_in_reset_marker_retry` (right after `twitch_client_id_mid_stream`;
+  #76 low): with a reset pending and the marker path pointed at a folder that
+  doesn't exist (`RSTwitcher.sign_in_reset_marker_path`),
+  `sync_sign_in_reset_marker()` returns false, keeps
+  `sign_in_reset_pending`, sets `sign_in_reset_marker_failed` and counts the
+  failure; `RS.save_settings()` still returns OK (settings.tres is saved) but
+  stays dirty with the debounce timer stopped (a close request or quit
+  retries; no retry loop), and the Connect button tooltip says the note is
+  retried at the next save. With the path writable again the next
+  `RS.save_settings()` writes the marker, clears the failure, the dirty flag
+  and the tooltip line, and the reset is still pending; a cancelled reset
+  then removes the marker. The real marker path and state are restored.
+
+### Custom media store (M5 Task 1)
+
+`classes/RSCustomMedia.gd` (no `class_name`; `RS.custom_media` is the
+instance bound to `RS.settings`). These run right after
+`settings_obs_port_invalid` on a scratch `RSSettings` and scratch folders in
+the smoke data dir (`user://smoke_custom_media`, `user://smoke_custom_media_src`,
+removed afterwards); the config window is not touched. Sources are the
+procedural fixtures in `tests/fixtures/custom_media/` (sine tones and a test
+pattern made with ffmpeg, see its README; no downloads), copied to the scratch
+source folder and imported by absolute path.
+
+- `custom_media_agreement_gate`: `RS.settings` starts with
+  `custom_media_copyright_agreed = false` and no entries, `RS.custom_media`
+  saves through `RS.save_settings`, `user://custom_media/` does not exist after
+  launch, and `RS.custom_media.import_file` refuses (`not_agreed`, folder still
+  absent). A scratch store refuses until the agreement is true (message names
+  the copyright agreement, nothing copied, registry empty), then accepts.
+- `custom_media_formats_load`: `.wav`, `.ogg`, `.mp3` and `.ogv` import and
+  `load_stream` returns `AudioStreamWAV` / `AudioStreamOggVorbis` /
+  `AudioStreamMP3` (length > 0, a playback instance, an `AudioStreamPlayer`
+  starts it) and `VideoStreamTheora` (file = the copy in the media folder; a
+  `VideoStreamPlayer` plays it and has a video texture). Kind and extension
+  are stored per entry.
+- `custom_media_unsupported_ffmpeg_hint`: `.mp4 .mov .webm .mkv .avi .flac
+  .m4a .opus`, upper-case `.MP4` and no extension are refused
+  (`unsupported_extension`) with the exact
+  `ffmpeg -i input.mp4 -q:v 6 -q:a 6 -g:v 64 output.ogv` in the error (audio
+  formats also get an `.ogg` command); a WAV named `.ogv`, a Theora video named
+  `.ogg` (the error says rename to `.ogv`) and junk named `.mp3` / `.wav` are
+  refused by the header check (`bad_header`). Nothing copied.
+- `custom_media_path_guard`: relative sources (`../evil.wav`, `..\evil.wav`,
+  `evil.wav`), an absolute source with a `..` segment, a missing and an empty
+  file are refused, nothing copied. Names are sanitized and unique
+  (`Loud Tone!!.WAV` -> `loud_tone.wav`, then `loud_tone_2.wav`, a stray
+  `loud_tone_3.wav` in the folder is skipped -> `loud_tone_4.wav`; `CON.wav`
+  -> `media_con.wav`). `is_safe_file_name` refuses traversal, separators,
+  drive letters, absolute paths, upper case and Windows device names.
+  Hand-edited entries (`../evil.wav`, an absolute path, a kind that doesn't
+  match, a missing or empty file, no `file` key) fail `validate_entry`, load
+  nothing, and `remove_entry` drops them without touching the decoy
+  `user://evil.wav` outside the media folder.
+- `custom_media_persist_remove`: two imports on a scratch `RSSettings` saved
+  after each change (temp `.tres`); reloaded from disk the agreement, an
+  unrelated value and both entries match and a store on the reloaded settings
+  plays them; removing one deletes its file and entry (on disk too), the other
+  stays; an unknown id is refused. A fresh `RSSettings` saves no
+  `custom_media` key, so untouched installs and the upgrade fixtures gain no
+  lines (also checked on the real boot path by `custom_media_defaults` and
+  `custom_media_not_written` in `upgrade_preserve` / `upgrade_turn_stream_off`).
 
 `config_warning_band` fails on 4441eec on `warning_outside_container` (the
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec

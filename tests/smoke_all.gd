@@ -504,6 +504,13 @@ func _run() -> void:
 	_test_settings_turn_stream_off_migration()
 	_test_thanks_position_spelling()
 	_test_settings_obs_port_invalid()
+	# M5 Task 1: local custom media store (scratch settings and folders; the
+	# config window is not touched).
+	_test_custom_media_agreement_gate()
+	await _test_custom_media_formats_load()
+	_test_custom_media_unsupported()
+	_test_custom_media_path_guard()
+	_test_custom_media_persist_remove()
 	await _test_config_warning_band()
 	_test_config_top_edge()
 	_test_config_opaque()
@@ -515,6 +522,8 @@ func _run() -> void:
 	await _test_relay_only_start()
 	# PR #74 low: a client ID change mid-stream keeps the live sign-in.
 	await _test_twitch_client_id_mid_stream()
+	# #76 low: a failed marker write keeps the pending reset for the next save.
+	_test_sign_in_reset_marker_retry()
 	await _test_overlay_mode()
 	await _test_panels()
 	await _test_chat_context_menu(user)
@@ -6730,6 +6739,432 @@ func _thanks_restore(saved: Dictionary) -> void:
 	for k: String in saved:
 		RS.settings.set(k, saved[k])
 	RS.thanks.seconds_override = 0.0
+
+
+# ======================= custom media store (M5 Task 1) ========================
+# RSCustomMedia (classes/RSCustomMedia.gd, no class_name) on a scratch
+# RSSettings and a scratch media folder in the smoke data dir; RS.settings and
+# user://custom_media/ are only read (the gate check also tries RS.custom_media,
+# which must refuse with the default settings and create nothing). Source files
+# are the procedural fixtures in tests/fixtures/custom_media/ (generated with
+# ffmpeg from sine tones / testsrc, see its README; no downloads), copied into a
+# scratch source folder first, then imported from their absolute path as a file
+# dialog would give it.
+const CustomMedia := preload("res://classes/RSCustomMedia.gd")
+const CM_FIXTURES := "res://tests/fixtures/custom_media/"
+const CM_ROOT := "user://smoke_custom_media"
+const CM_SRC := "user://smoke_custom_media_src"
+## The exact conversion command every refused extension must name (ROADMAP M5).
+const CM_FFMPEG := "ffmpeg -i input.mp4 -q:v 6 -q:a 6 -g:v 64 output.ogv"
+## fixture -> [kind, the stream class load_stream must return]
+const CM_FORMATS := {
+	"tone_440hz.wav": ["audio", "AudioStreamWAV"],
+	"tone_660hz.ogg": ["audio", "AudioStreamOggVorbis"],
+	"tone_880hz.mp3": ["audio", "AudioStreamMP3"],
+	"testsrc_64x48.ogv": ["video", "VideoStreamTheora"],
+}
+
+
+## Empty scratch media and source folders (in the smoke data dir).
+func _cm_reset_dirs() -> bool:
+	for d: String in [CM_ROOT, CM_SRC]:
+		_cm_rmdir(d)
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(d))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(CM_ROOT)) # the store creates it itself
+	return _in_smoke_dir(ProjectSettings.globalize_path(CM_ROOT)) and _in_smoke_dir(ProjectSettings.globalize_path(CM_SRC))
+
+
+func _cm_rmdir(dir: String) -> void:
+	var da := DirAccess.open(dir)
+	if da == null:
+		return
+	for f: String in da.get_files():
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(dir.path_join(f)))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(dir))
+
+
+## Copies a fixture into the scratch source folder as `as_name` (default: same
+## name); returns its absolute OS path.
+func _cm_source(fixture: String, as_name: String = "") -> String:
+	var path := CM_SRC.path_join(as_name if not as_name.is_empty() else fixture)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(FileAccess.get_file_as_bytes(CM_FIXTURES + fixture))
+		f.close()
+	return ProjectSettings.globalize_path(path)
+
+
+## Writes `bytes` into the scratch source folder; returns its absolute OS path.
+func _cm_source_bytes(file_name: String, bytes: PackedByteArray) -> String:
+	var path := CM_SRC.path_join(file_name)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(bytes)
+		f.close()
+	return ProjectSettings.globalize_path(path)
+
+
+func _cm_files() -> PackedStringArray:
+	var da := DirAccess.open(CM_ROOT)
+	return da.get_files() if da != null else PackedStringArray()
+
+
+## Copyright agreement gate: RS.settings starts with the agreement off and no
+## entries, RS.custom_media is wired to save, nothing created user://custom_media
+## at launch, and RS.custom_media refuses an import (folder still absent). On a
+## scratch store: refused while custom_media_copyright_agreed is false (code
+## not_agreed, message names the copyright agreement, nothing copied, registry
+## empty, no media folder), accepted once it is true.
+func _test_custom_media_agreement_gate() -> void:
+	_begin()
+	const NAME := "custom_media_agreement_gate"
+	if not _cm_reset_dirs():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var defaults: bool = RS.settings.custom_media_copyright_agreed == false and RS.settings.custom_media_entries.is_empty()
+	var wired: bool = RS.custom_media != null and RS.custom_media.persist.is_valid() and RS.custom_media.root == CustomMedia.DEFAULT_ROOT
+	var real_dir := ProjectSettings.globalize_path(CustomMedia.DEFAULT_ROOT)
+	var no_dir_at_launch: bool = not DirAccess.dir_exists_absolute(real_dir)
+	var src := _cm_source("tone_440hz.wav")
+	var r_real: Dictionary = RS.custom_media.import_file(src)
+	var real_refused: bool = not r_real.ok and r_real.code == CustomMedia.E_NOT_AGREED \
+		and RS.settings.custom_media_entries.is_empty() and not DirAccess.dir_exists_absolute(real_dir)
+	var s := RSSettings.new()
+	var store := CustomMedia.new(s, CM_ROOT)
+	var r1: Dictionary = store.import_file(src, "Gate tone")
+	var refused: bool = not r1.ok and r1.code == CustomMedia.E_NOT_AGREED and str(r1.error).contains("copyright") \
+		and s.custom_media_entries.is_empty() and _cm_files().is_empty()
+	s.custom_media_copyright_agreed = true
+	var r2: Dictionary = store.import_file(src, "Gate tone")
+	var accepted: bool = r2.ok and s.custom_media_entries.size() == 1 and r2.entry.get("name") == "Gate tone" \
+		and FileAccess.file_exists(store.absolute_path(r2.entry))
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, defaults and wired and no_dir_at_launch and real_refused and refused and accepted,
+		"defaults_off_empty=%s rs_store_wired=%s no_folder_at_launch=%s rs_store_refused=%s(%s) refused_until_agreed=%s(%s) accepted_after=%s(%s)" % [
+		defaults, wired, no_dir_at_launch, real_refused, r_real.code, refused, r1.code, accepted, r2.get("error", "")])
+
+
+## Every supported format imports and loads with Godot 4.6's runtime loaders
+## into a non-null playable stream: .wav -> AudioStreamWAV, .ogg ->
+## AudioStreamOggVorbis, .mp3 -> AudioStreamMP3 (each with a length > 0, a
+## playback instance, and an AudioStreamPlayer that starts playing it), .ogv ->
+## VideoStreamTheora pointing at the copy in the media folder, which a
+## VideoStreamPlayer plays (is_playing, video texture). Kind and file extension
+## are stored per entry.
+func _test_custom_media_formats_load() -> void:
+	_begin()
+	const NAME := "custom_media_formats_load"
+	if not _cm_reset_dirs():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	var store := CustomMedia.new(s, CM_ROOT)
+	var probe := Node.new()
+	probe.name = &"smoke_custom_media_probe"
+	add_child(probe)
+	var bad: PackedStringArray = []
+	for fixture: String in CM_FORMATS:
+		var want_kind: String = CM_FORMATS[fixture][0]
+		var want_class: String = CM_FORMATS[fixture][1]
+		var r: Dictionary = store.import_file(_cm_source(fixture))
+		if not r.ok:
+			bad.append("%s import: %s" % [fixture, r.error])
+			continue
+		var entry: Dictionary = r.entry
+		if entry.kind != want_kind or str(entry.file).get_extension() != fixture.get_extension():
+			bad.append("%s stored as kind=%s file=%s" % [fixture, entry.kind, entry.file])
+		var stream: Resource = store.load_stream(str(entry.id))
+		if stream == null or stream.get_class() != want_class:
+			bad.append("%s loaded %s, want %s" % [fixture, stream.get_class() if stream else "null", want_class])
+			continue
+		if want_kind == "audio":
+			var a := stream as AudioStream
+			var pb: AudioStreamPlayback = a.instantiate_playback()
+			var player := AudioStreamPlayer.new()
+			probe.add_child(player)
+			player.stream = a
+			player.play()
+			var playing: bool = player.playing or player.has_stream_playback()
+			player.stop()
+			player.queue_free()
+			if not (a.get_length() > 0.0 and pb != null and playing):
+				bad.append("%s length=%.3f playback=%s playing=%s" % [fixture, a.get_length(), pb != null, playing])
+		else:
+			var v := stream as VideoStreamTheora
+			var file_ok: bool = v.file == store.absolute_path(entry)
+			var vp := VideoStreamPlayer.new()
+			probe.add_child(vp)
+			vp.stream = v
+			vp.play()
+			var plays: bool = await _until(func(): return vp.is_playing(), 2.0)
+			var tex: bool = vp.get_video_texture() != null
+			vp.stop()
+			vp.queue_free()
+			if not (file_ok and plays and tex):
+				bad.append("%s file_in_media_folder=%s playing=%s texture=%s" % [fixture, file_ok, plays, tex])
+	await _physics_frames(2)
+	probe.queue_free()
+	var count_ok: bool = s.custom_media_entries.size() == CM_FORMATS.size() and _cm_files().size() == CM_FORMATS.size()
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, bad.is_empty() and count_ok,
+		"formats=%d entries=%d files=%d problems=[%s]" % [CM_FORMATS.size(), s.custom_media_entries.size(), _cm_files().size(), " | ".join(bad)])
+
+
+## Refused extensions (.mp4 .mov .webm .mkv .avi .flac .m4a .opus, an upper
+## case .MP4 and no extension) fail with code unsupported_extension and an
+## error holding the exact ffmpeg .ogv command; audio formats also get an .ogg
+## command. Wrong contents behind a supported extension are refused too (a WAV
+## named .ogv, a Theora video named .ogg, junk named .mp3). Nothing is copied
+## and the registry stays empty.
+func _test_custom_media_unsupported() -> void:
+	_begin()
+	const NAME := "custom_media_unsupported_ffmpeg_hint"
+	if not _cm_reset_dirs():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	var store := CustomMedia.new(s, CM_ROOT)
+	var bad: PackedStringArray = []
+	var junk := "not really media".to_utf8_buffer()
+	for file_name: String in ["clip.mp4", "clip.mov", "clip.webm", "clip.mkv", "clip.avi", "song.flac", "song.m4a", "song.opus", "LOUD.MP4", "noext"]:
+		var r: Dictionary = store.import_file(_cm_source_bytes(file_name, junk))
+		var ok: bool = not r.ok and r.code == CustomMedia.E_UNSUPPORTED and str(r.error).contains(CM_FFMPEG)
+		if file_name.get_extension() in ["flac", "m4a", "opus"]:
+			ok = ok and str(r.error).contains("output.ogg")
+		if not ok:
+			bad.append("%s -> %s %s" % [file_name, r.code, str(r.error).left(60)])
+	var mismatched := {
+		"wav_named.ogv": _cm_source("tone_440hz.wav", "wav_named.ogv"),
+		"video_named.ogg": _cm_source("testsrc_64x48.ogv", "video_named.ogg"),
+		"junk.mp3": _cm_source_bytes("junk.mp3", junk),
+		"junk.wav": _cm_source_bytes("junk.wav", junk),
+	}
+	for label: String in mismatched:
+		var r: Dictionary = store.import_file(mismatched[label])
+		if r.ok or r.code != CustomMedia.E_BAD_HEADER:
+			bad.append("%s -> ok=%s code=%s" % [label, r.ok, r.code])
+	var rename_hint: bool = str(store.import_file(mismatched["video_named.ogg"]).error).contains(".ogv")
+	var nothing: bool = s.custom_media_entries.is_empty() and _cm_files().is_empty()
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, bad.is_empty() and rename_hint and nothing,
+		"problems=[%s] theora_as_ogg_says_ogv=%s nothing_copied=%s" % [" | ".join(bad), rename_hint, nothing])
+
+
+## Paths and names: relative sources ("../evil.wav"), sources with a ".."
+## segment, missing and empty files are refused (nothing copied). Generated
+## file names are sanitized ("Loud Tone!!.WAV" -> loud_tone.wav), never collide
+## (a second import -> loud_tone_2.wav; a stray loud_tone_3.wav already in the
+## folder is skipped -> loud_tone_4.wav) and never a Windows device name
+## (CON.wav -> media_con.wav). is_safe_file_name refuses traversal, separators,
+## drive letters, absolute paths and upper case. Hand-edited registry entries
+## pointing outside the folder ("../evil.wav", an absolute path), with a kind
+## that doesn't match, or whose file is missing or empty: validate_entry says
+## why, load_stream returns null, and remove_entry drops the entry without
+## touching the decoy file outside the media folder.
+func _test_custom_media_path_guard() -> void:
+	_begin()
+	const NAME := "custom_media_path_guard"
+	if not _cm_reset_dirs():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	var store := CustomMedia.new(s, CM_ROOT)
+	var bad: PackedStringArray = []
+	var good_src := _cm_source("tone_440hz.wav")
+	var refusals := {
+		"../evil.wav": CustomMedia.E_BAD_PATH,
+		"..\\evil.wav": CustomMedia.E_BAD_PATH,
+		"evil.wav": CustomMedia.E_BAD_PATH,
+		good_src.get_base_dir().path_join("../smoke_custom_media_src/tone_440hz.wav"): CustomMedia.E_BAD_PATH,
+		ProjectSettings.globalize_path(CM_SRC).path_join("missing.wav"): CustomMedia.E_MISSING,
+		_cm_source_bytes("empty.wav", PackedByteArray()): CustomMedia.E_EMPTY,
+	}
+	for src: String in refusals:
+		var r: Dictionary = store.import_file(src)
+		if r.ok or r.code != refusals[src]:
+			bad.append("%s -> ok=%s code=%s want %s" % [src.get_file(), r.ok, r.code, refusals[src]])
+	var refused_nothing: bool = s.custom_media_entries.is_empty() and _cm_files().is_empty()
+
+	# Sanitized, collision-free names.
+	var loud := _cm_source("tone_440hz.wav", "Loud Tone!!.WAV")
+	var n1: Dictionary = store.import_file(loud, "  Loud\ttone  ")
+	var n2: Dictionary = store.import_file(loud)
+	var stray := FileAccess.open(CM_ROOT.path_join("loud_tone_3.wav"), FileAccess.WRITE)
+	if stray != null:
+		stray.store_buffer(FileAccess.get_file_as_bytes(CM_FIXTURES + "tone_440hz.wav"))
+		stray.close()
+	var n3: Dictionary = store.import_file(loud)
+	var con: Dictionary = store.import_file(_cm_source("tone_440hz.wav", "CON.wav"))
+	var names_ok: bool = n1.ok and n1.entry.file == "loud_tone.wav" and n1.entry.name == "Loud tone" \
+		and n2.ok and n2.entry.file == "loud_tone_2.wav" and n2.entry.name == "Loud Tone!!" \
+		and n3.ok and n3.entry.file == "loud_tone_4.wav" and con.ok and con.entry.file == "media_con.wav"
+	var unsafe_refused := true
+	for f: String in ["../evil.wav", "..\\evil.wav", "/etc/evil.wav", "C:\\evil.wav", "c:evil.wav", "sub/x.wav",
+			"", "x.mp4", "UPPER.wav", "nul.wav", "x.wav.part", "..wav", ".wav"]:
+		if CustomMedia.is_safe_file_name(f):
+			unsafe_refused = false
+			bad.append("is_safe_file_name accepted '%s'" % f)
+	var safe_ok: bool = CustomMedia.is_safe_file_name("loud_tone_2.wav") and CustomMedia.is_safe_file_name("clip-1.ogv")
+
+	# Hand-edited entries. The decoy sits where "../evil.wav" would resolve.
+	var decoy := "user://evil.wav"
+	var decoy_abs := ProjectSettings.globalize_path(decoy)
+	var df := FileAccess.open(decoy, FileAccess.WRITE)
+	if df != null:
+		df.store_buffer(FileAccess.get_file_as_bytes(CM_FIXTURES + "tone_440hz.wav"))
+		df.close()
+	var empty_f := FileAccess.open(CM_ROOT.path_join("hollow.wav"), FileAccess.WRITE)
+	if empty_f != null:
+		empty_f.close()
+	var injected: Array[Dictionary] = [
+		{"id": "evil_rel", "name": "x", "kind": "audio", "file": "../evil.wav"},
+		{"id": "evil_abs", "name": "x", "kind": "audio", "file": decoy_abs},
+		{"id": "evil_kind", "name": "x", "kind": "audio", "file": "loud_tone.ogv"},
+		{"id": "gone", "name": "x", "kind": "audio", "file": "never_imported.wav"},
+		{"id": "hollow", "name": "x", "kind": "audio", "file": "hollow.wav"},
+		{"id": "no_file_key", "name": "x", "kind": "audio"},
+	]
+	var entries: Array[Dictionary] = s.custom_media_entries.duplicate()
+	entries.append_array(injected)
+	s.custom_media_entries = entries
+	for e: Dictionary in injected:
+		var why: String = store.validate_entry(e)
+		var stream: Resource = store.load_stream(str(e.id))
+		if why.is_empty() or stream != null:
+			bad.append("entry %s: validate='%s' loaded=%s" % [e.id, why, stream != null])
+	var abs_blank: bool = store.absolute_path(injected[0]).is_empty() and store.absolute_path(injected[1]).is_empty()
+	for e: Dictionary in injected:
+		var r: Dictionary = store.remove_entry(str(e.id))
+		if not r.ok:
+			bad.append("remove %s: %s" % [e.id, r.error])
+	var decoy_kept: bool = FileAccess.file_exists(decoy)
+	var only_good_left: bool = s.custom_media_entries.size() == 4
+	DirAccess.remove_absolute(decoy_abs)
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, bad.is_empty() and refused_nothing and names_ok and unsafe_refused and safe_ok and abs_blank and decoy_kept and only_good_left,
+		"refused_nothing_copied=%s sanitized_unique_names=%s(%s,%s,%s,%s) unsafe_names_refused=%s safe_names_ok=%s traversal_paths_blank=%s decoy_untouched=%s injected_removed=%s problems=[%s]" % [
+		refused_nothing, names_ok, n1.entry.get("file", n1.error), n2.entry.get("file", n2.error), n3.entry.get("file", n3.error),
+		con.entry.get("file", con.error), unsafe_refused, safe_ok, abs_blank, decoy_kept, only_good_left, " | ".join(bad)])
+
+
+## Persistence and removal: imports on a scratch RSSettings saved after each
+## change (persist -> ResourceSaver to a temp .tres in the smoke data dir);
+## reloaded from disk, the agreement and every entry (id, name, kind, file) are
+## there and a fresh store on the reloaded settings plays them; removing one
+## deletes its file and its entry (on disk too), the other stays; an unknown id
+## is refused. A fresh RSSettings saves no custom_media key at all, so an
+## untouched install's settings.tres (and the upgrade fixtures) gain no lines.
+func _test_custom_media_persist_remove() -> void:
+	_begin()
+	const NAME := "custom_media_persist_remove"
+	var tres := ProjectSettings.globalize_path("user://smoke_custom_media_settings.tres")
+	var fresh_tres := ProjectSettings.globalize_path("user://smoke_custom_media_fresh.tres")
+	if not _cm_reset_dirs() or not _in_smoke_dir(tres):
+		_report(NAME, false, "scratch paths not in the smoke data dir")
+		return
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	s.thanks_min_bits = 41 # an unrelated value that must survive too
+	var saves := [0]
+	var persist := func() -> void:
+		if ResourceSaver.save(s, tres) == OK:
+			saves[0] += 1
+	var store := CustomMedia.new(s, CM_ROOT, persist)
+	var a: Dictionary = store.import_file(_cm_source("tone_660hz.ogg"), "Honk")
+	var v: Dictionary = store.import_file(_cm_source("testsrc_64x48.ogv"), "Clip")
+	var text := FileAccess.get_file_as_string(tres)
+	var written: bool = a.ok and v.ok and saves[0] == 2 and text.contains("custom_media_copyright_agreed = true") \
+		and text.contains("custom_media_entries") and text.contains(str(a.entry.file))
+	var re := ResourceLoader.load(tres, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var reloaded: bool = re != null and re.custom_media_copyright_agreed and re.thanks_min_bits == 41 \
+		and re.custom_media_entries.size() == 2 \
+		and var_to_str(re.custom_media_entries[0]) == var_to_str(a.entry) \
+		and var_to_str(re.custom_media_entries[1]) == var_to_str(v.entry)
+	var store2 := CustomMedia.new(re, CM_ROOT)
+	var plays: bool = re != null and store2.load_stream(str(a.entry.get("id", ""))) is AudioStreamOggVorbis \
+		and store2.load_stream(str(v.entry.get("id", ""))) is VideoStreamTheora
+	var audio_path: String = store.absolute_path(a.entry) if a.ok else ""
+	var rm: Dictionary = store.remove_entry(str(a.entry.get("id", "")))
+	var re2 := ResourceLoader.load(tres, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var removed: bool = rm.ok and not audio_path.is_empty() and not FileAccess.file_exists(audio_path) \
+		and s.custom_media_entries.size() == 1 and str(s.custom_media_entries[0].id) == str(v.entry.get("id")) \
+		and FileAccess.file_exists(store.absolute_path(v.entry)) and _cm_files().size() == 1 \
+		and re2 != null and re2.custom_media_entries.size() == 1 and saves[0] == 3
+	var unknown: Dictionary = store.remove_entry("no_such_id")
+	var unknown_ok: bool = not unknown.ok and unknown.code == CustomMedia.E_NOT_FOUND and saves[0] == 3
+	var fresh_saved: bool = ResourceSaver.save(RSSettings.new(), fresh_tres) == OK
+	var fresh_clean: bool = fresh_saved and not FileAccess.get_file_as_string(fresh_tres).contains("custom_media")
+	re = null
+	re2 = null
+	DirAccess.remove_absolute(tres)
+	DirAccess.remove_absolute(fresh_tres)
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, written and reloaded and plays and removed and unknown_ok and fresh_clean,
+		"saved_after_each_change=%s(saves=%d) reloaded_same=%s reloaded_plays=%s remove_cleans_file_and_entry=%s unknown_id_refused=%s defaults_not_written=%s" % [
+		written, saves[0], reloaded, plays, removed, unknown_ok, fresh_clean])
+
+
+## #76 low: the sign-in reset marker can't be written after a good
+## save_settings() (its folder is missing): sync_sign_in_reset_marker() returns
+## false, keeps sign_in_reset_pending, sets sign_in_reset_marker_failed and
+## counts the failure; RS.save_settings() still returns OK but stays dirty (no
+## timer restarted) and the connect button tooltip says it is retried. The next
+## save, with the marker writable again, writes it, clears the failure and the
+## dirty flag, and the reset is still pending. A cancelled reset removes it.
+## Real state restored afterwards.
+func _test_sign_in_reset_marker_retry() -> void:
+	_begin()
+	const NAME := "sign_in_reset_marker_retry"
+	var tw: RSTwitcher = RS.twitcher
+	var path_was: String = tw.sign_in_reset_marker_path
+	var pending_was: bool = tw.sign_in_reset_pending
+	var cancelled_was: bool = tw._sign_in_reset_cancelled
+	var bad_path := "user://smoke_no_such_dir/twitch_sign_in_reset.pending"
+	var good_path := "user://smoke_sign_in_reset.pending"
+	_remove_test_file(good_path)
+	var real_marker_before: bool = FileAccess.file_exists(RSTwitcher.SIGN_IN_RESET_MARKER)
+	tw.sign_in_reset_marker_path = bad_path
+	tw.sign_in_reset_pending = true
+	tw._sign_in_reset_cancelled = false
+	var failures0: int = tw.sign_in_reset_marker_failures
+	var first: bool = tw.sync_sign_in_reset_marker()
+	var kept: bool = not first and tw.sign_in_reset_pending and tw.sign_in_reset_marker_failed \
+		and tw.sign_in_reset_marker_failures == failures0 + 1 and not FileAccess.file_exists(bad_path)
+	var save1: Error = RS.save_settings()
+	var dirty: bool = save1 == OK and RS._settings_dirty and RS._tmr_settings_save.is_stopped() \
+		and tw.sign_in_reset_pending and tw.sign_in_reset_marker_failed and tw.sign_in_reset_marker_failures == failures0 + 2
+	RS.win_config.refresh_twitch_button()
+	var tip: bool = RS.win_config.btn_connect_twitch.tooltip_text.contains("retried at the next save")
+	tw.sign_in_reset_marker_path = good_path
+	var save2: Error = RS.save_settings()
+	var retried: bool = save2 == OK and FileAccess.file_exists(good_path) and tw.sign_in_reset_pending \
+		and not tw.sign_in_reset_marker_failed and not RS._settings_dirty
+	RS.win_config.refresh_twitch_button()
+	var tip_cleared: bool = not RS.win_config.btn_connect_twitch.tooltip_text.contains("retried at the next save")
+	tw.sign_in_reset_pending = false
+	tw._sign_in_reset_cancelled = true
+	var cancel_removed: bool = tw.sync_sign_in_reset_marker() and not FileAccess.file_exists(good_path) \
+		and not tw._sign_in_reset_cancelled
+	# Restore.
+	_remove_test_file(good_path)
+	tw.sign_in_reset_marker_path = path_was
+	tw.sign_in_reset_pending = pending_was
+	tw._sign_in_reset_cancelled = cancelled_was
+	tw.sign_in_reset_marker_failed = false
+	RS.win_config.refresh_twitch_button()
+	var real_untouched: bool = FileAccess.file_exists(RSTwitcher.SIGN_IN_RESET_MARKER) == real_marker_before \
+		and tw.sign_in_reset_marker_path == RSTwitcher.SIGN_IN_RESET_MARKER
+	_report(NAME, kept and dirty and tip and retried and tip_cleared and cancel_removed and real_untouched,
+		"failed_write_keeps_pending=%s save_ok_stays_dirty=%s tooltip_says_retry=%s next_save_writes_marker=%s tooltip_cleared=%s cancel_removes=%s real_marker_untouched=%s" % [
+		kept, dirty, tip, retried, tip_cleared, cancel_removed, real_untouched])
 
 
 ## True if `path` is inside RSO_SMOKE_DATA_DIR (case-insensitive on Windows).
