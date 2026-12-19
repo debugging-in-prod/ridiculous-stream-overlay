@@ -11073,6 +11073,11 @@ func _test_diagnostics_startup() -> void:
 	await _http_until(fake, func() -> bool: return fake.requests.size() > 1, 0.5)
 	var once: bool = fake.requests.size() == 1
 	s.share_diagnostics_enabled = false
+	# The setting was flipped directly (not through the control) and the
+	# report_finished refresh pressed ck_share_diagnostics; sync it back so
+	# later checks start from an unpressed toggle.
+	if RS.win_config != null:
+		RS.win_config.refresh_diagnostics_controls()
 	_diag_restore_secrets(saved)
 	diag.endpoint_override = endpoint0
 	diag.log_dirs_override = PackedStringArray()
@@ -11116,6 +11121,15 @@ func _test_diagnostics_no_token() -> void:
 	var no_token0: int = diag.refused_no_token
 	var off0: int = diag.refused_off
 
+	# Start from a known state: setting off and the control synced to it, so
+	# pressing the toggle below really emits toggled (a still-pressed control
+	# would emit nothing and leave the setting off).
+	if s.share_diagnostics_enabled:
+		wc.ck_share_diagnostics.button_pressed = false
+	s.share_diagnostics_enabled = false
+	wc.refresh_diagnostics_controls()
+	if wc.ck_share_diagnostics.button_pressed:
+		bad.append("toggle still pressed with the setting off")
 	# Toggle on through the control: button disabled, pairing message shown.
 	wc.ck_share_diagnostics.button_pressed = true
 	if not s.share_diagnostics_enabled or not wc.btn_send_diagnostics.disabled \
