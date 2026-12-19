@@ -70,8 +70,24 @@ func _on_channel_points_redeemed(event_data: RSTwitchEventData) -> void:
 	user_interactions_updated.emit(user_id)
 
 
+## Relay cheers not counted again because their envelope id was already counted
+## in this summary (read by the smoke test).
+var cheer_duplicates: int = 0
+
+
+# A relay cheer whose id this summary already counted (nivek re-sending it, or
+# re-delivering it after a crash) adds no bits. The ids live in the summary
+# (RSSummary.counted_cheers) and are saved with its counts, so the check
+# survives a restart exactly as far as the counts do. Cheers without an id (the
+# direct-Twitch path, which drops repeated message ids itself) always count.
 func _on_cheered(event_data: RSTwitchEventData) -> void:
 	if event_data.type != "channel.cheer":
+		return
+	if summary == null:
+		return
+	if summary.counted_cheers.check_and_record(event_data.relay_event_id):
+		cheer_duplicates += 1
+		_log.i("Cheer id %s (seq %d) already counted in this summary, skipped" % [event_data.relay_event_id, event_data.relay_seq])
 		return
 	var user_id: int = int(event_data.user_id)
 	if not RS.user_mng.is_user_id_known(user_id):
@@ -241,11 +257,16 @@ class RSSummary:
 	var stream_start: int # UNIX time
 	var stream_stopped: int # UNIX time
 	var user_interactions: Dictionary[int, RSUser.Interactions] = {} # {user_id, count}
-	
+	## Relay cheer ids already counted (RSSummaryMng._on_cheered), the newest
+	## RSEffects.PAID_SEEN_CAP. Saved as "counted_cheer_ids"; older summary
+	## files without it load with none.
+	var counted_cheers := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
+
 	func to_dict() -> Dictionary:
 		var data: Dictionary = {}
 		data["stream_start"] = stream_start
 		data["stream_stopped"] = stream_stopped
+		data["counted_cheer_ids"] = counted_cheers.ids()
 		data["user_interactions"] = {}
 		for user_id: int in user_interactions:
 			data["user_interactions"][user_id] = user_interactions[user_id].to_dict()
@@ -292,6 +313,9 @@ class RSSummary:
 		new_summary.stream_start = data.get("stream_start", Time.get_unix_time_from_system())
 		new_summary.stream_stopped = data.get("stream_stopped", Time.get_unix_time_from_system())
 		new_summary.user_interactions = {}
+		var counted_v: Variant = data.get("counted_cheer_ids", [])
+		if counted_v is Array:
+			new_summary.counted_cheers.restore(counted_v)
 		for user_id_s: String in data.get("user_interactions", {}):
 			var user_id: int = int(user_id_s)
 			var interactions_data: Dictionary = data.get("user_interactions")[user_id_s]

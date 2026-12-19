@@ -44,6 +44,49 @@ var relay_newest_ts: float = -1.0
 # payload's created_at, or redeemed_at for a channel-point redemption.
 var created_at: String
 
+## Fields a paid trigger keeps when it is saved to disk (RSPaidLedger pending
+## items: a queued scare restored after a quit or crash).
+const PERSIST_FIELDS: Array[String] = [
+	"type", "user_id", "username", "display_name", "is_anonymous", "message", "bits",
+	"power_up_id", "power_up_title", "product_sku",
+	"relay_event_id", "relay_seq", "relay_ts", "relay_newest_ts", "created_at",
+]
+
+
+## PERSIST_FIELDS as a JSON-safe Dictionary.
+func to_persist_dict() -> Dictionary:
+	var out: Dictionary = {}
+	for f: String in PERSIST_FIELDS:
+		out[f] = get(f)
+	return out
+
+
+## Rebuilds an event from to_persist_dict(). Unknown keys are ignored; each
+## known one is converted to its field's type (JSON numbers come back as
+## floats); a value of the wrong kind leaves the field at its default. Marked
+## relay_replay: it is delivered again, not live.
+static func from_persist_dict(d: Dictionary) -> RSTwitchEventData:
+	var data := RSTwitchEventData.new()
+	for f: String in PERSIST_FIELDS:
+		if not d.has(f):
+			continue
+		var v: Variant = d[f]
+		match typeof(data.get(f)):
+			TYPE_INT:
+				if v is int or v is float:
+					data.set(f, int(v))
+			TYPE_FLOAT:
+				if v is int or v is float:
+					data.set(f, float(v))
+			TYPE_BOOL:
+				if v is bool:
+					data.set(f, v)
+			TYPE_STRING:
+				if v is String:
+					data.set(f, v)
+	data.relay_replay = true
+	return data
+
 
 static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchEventData:
 	var data := RSTwitchEventData.new()

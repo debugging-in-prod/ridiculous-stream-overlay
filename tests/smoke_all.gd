@@ -632,7 +632,11 @@ func _run() -> void:
 	await _test_paid_jumpscare_queue()
 	await _test_effect_cooldown()
 	await _test_effect_fifo_policy()
-	await _test_paid_drop_forget()
+	await _test_paid_over_cap_kept()
+	# Paid ledger (RSPaidLedger): seen ids saved before the effect runs, waiting
+	# scares saved and restored across a restart.
+	await _test_paid_ledger_file()
+	await _test_paid_ledger_restart()
 	await _test_effect_queue_watchdog()
 	await _test_watchdog_abort_jumpscare()
 	await _test_paid_cooldown_refused()
@@ -656,6 +660,7 @@ func _run() -> void:
 	await _test_alert_stop_streaming()
 	await _test_turn_stream_off()
 	await _test_summary_start()
+	await _test_summary_cheer_dedupe()
 	await _test_user_list_no_summary()
 	await _test_user_list_sort_fallback()
 
@@ -6531,9 +6536,10 @@ func _jumpscare_timeline(q: RSEffects.Queue, timeout_s: float) -> Dictionary:
 ## Paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman") share
 ## RS.custom.jumpscare_queue: one sent while another shows waits and plays after
 ## it hides, at least RSCustom.JUMPSCARE_GAP_S later, never overlapping. A burst
-## keeps at most JUMPSCARE_QUEUE_CAP waiting and drops the newest beyond that
-## (jumpscare_queue.dropped). Shows are shortened to 0.2 s with
-## RS.custom.jumpscare_seconds_override; the gap is the real one.
+## past JUMPSCARE_QUEUE_CAP drops nothing (paid): every scare queues
+## (jumpscare_queue.over_cap counts the ones past the cap) and plays. Shows are
+## shortened to 0.2 s with RS.custom.jumpscare_seconds_override; the gap is the
+## real one.
 func _test_paid_jumpscare_queue() -> void:
 	_begin()
 	var c: RSCustom = RS.custom
@@ -6546,6 +6552,7 @@ func _test_paid_jumpscare_queue() -> void:
 	c.jumpscare_seconds_override = 0.2
 	var runs0: int = q.runs
 	var dropped0: int = q.dropped
+	var over0: int = q.over_cap
 	var pu := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER}
 	var sku := {"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER}
 
@@ -6558,25 +6565,26 @@ func _test_paid_jumpscare_queue() -> void:
 		and pair["min_gap_s"] >= RSCustom.JUMPSCARE_GAP_S and not pair["sfx_at_hide"] \
 		and q.runs - runs0 == 2 and q.dropped == dropped0
 
-	# Burst of cap + 2, alternating kinds: one runs, cap wait, the last is dropped.
+	# Burst of cap + 2, alternating kinds: one runs, cap + 1 wait (one past the
+	# cap, kept because paid), none dropped, all play.
 	var burst_n: int = RSCustom.JUMPSCARE_QUEUE_CAP + 2
 	for i in burst_n:
 		if i % 2 == 0:
 			_relay_frame("power_up", pu, "", "smoke-js-b%d" % i)
 		else:
 			_relay_frame("extension", sku, "", "smoke-js-b%d" % i)
-	var capped: bool = q.waiting_count() == RSCustom.JUMPSCARE_QUEUE_CAP and q.dropped - dropped0 == 1
+	var kept_all: bool = q.waiting_count() == burst_n - 1 and q.dropped == dropped0 and q.over_cap - over0 == 1
 	var burst: Dictionary = await _jumpscare_timeline(q, burst_n * 1.0 + 2.0)
-	var burst_ok: bool = capped and burst["shows"] == burst_n - 1 and burst["alternating"] \
+	var burst_ok: bool = kept_all and burst["shows"] == burst_n and burst["alternating"] \
 		and burst["min_gap_s"] >= RSCustom.JUMPSCARE_GAP_S and not burst["sfx_at_hide"] \
-		and q.runs - runs0 == 2 + burst_n - 1 and q.dropped - dropped0 == 1
+		and q.runs - runs0 == 2 + burst_n and q.dropped == dropped0
 	c.jumpscare_seconds_override = 0.0
 	var done: bool = not q.is_busy() and not _jumpscare_visible() and not c.jumpscare_sfx.playing
 
 	_report("paid_jumpscare_queue", idle and setup and pair_ok and burst_ok and done,
-		"shared_queue=%s pair: second_waited=%s shows=%d gap=%.2fs (min %.2f) | burst %d: capped=%s shows=%d gap=%.2fs | runs=%d dropped=%d idle_after=%s" % [
-		setup, second_waits, pair["shows"], pair["min_gap_s"], RSCustom.JUMPSCARE_GAP_S, burst_n, capped,
-		burst["shows"], burst["min_gap_s"], q.runs - runs0, q.dropped - dropped0, done])
+		"shared_queue=%s pair: second_waited=%s shows=%d gap=%.2fs (min %.2f) | burst %d: none_dropped=%s shows=%d gap=%.2fs | runs=%d dropped=%d over_cap=%d idle_after=%s" % [
+		setup, second_waits, pair["shows"], pair["min_gap_s"], RSCustom.JUMPSCARE_GAP_S, burst_n, kept_all,
+		burst["shows"], burst["min_gap_s"], q.runs - runs0, q.dropped - dropped0, q.over_cap - over0, done])
 
 
 ## RSEffects.Entry.cooldown_s, enforced in RSEffects.run: every shipped entry
@@ -6690,57 +6698,302 @@ func _test_effect_fifo_policy() -> void:
 	_report("effect_fifo_policy", ok, detail)
 
 
-## A paid jumpscare dropped by the full RS.custom.jumpscare_queue doesn't keep
-## its id in RS.custom.paid_seen (RSCustom._paid_run, paid_released + 1), while
-## the played and queued ones do. The drop is counted and described with the
-## buyer's display name, event id and seq (Queue.last_dropped_desc, the text of
-## the drop warning). Once the queue has drained, re-sending the dropped event
-## (same id; a fresh seq above the cursor, as after a cursor reset) plays it; a
-## further re-send is then a duplicate. Shows are shortened to 0.2 s.
-func _test_paid_drop_forget() -> void:
+## Paid jumpscares past RSCustom.JUMPSCARE_QUEUE_CAP are never dropped: a burst
+## of cap + 2 power-ups (one runs, cap + 1 wait) leaves jumpscare_queue.dropped
+## and RS.custom.paid_released unchanged, counts one in jumpscare_queue.over_cap,
+## keeps every id in paid_seen, and every scare plays. A re-send of the last one
+## afterwards is a duplicate (paid_duplicates + 1) and plays nothing. Shows are
+## shortened to 0.2 s.
+func _test_paid_over_cap_kept() -> void:
 	_begin()
 	var c: RSCustom = RS.custom
 	var q: RSEffects.Queue = c.jumpscare_queue
 	var idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 3.0)
 	c.jumpscare_seconds_override = 0.2
 	var dropped0: int = q.dropped
+	var over0: int = q.over_cap
 	var released0: int = c.paid_released
 	var dup0: int = c.paid_duplicates
+	var runs0: int = q.runs
 	var pu := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1,
 		"user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
 
-	# One runs, cap wait, the last one is dropped.
 	var n: int = RSCustom.JUMPSCARE_QUEUE_CAP + 2
-	var last_seq: int = 0
 	for i in n:
-		last_seq = _relay_frame("power_up", pu, "", "smoke-drop-%d" % i)
-	var dropped_id := "smoke-drop-%d" % (n - 1)
-	var capped: bool = q.waiting_count() == RSCustom.JUMPSCARE_QUEUE_CAP and q.dropped - dropped0 == 1
+		_relay_frame("power_up", pu, "", "smoke-overcap-%d" % i)
+	var last_id := "smoke-overcap-%d" % (n - 1)
+	var queued_all: bool = q.waiting_count() == n - 1 and q.dropped == dropped0 \
+		and q.over_cap - over0 == 1 and c.paid_released == released0
 	var kept := true
-	for i in n - 1:
-		kept = kept and c.paid_seen.has("power_up:smoke-drop-%d" % i)
-	var forgotten: bool = not c.paid_seen.has("power_up:" + dropped_id) and c.paid_released - released0 == 1
-	var desc: String = q.last_dropped_desc
-	var desc_ok: bool = desc.contains("'jumpscare'") and desc.contains("RsoSmokeUser") \
-		and desc.contains("event id %s," % dropped_id) and desc.contains("seq %d)" % last_seq)
+	for i in n:
+		kept = kept and c.paid_seen.has("power_up:smoke-overcap-%d" % i)
 	var drained: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), n * 1.0 + 2.0)
+	var all_played: bool = drained and q.runs - runs0 == n
 
-	# Re-send the dropped purchase: it plays this time.
-	var runs1: int = q.runs
-	_relay_frame("power_up", pu, "", dropped_id)
-	var shown: bool = await _until(_jumpscare_visible, 1.0)
-	var replay_done: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 2.0)
-	var replayed: bool = shown and replay_done and q.runs - runs1 == 1 and c.paid_duplicates == dup0 \
-		and c.paid_seen.has("power_up:" + dropped_id)
-	# And now it is remembered: one more re-send is a duplicate.
-	_relay_frame("power_up", pu, "", dropped_id)
-	var dup_after: bool = c.paid_duplicates - dup0 == 1 and not q.is_busy()
+	# Re-sending the last (past-cap) purchase is a duplicate: nothing plays.
+	_relay_frame("power_up", pu, "", last_id)
+	var dup_after: bool = c.paid_duplicates - dup0 == 1 and not q.is_busy() and q.runs - runs0 == n
 	c.jumpscare_seconds_override = 0.0
 
-	_report("paid_drop_forget", idle and capped and kept and forgotten and desc_ok and drained and replayed and dup_after,
-		"capped=%s played_ids_kept=%s dropped_id_released=%s drop_desc_ok=%s drained=%s resend_played=%s resend_again_dup=%s dropped=%d released=%d desc=\"%s\"" % [
-		capped, kept, forgotten, desc_ok, drained, replayed, dup_after, q.dropped - dropped0,
-		c.paid_released - released0, desc])
+	_report("paid_over_cap_kept", idle and queued_all and kept and all_played and dup_after,
+		"queued_all=%s (waiting %d, over_cap +%d, dropped +%d, released +%d) ids_kept=%s all_played=%s (runs +%d of %d) resend_dup=%s" % [
+		queued_all, q.waiting_count(), q.over_cap - over0, q.dropped - dropped0, c.paid_released - released0,
+		kept, all_played, q.runs - runs0, n, dup_after])
+
+
+## RSPaidLedger.read_file / write_file with temp paths in the throwaway data
+## dir. Reads: missing -> empty; garbage, truncated JSON or a non-object main ->
+## empty (warning, no error); a valid main -> its content; a complete tmp next
+## to the main -> the tmp (newest write); a truncated tmp -> the main; malformed
+## parts are dropped by normalise (non-string ids, items without table / key /
+## event). Writes: the file parses back to the same ledger, no tmp is left, a
+## second write over the existing file works (the path that needs
+## remove-then-rename on Windows). An event survives the JSON round trip
+## (RSTwitchEventData.to_persist_dict / from_persist_dict: ints stay ints, comes
+## back with relay_replay set).
+func _test_paid_ledger_file() -> void:
+	_begin()
+	var main_p := "user://smoke_paid_ledger_file.json"
+	var tmp_p := "user://smoke_paid_ledger_file.json.tmp"
+	var good := {"version": 1, "seen": {"paid": ["power_up:a", "extension:b"], "cheer": ["cheer:c"]},
+		"pending": [{"table": "power_up", "key": "jumpscare", "event": {"relay_event_id": "a"}}]}
+	var good_text := JSON.stringify(good)
+	var cases: Array[String] = []
+	var check := func(label: String, main_text: Variant, tmp_text: Variant, want_paid: Array, want_pending: int) -> void:
+		_remove_test_file(main_p)
+		_remove_test_file(tmp_p)
+		if main_text != null:
+			_write_test_file(main_p, str(main_text))
+		if tmp_text != null:
+			_write_test_file(tmp_p, str(tmp_text))
+		var got: Dictionary = RSPaidLedger.read_file(main_p, tmp_p)
+		if got["seen"]["paid"] != want_paid or (got["pending"] as Array).size() != want_pending:
+			cases.append("%s=%s" % [label, JSON.stringify(got)])
+	var tmp_newer := JSON.stringify({"seen": {"paid": ["power_up:new"]}})
+	check.call("missing", null, null, [], 0)
+	check.call("garbage", "not json {", null, [], 0)
+	check.call("truncated", good_text.left(good_text.length() - 5), null, [], 0)
+	check.call("not_object", "[1, 2]", null, [], 0)
+	check.call("valid", good_text, null, ["power_up:a", "extension:b"], 1)
+	check.call("tmp_complete_wins", good_text, tmp_newer, ["power_up:new"], 0)
+	check.call("tmp_truncated_ignored", good_text, tmp_newer.left(10), ["power_up:a", "extension:b"], 1)
+	check.call("tmp_only", null, good_text, ["power_up:a", "extension:b"], 1)
+	check.call("malformed_parts", JSON.stringify({"seen": {"paid": ["ok", 7, "", null], "cheer": "x"},
+		"pending": [{"table": "power_up"}, 3, {"table": "power_up", "key": "k", "event": {}}]}), null, ["ok"], 1)
+	var reads_ok: bool = cases.is_empty()
+
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	var first: bool = RSPaidLedger.write_file(main_p, tmp_p, good) == OK and not FileAccess.file_exists(tmp_p) \
+		and RSPaidLedger.read_file(main_p, tmp_p)["seen"]["paid"] == ["power_up:a", "extension:b"]
+	var second_ledger := RSPaidLedger.empty()
+	second_ledger["seen"]["cheer"] = ["cheer:z"]
+	var second: bool = RSPaidLedger.write_file(main_p, tmp_p, second_ledger) == OK and not FileAccess.file_exists(tmp_p) \
+		and RSPaidLedger.read_file(main_p, tmp_p)["seen"]["cheer"] == ["cheer:z"] \
+		and (RSPaidLedger.read_file(main_p, tmp_p)["pending"] as Array).is_empty()
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+
+	var src := RSTwitchEventData.create_from_event_body("channel.custom_power_up_redemption.add",
+		{"power_up_id": "p1", "power_up_title": "jumpscare", "bits": 50, "user_id": "123456789",
+		"user_login": SMOKE_USER, "user_name": "RsoSmokeUser"})
+	src.relay_event_id = "smoke-ledger-ev"
+	src.relay_seq = 4242
+	src.relay_ts = 1700000000.5
+	var parsed: Variant = JSON.parse_string(JSON.stringify(src.to_persist_dict()))
+	var back := RSTwitchEventData.from_persist_dict(parsed)
+	var event_ok: bool = back.type == src.type and back.power_up_title == "jumpscare" and back.bits == 50 \
+		and typeof(back.bits) == TYPE_INT and back.user_id == 123456789 and back.username == SMOKE_USER \
+		and back.display_name == "RsoSmokeUser" and back.relay_event_id == "smoke-ledger-ev" \
+		and back.relay_seq == 4242 and is_equal_approx(back.relay_ts, 1700000000.5) and back.relay_replay \
+		and not src.relay_replay
+	var bad_types := RSTwitchEventData.from_persist_dict({"bits": "lots", "username": 5, "nope": 1})
+	var bad_ok: bool = bad_types.bits == 0 and bad_types.username == ""
+
+	_report("paid_ledger_file", reads_ok and first and second and event_ok and bad_ok,
+		"reads=%s write=%s rewrite_existing=%s event_round_trip=%s wrong_types_default=%s" % [
+		"ok" if reads_ok else ",".join(cases), first, second, event_ok, bad_ok])
+
+
+## The paid ledger across a simulated crash/restart (RS.custom pointed at temp
+## ledger paths for this check only). Gap 1: a power-up's id is in the ledger
+## file when its effect starts (a probe entry reads the file from inside its run)
+## and a cheer's id right after on_cheered; a fresh RSCustom loading that file
+## (as after a crash before the relay cursor was saved) skips the same events as
+## duplicates and runs nothing. Gap 3: with one scare showing and two waiting,
+## the file lists exactly the two waiting ones (table, key, event id, in order);
+## once the queue drains it lists none. A fresh RSCustom loading the saved list
+## restores both into its jumpscare_queue (paid_restored 2; its scare entries
+## swapped for a probe so nothing shows) in their old order, with relay_replay
+## set; the first starts at once and the file then lists only the second, then
+## none; a re-send of a restored id is a duplicate. A corrupt ledger loads as
+## empty and is rewritten valid.
+func _test_paid_ledger_restart() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var q: RSEffects.Queue = c.jumpscare_queue
+	# Also past the gap, so the first scare below starts at once (not pending).
+	var idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible() \
+		and q.gap_left_s() <= 0.0, 3.0)
+	var saved_paths := [c.paid_ledger_path, c.paid_ledger_tmp_path]
+	var main_p := "user://smoke_paid_ledger.json"
+	var tmp_p := "user://smoke_paid_ledger.json.tmp"
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	c.paid_ledger_path = main_p
+	c.paid_ledger_tmp_path = tmp_p
+	var ledger_now := func() -> Dictionary: return RSPaidLedger.read_file(main_p, tmp_p)
+
+	# Gap 1: the id is on disk before the effect runs.
+	const PROBE := "smoke_ledger_probe"
+	var probe_runs := [0]
+	var saved_at_run := [false]
+	var probe := func(_u, _d) -> void:
+		probe_runs[0] += 1
+		var on_disk: Dictionary = ledger_now.call()
+		saved_at_run[0] = (on_disk["seen"]["paid"] as Array).has("power_up:smoke-ledger-pu")
+	c.power_up_effects.add(PROBE, probe, false, RSEffects.GATE_NONE)
+	var pu := {"power_up_id": "smoke", "power_up_title": PROBE, "bits": 1, "user_login": SMOKE_USER}
+	_relay_frame("power_up", pu, "", "smoke-ledger-pu")
+	var cheer_d := RSTwitchEventData.create_from_event_body("channel.cheer",
+		{"user_login": SMOKE_USER, "is_anonymous": true, "bits": 100, "message": "smoke"})
+	cheer_d.relay_event_id = "smoke-ledger-cheer"
+	c.on_cheered(cheer_d)
+	var after_cheer: Dictionary = ledger_now.call()
+	var cheer_saved: bool = (after_cheer["seen"]["cheer"] as Array).has("cheer:smoke-ledger-cheer")
+	var saved_first: bool = probe_runs[0] == 1 and saved_at_run[0] and cheer_saved
+
+	# Restart: a fresh RSCustom reading the same file skips both re-deliveries.
+	var c2 := RSCustom.new()
+	c2.paid_ledger_path = main_p
+	c2.paid_ledger_tmp_path = tmp_p
+	c2._build_effects()
+	var probe2 := func(_u, _d) -> void:
+		probe_runs[0] += 1
+	c2.power_up_effects.add(PROBE, probe2, false, RSEffects.GATE_NONE)
+	c2._load_paid_ledger()
+	var again := RSTwitchEventData.create_from_event_body("channel.custom_power_up_redemption.add", pu)
+	again.relay_event_id = "smoke-ledger-pu"
+	c2.on_power_up(again)
+	var cheer_again := RSTwitchEventData.create_from_event_body("channel.cheer",
+		{"user_login": SMOKE_USER, "is_anonymous": true, "bits": 100, "message": "smoke"})
+	cheer_again.relay_event_id = "smoke-ledger-cheer"
+	c2.on_cheered(cheer_again)
+	var redelivery_skipped: bool = c2.paid_duplicates == 2 and probe_runs[0] == 1
+	c2.free()
+	c.power_up_effects._entries.erase(PROBE)
+
+	# Gap 3: waiting scares are on disk while they wait, gone once played.
+	c.jumpscare_seconds_override = 0.2
+	var js := {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1,
+		"user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+	for i in 3:
+		_relay_frame("power_up", js, "", "smoke-ledger-js-%d" % i)
+	var while_waiting: Dictionary = ledger_now.call()
+	var listed: Array = []
+	for item: Dictionary in while_waiting["pending"]:
+		listed.append("%s/%s/%s" % [item["table"], item["key"], item["event"].get("relay_event_id", "")])
+	var waiting_saved: bool = listed == ["power_up/jumpscare/smoke-ledger-js-1", "power_up/jumpscare/smoke-ledger-js-2"]
+	var drained: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 5.0)
+	var cleared: bool = drained and (ledger_now.call()["pending"] as Array).is_empty()
+	c.jumpscare_seconds_override = 0.0
+	c.paid_ledger_path = saved_paths[0]
+	c.paid_ledger_tmp_path = saved_paths[1]
+
+	# Restart with the list saved while they waited: both come back, in order.
+	RSPaidLedger.write_file(main_p, tmp_p, while_waiting)
+	var c3 := RSCustom.new()
+	c3.paid_ledger_path = main_p
+	c3.paid_ledger_tmp_path = tmp_p
+	c3._build_effects()
+	var order: Array = []
+	var replay_flags: Array = []
+	var probe_scare := func(_u, d: RSTwitchEventData) -> void:
+		order.append(d.relay_event_id)
+		replay_flags.append(d.relay_replay)
+		await _wait(0.05)
+	c3.power_up_effects.find("jumpscare").run = probe_scare
+	c3.extension_effects.find("jumpscare_woman").run = probe_scare
+	c3._load_paid_ledger()
+	var after_load: Array = []
+	for item: Dictionary in ledger_now.call()["pending"]:
+		after_load.append(item["event"].get("relay_event_id", ""))
+	var restored_drained: bool = await _until(func(): return not c3.jumpscare_queue.is_busy(), 3.0)
+	var restored: bool = c3.paid_restored == 2 and c3.paid_restore_skipped == 0 and restored_drained \
+		and order == ["smoke-ledger-js-1", "smoke-ledger-js-2"] and replay_flags == [true, true] \
+		and after_load == ["smoke-ledger-js-2"] and (ledger_now.call()["pending"] as Array).is_empty()
+	var dup_again := RSTwitchEventData.create_from_event_body("channel.custom_power_up_redemption.add", js)
+	dup_again.relay_event_id = "smoke-ledger-js-1"
+	c3.on_power_up(dup_again)
+	var restored_dup: bool = c3.paid_duplicates == 1 and order.size() == 2
+	c3.free()
+
+	# A corrupt ledger: loads empty, no error, rewritten as a valid file.
+	_write_test_file(main_p, "{\"seen\": {\"paid\": [\"power_up:x\"")
+	var c4 := RSCustom.new()
+	c4.paid_ledger_path = main_p
+	c4.paid_ledger_tmp_path = tmp_p
+	c4._build_effects()
+	c4._load_paid_ledger()
+	var corrupt_ok: bool = c4.paid_seen.size() == 0 and c4.paid_restored == 0 \
+		and JSON.parse_string(_read_test_file(main_p)) is Dictionary
+	c4.free()
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+
+	_report("paid_ledger_restart", idle and saved_first and redelivery_skipped and waiting_saved and cleared \
+		and restored and restored_dup and corrupt_ok,
+		"id_saved_before_run=%s cheer_saved=%s redelivery_after_restart_skipped=%s waiting_saved=%s (%s) cleared_after_play=%s restored_in_order=%s (order %s, file after load %s) restored_id_dup=%s corrupt_loads_empty=%s" % [
+		saved_first, cheer_saved, redelivery_skipped, waiting_saved, ",".join(listed), cleared, restored,
+		order, after_load, restored_dup, corrupt_ok])
+
+
+## RSSummaryMng._on_cheered counts a relay cheer's bits once per envelope id
+## (RSSummary.counted_cheers, cheer_duplicates + 1 for the repeat); cheers
+## without an id always count. The counted ids are saved with the summary
+## (to_dict "counted_cheer_ids") and come back from from_json, so a cheer
+## re-delivered after a restart isn't counted twice; an older summary file
+## without the key loads with none.
+func _test_summary_cheer_dedupe() -> void:
+	_begin()
+	var mng: RSSummaryMng = RS.summary_mng
+	var has_summary: bool = mng.summary != null
+	if not has_summary:
+		_report("summary_cheer_dedupe", false, "no summary loaded")
+		return
+	var dup0: int = mng.cheer_duplicates
+	# Put the smoke user's summary entry back afterwards (later checks sort users).
+	var had_entry: bool = mng.summary.user_interactions.has(SMOKE_USER_ID)
+	var bits_before: int = mng.summary.user_interactions[SMOKE_USER_ID].bits_count if had_entry else 0
+	var make := func(id: String) -> RSTwitchEventData:
+		var d := RSTwitchEventData.create_from_event_body("channel.cheer",
+			{"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+			"is_anonymous": false, "bits": 50, "message": "smoke"})
+		d.relay_event_id = id
+		return d
+	mng._on_cheered(make.call("smoke-summary-cheer-1"))
+	var bits0: int = mng.summary.user_interactions[SMOKE_USER_ID].bits_count
+	mng._on_cheered(make.call("smoke-summary-cheer-1"))
+	var once: bool = mng.summary.user_interactions[SMOKE_USER_ID].bits_count == bits0 \
+		and mng.cheer_duplicates - dup0 == 1
+	mng._on_cheered(make.call(""))
+	mng._on_cheered(make.call(""))
+	var no_id_counts: bool = mng.summary.user_interactions[SMOKE_USER_ID].bits_count == bits0 + 100 \
+		and mng.cheer_duplicates - dup0 == 1
+
+	var dict: Dictionary = JSON.parse_string(JSON.stringify(mng.summary.to_dict()))
+	var loaded := RSSummaryMng.RSSummary.from_json(dict)
+	var saved_ok: bool = loaded.counted_cheers.has("smoke-summary-cheer-1")
+	dict.erase("counted_cheer_ids")
+	var old_ok: bool = RSSummaryMng.RSSummary.from_json(dict).counted_cheers.size() == 0
+	if had_entry:
+		mng.summary.user_interactions[SMOKE_USER_ID].bits_count = bits_before
+	else:
+		mng.summary.user_interactions.erase(SMOKE_USER_ID)
+
+	_report("summary_cheer_dedupe", once and no_id_counts and saved_ok and old_ok,
+		"same_id_counted_once=%s no_id_counts_each=%s ids_saved_with_summary=%s old_file_loads=%s (duplicates +%d)" % [
+		once, no_id_counts, saved_ok, old_ok, mng.cheer_duplicates - dup0])
 
 
 ## RSEffects.Queue.watchdog_s on a probe queue (not wired to any handler,

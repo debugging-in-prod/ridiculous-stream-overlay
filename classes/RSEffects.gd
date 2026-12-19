@@ -26,8 +26,8 @@
 # completion, so their callable must return when the effect is done (a
 # coroutine that awaits to the end). See Queue for the cap, gap and age rules.
 # Paid entries (a table made with paid = true: power-ups, SKUs) can queue but
-# never age-skip and never cool down: Entry.max_age_s and Entry.cooldown_s are
-# refused on them.
+# never age-skip, never cool down and are never dropped by the queue cap:
+# Entry.max_age_s and Entry.cooldown_s are refused on them.
 #
 # Not on this policy, on purpose (different semantics, see each file): Cheer!
 # (RSCheer, queue of one), slots (RSSlots, newest replaces the waiting spin),
@@ -86,6 +86,16 @@ class SeenIds:
 	func size() -> int:
 		return _ids.size()
 
+	## The remembered ids, oldest first (saved by RSCustom._save_paid_ledger).
+	func ids() -> Array:
+		return _ids.keys()
+
+	## Records `saved` (oldest first, as ids() returns them) without counting
+	## duplicates, keeping the newest `cap` (RSCustom._load_paid_ledger).
+	func restore(saved: Array) -> void:
+		for id_v: Variant in saved:
+			check_and_record(str(id_v))
+
 
 ## One trigger waiting in a Queue.
 class Pending:
@@ -104,10 +114,12 @@ class Pending:
 
 ## Opt-in FIFO shared by every entry that uses it (use_queue()): one run at a
 ## time, in arrival order, each awaited to completion.
-## - cap: how many may WAIT (the one running, or sitting out its gap, isn't
-##   counted). Beyond it the newest trigger is dropped (warning with who paid,
-##   the event id and seq; `dropped` + 1, `last_dropped_desc`) and run()
-##   returns DROPPED, so a paid handler can release the event id for a resend.
+## - cap: how many cosmetic triggers may WAIT (the one running, or sitting out
+##   its gap, isn't counted). Beyond it the newest cosmetic trigger is dropped
+##   (warning with who, the event id and seq; `dropped` + 1,
+##   `last_dropped_desc`) and run() returns DROPPED. Paid triggers (Entry.paid)
+##   are never dropped: past the cap they still queue (info log, `over_cap`
+##   + 1), so every purchase plays, however long the backlog.
 ## - gap_s: minimum pause between the end of one run and the start of the
 ##   next, also when the queue went idle less than gap_s ago.
 ## - Age: an entry's max_age_s (cosmetic entries only) skips a trigger that
@@ -126,10 +138,17 @@ class Pending:
 ##   (warning, `aborts` + 1) before moving on, and only then: never on a normal
 ##   return. The abandoned coroutine itself keeps running; the hook must make it
 ##   harmless when it resumes (see RSCustom.abort_jumpscare).
-## - Nothing is persisted: triggers waiting here are lost on quit or crash.
+## - Persistence: the queue itself writes nothing. It emits waiting_changed
+##   whenever a trigger joins it or leaves it to run (or to be age-skipped);
+##   pending_snapshot() lists what hasn't started yet. RSCustom saves the paid
+##   ones (RSPaidLedger) and restores them at start, so queued scares survive a
+##   quit or crash. Cosmetic triggers are not saved.
 class Queue:
 	## Emitted when the run with this token is over (returned or timed out).
 	signal run_finished(token: int)
+	## Emitted when a trigger was queued, or left the queue (its run is about to
+	## start, or it was age-skipped). See pending_snapshot().
+	signal waiting_changed
 
 	var name: String
 	var cap: int
@@ -145,10 +164,15 @@ class Queue:
 	var timeouts: int = 0
 	## Abandoned runs whose entry had an abort hook (Entry.abort) that was called.
 	var aborts: int = 0
+	## Paid triggers queued past the cap (never dropped, see the class doc).
+	var over_cap: int = 0
 	## Who/what was dropped last ("" = nothing yet): the same text as in the drop
 	## warning, kept for tests and the debugger.
 	var last_dropped_desc: String = ""
 	var _waiting: Array[Pending] = []
+	## Taken off _waiting by _drain but still sitting out the gap before its run
+	## starts (null otherwise). Still pending: listed by pending_snapshot().
+	var _next: Pending = null
 	var _busy: bool = false
 	var _last_end_ms: int = -1
 	## Token of the current (or last) run, and of the last run that is over.
@@ -176,9 +200,23 @@ class Queue:
 	func waiting_count() -> int:
 		return _waiting.size()
 
-	## Queues one trigger and starts draining when idle. False if dropped.
+	## Every trigger whose run hasn't started yet, in the order they will run:
+	## the one sitting out the gap (if any), then the waiting ones.
+	func pending_snapshot() -> Array[Pending]:
+		var out: Array[Pending] = []
+		if _next != null:
+			out.append(_next)
+		out.append_array(_waiting)
+		return out
+
+	## Queues one trigger and starts draining when idle. False if dropped (a
+	## cosmetic trigger over the cap; a paid one is never dropped).
 	func push(e: Entry, user: RSUser, data: RSTwitchEventData) -> bool:
-		if _busy and _waiting.size() >= cap:
+		if _busy and _waiting.size() >= cap and e.paid:
+			over_cap += 1
+			RSEffects._log.i("Queue '%s': paid '%s' from %s queued past the cap (%d waiting, cap %d)" % [
+				name, e.key, RSEffects.describe(user, data), _waiting.size(), cap])
+		elif _busy and _waiting.size() >= cap:
 			dropped += 1
 			last_dropped_desc = "'%s' from %s" % [e.key, RSEffects.describe(user, data)]
 			var msg: String = "Queue '%s': %s dropped, %d already waiting (cap %d)" % [name, last_dropped_desc, _waiting.size(), cap]
@@ -188,6 +226,7 @@ class Queue:
 			push_warning("RSEffects: " + msg)
 			return false
 		_waiting.append(Pending.new(e, user, data))
+		waiting_changed.emit()
 		if _busy:
 			RSEffects._log.i("Queue '%s': '%s' queued (%d waiting)" % [name, e.key, _waiting.size()])
 		else:
@@ -198,10 +237,14 @@ class Queue:
 		_busy = true
 		while not _waiting.is_empty():
 			var p: Pending = _waiting.pop_front()
+			_next = p
 			if _last_end_ms >= 0 and gap_s > 0.0:
 				var wait_s: float = gap_s - float(Time.get_ticks_msec() - _last_end_ms) / 1000.0
 				if wait_s > 0.0:
 					await RS.get_tree().create_timer(wait_s).timeout
+			# It leaves the pending list only now, right before its run starts.
+			_next = null
+			waiting_changed.emit()
 			var age_s: float = float(Time.get_ticks_msec() - p.queued_ms) / 1000.0
 			# Paid entries never age-skip, even if max_age_s got set somehow.
 			if not p.entry.paid and p.entry.max_age_s > 0.0 and age_s > p.entry.max_age_s:
@@ -273,6 +316,9 @@ class Entry:
 	var vetted: bool = false
 	## Paid trigger (power-up, extension SKU): set from the table. Never age-skips.
 	var paid: bool = false
+	## Name of the table it belongs to (RSEffects.name, set by add()): saved with
+	## a pending paid trigger so RSCustom can find the entry again at start.
+	var table: String = ""
 	## Seconds after an accepted trigger during which new triggers are skipped
 	## (measured from the start, see the header). 0 = none. Refused on paid
 	## entries (stays 0): they must run once per purchase.
@@ -318,18 +364,24 @@ class Entry:
 var default_gate: StringName = GATE_NONE
 ## Every entry of this table is paid (power-ups, extension SKUs).
 var paid: bool = false
+## Table name ("" = unnamed), copied onto each entry (Entry.table). Paid tables
+## are named ("power_up", "extension") so a saved pending trigger names its table.
+var name: String = ""
 var _entries: Dictionary = {} # key -> Entry, insertion order
 
 
-func _init(p_default_gate: StringName = GATE_NONE, p_paid: bool = false) -> void:
+func _init(p_default_gate: StringName = GATE_NONE, p_paid: bool = false, p_name: String = "") -> void:
 	default_gate = p_default_gate
 	paid = p_paid
+	name = p_name
 
 
 ## Adds (or replaces) the entry for key. gate null = this table's default_gate.
 func add(key: String, fn: Callable, vetted: bool = false, gate: Variant = null, label: String = "") -> void:
 	var g: StringName = default_gate if gate == null else StringName(gate)
-	_entries[key] = Entry.new(key, fn, g, vetted, label, paid)
+	var e := Entry.new(key, fn, g, vetted, label, paid)
+	e.table = name
+	_entries[key] = e
 
 
 ## Opts the entry for key into queue q (shared by reference) and sets its

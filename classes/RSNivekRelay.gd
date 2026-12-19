@@ -480,7 +480,10 @@ func _handle_event(event: Variant) -> void:
 	# Advance the cursor for EVERY event we consume -- including the redemption
 	# frames we ignore, unknown kinds, and slots spins that are invalid, duplicate,
 	# stale or hidden -- so a reconnect never replays them. Persist after handling
-	# so a crash mid-emit re-delivers rather than skips.
+	# so a crash mid-emit re-delivers rather than skips. Paid events carrying an
+	# id are not run twice by that re-delivery: RSCustom saves their id to the
+	# paid ledger (RSPaidLedger) before the effect runs and skips it as a
+	# duplicate after the restart.
 	# Guard: a seq-0 frame (goal state) never moves or writes the cursor.
 	if seq > 0 and seq > _last_seq:
 		_last_seq = seq

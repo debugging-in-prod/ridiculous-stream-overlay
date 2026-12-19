@@ -17,13 +17,12 @@ const JUMPSCARE_WOMAN_AUDIO_LEAD := 0.05
 # Paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman") share one queue
 # (jumpscare_queue): a purchase while one is showing waits its turn instead of
 # being swallowed by the visible guard.
-# Cap 5 waiting: a full backlog drains in ~5 x (1.05 s show + 0.3 s gap) ~ 7 s
-# after the current scare, so a relay replay burst after a restart still plays
-# every purchase without the screen flashing for long after the fact. A sixth
-# waiting purchase is dropped (warning naming the buyer, event id and seq;
-# jumpscare_queue.dropped; its id leaves paid_seen, see _paid_run): that only
-# happens with more than 6 scares bought within ~7 s. The waiting scares live in
-# memory only, so a quit or crash loses them.
+# Cap 5 waiting applies to cosmetic triggers only: both jumpscare entries are
+# paid, so a purchase past the cap still queues (jumpscare_queue.over_cap, info
+# log) and every scare bought plays, ~1.35 s apart (1.05 s show + 0.3 s gap).
+# The waiting scares are saved in the paid ledger (RSPaidLedger, see
+# _save_paid_ledger) and put back into the queue at start, so a quit or crash
+# doesn't lose them.
 const JUMPSCARE_QUEUE_CAP := 5
 # Pause between queued scares: long enough for the face to clear and the scream
 # to stop, so back-to-back purchases read as separate scares rather than one
@@ -266,16 +265,34 @@ var extension_effects: RSEffects
 ## on_power_up / on_extension_interaction (_paid_duplicate). Channel-point
 ## rewards are not deduped here: twitcher already drops repeated EventSub
 ## message ids.
+## Saved to the paid ledger (RSPaidLedger) as soon as an id is recorded, before
+## the effect runs, so a re-delivery after a crash is still a duplicate.
 var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Relay cheers already handled, keyed "cheer:<relay_event_id>". Their own set
 ## (same cap) so a busy cheer stream can't evict power-up / SKU ids from
 ## paid_seen. Checked first in on_cheered (_paid_duplicate, see _seen_for).
+## Saved to the paid ledger like paid_seen.
 var cheer_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
+## Where the paid ledger lives (RSPaidLedger: seen ids + waiting paid scares).
+## Vars so the smoke test can point a fresh RSCustom at temp paths.
+var paid_ledger_path: String = RSPaidLedger.PATH
+var paid_ledger_tmp_path: String = RSPaidLedger.TMP_PATH
+## True once start() loaded the ledger: only then is it written, so nothing
+## overwrites a saved ledger before it was read.
+var _paid_ledger_loaded: bool = false
+## Ledger writes (read by the smoke test).
+var paid_ledger_saves: int = 0
+## Waiting paid triggers put back into their queue from the ledger at start,
+## and saved ones that could not be (unknown table / key, not a queued paid
+## entry; logged).
+var paid_restored: int = 0
+var paid_restore_skipped: int = 0
 ## Paid relay events skipped as duplicates (same kind + id seen before):
 ## power-ups, SKUs and cheers alike.
 var paid_duplicates: int = 0
-## Paid relay events that did not play (RSEffects.run not accepted, e.g. the
-## jumpscare queue was full) and whose id was forgotten again (_paid_run).
+## Paid relay events that did not play (RSEffects.run not accepted; paid
+## entries are never dropped or cooled down today) and whose id was forgotten
+## again (_paid_run).
 var paid_released: int = 0
 ## The one queue both paid jumpscare entries run through (no age skip: paid).
 ## Counters: jumpscare_queue.runs / .dropped / .timeouts (watchdog, default
@@ -324,8 +341,70 @@ func start():
 	RS.twitcher.first_session_message.connect(on_first_session_message)
 	# Warm the jumpscare assets + audio device off the hot path (unawaited).
 	_prime_jumpscare()
+	# Paid ids already handled and scares still waiting at the last quit/crash.
+	# Before any relay event: the relay connects only after this returns.
+	_load_paid_ledger()
 	# The cheer sprites + applause and the slots sounds are loaded by
 	# RSCheer.start() / RSSlots.start(), called right after this.
+
+
+# Reads the paid ledger (RSPaidLedger) into paid_seen / cheer_seen, starts
+# saving it whenever jumpscare_queue changes, then puts the saved waiting paid
+# triggers back into their queue in their old order (relay_replay = true). They
+# play even if their toggle was turned off since: the purchase was accepted
+# while it was on. A saved trigger whose entry no longer exists (or is no longer
+# a queued paid entry) is logged and left out; the next save drops it.
+func _load_paid_ledger() -> void:
+	var ledger: Dictionary = RSPaidLedger.read_file(paid_ledger_path, paid_ledger_tmp_path)
+	paid_seen.restore(ledger["seen"]["paid"])
+	cheer_seen.restore(ledger["seen"]["cheer"])
+	if not jumpscare_queue.waiting_changed.is_connected(_save_paid_ledger):
+		jumpscare_queue.waiting_changed.connect(_save_paid_ledger)
+	var pending: Array = ledger["pending"]
+	for item: Dictionary in pending:
+		var table: RSEffects = null
+		match str(item["table"]):
+			"power_up": table = power_up_effects
+			"extension": table = extension_effects
+		var key := str(item["key"])
+		var data := RSTwitchEventData.from_persist_dict(item["event"])
+		var e: RSEffects.Entry = table.find(key) if table != null else null
+		if e == null or not e.paid or e.queue == null:
+			paid_restore_skipped += 1
+			var msg := "Saved paid trigger %s '%s' from %s can't be restored (no queued paid entry), skipped" % [
+				item["table"], key, RSEffects.describe(null, data)]
+			_log.w(msg)
+			push_warning("RSCustom: " + msg)
+			continue
+		paid_restored += 1
+		_log.i("Restoring saved paid trigger %s '%s' from %s" % [item["table"], key, RSEffects.describe(null, data)])
+		RSEffects.run(e, null, data)
+	# Saving is off until here, so a partly restored queue is never written (the
+	# first restored scare may already be running: it is left out). Then write
+	# the file back without what started or was skipped above.
+	_paid_ledger_loaded = true
+	_save_paid_ledger()
+
+
+# Writes the paid ledger: paid_seen, cheer_seen and the paid triggers in
+# jumpscare_queue that haven't started (RSEffects.Queue.pending_snapshot).
+# Called right after a new paid id is recorded (before its effect runs), after
+# one is released, and on every jumpscare_queue change. Nothing before
+# _load_paid_ledger.
+func _save_paid_ledger() -> void:
+	if not _paid_ledger_loaded:
+		return
+	var pending: Array = []
+	for p: RSEffects.Pending in jumpscare_queue.pending_snapshot():
+		if p.entry.paid and not p.entry.table.is_empty() and p.data != null:
+			pending.append({"table": p.entry.table, "key": p.entry.key, "event": p.data.to_persist_dict()})
+	var ledger := {
+		"version": RSPaidLedger.VERSION,
+		"seen": {"paid": paid_seen.ids(), "cheer": cheer_seen.ids()},
+		"pending": pending,
+	}
+	paid_ledger_saves += 1
+	RSPaidLedger.write_file(paid_ledger_path, paid_ledger_tmp_path, ledger)
 
 # Trigger key -> effect tables. Lambdas resolve RS.physic_scene, RS.alert_scene,
 # etc. when they run, not here. Vetted entries are plain (data) methods: the
@@ -365,7 +444,7 @@ func _build_effects() -> void:
 	# Power-ups and SKUs are paid (true): they may queue, never age-skip.
 	# The table's default gate stays KEVIN, so an unmapped title is ignored while
 	# the extras are off; every mapped Power-up has its own toggle (default off).
-	var p := RSEffects.new(RSEffects.GATE_KEVIN, true)
+	var p := RSEffects.new(RSEffects.GATE_KEVIN, true, "power_up")
 	# Same behavior as the "!b 69" chat command, 11 times over. Own toggle
 	# (mullion_beanz_power_up_enabled), not kevin_channel_extras.
 	# Paid entries are added with _add_paid: label = the banner's "<name> unleashed
@@ -390,7 +469,7 @@ func _build_effects() -> void:
 	# channel-specific product would be added with gate RSEffects.GATE_KEVIN.
 	# No Turn Stream Off SKU, on purpose (Power-up only). Labels and the suggested
 	# Bits come from GENERIC_EXTENSION_SKUS.
-	var x := RSEffects.new(RSEffects.GATE_NONE, true)
+	var x := RSEffects.new(RSEffects.GATE_NONE, true, "extension")
 	var beans_fn := func(_u, _d): spawn_fake_beans("", null, PackedStringArray([str(EXTENSION_BEANS)]))
 	# 69 fake beans (same as the "!b 69" chat command). test_beans is the
 	# existing in-development console product. Toggle beans_effect_enabled.
@@ -708,11 +787,15 @@ func on_power_up(data: RSTwitchEventData):
 # True when this paid relay event (kind + relay_event_id) was handled before;
 # counts it in paid_duplicates. Otherwise records it (in _seen_for(kind)). An
 # empty id (direct callers, the direct-Twitch cheer path, older nivek) is never
-# a duplicate, so it always runs.
+# a duplicate, so it always runs. A newly recorded id is saved to the paid
+# ledger at once, before the effect runs: the relay persists its cursor only
+# after the event was handled, so a crash in between re-delivers it, and the
+# saved id makes that re-delivery a duplicate instead of a second run.
 func _paid_duplicate(kind: String, data: RSTwitchEventData) -> bool:
 	if data.relay_event_id.is_empty():
 		return false
 	if not _seen_for(kind).check_and_record("%s:%s" % [kind, data.relay_event_id]):
+		_save_paid_ledger()
 		return false
 	paid_duplicates += 1
 	return true
@@ -724,19 +807,18 @@ func _seen_for(kind: String) -> RSEffects.SeenIds:
 	return cheer_seen if kind == "cheer" else paid_seen
 
 
-# Runs a paid entry. If it was not accepted (dropped by a full queue; or on
-# cooldown, which paid entries refuse, so that can't happen today) the purchase
-# did not play, so its id leaves paid_seen: a resend of the same event (nivek
-# re-sending it) then plays instead of being skipped as a duplicate. The relay
-# cursor has already moved past it, so a normal reconnect replay won't resend
-# it; the drop warning (RSEffects.Queue.push) is what lets it be refunded or
-# replayed by hand. Gate-closed and unmapped triggers keep their id: a resend
-# would be refused the same way.
+# Runs a paid entry. If it was not accepted (paid entries are never dropped by
+# a full queue and refuse a cooldown, so that can't happen today) the purchase
+# did not play, so its id leaves paid_seen (and the saved ledger): a resend of
+# the same event (nivek re-sending it) then plays instead of being skipped as a
+# duplicate. Gate-closed and unmapped triggers keep their id: a resend would be
+# refused the same way.
 func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> void:
 	var r: RSEffects.RunResult = RSEffects.run(e, null, data)
 	if RSEffects.accepted(r) or data.relay_event_id.is_empty():
 		return
 	_seen_for(kind).forget("%s:%s" % [kind, data.relay_event_id])
+	_save_paid_ledger()
 	paid_released += 1
 	_log.i("Paid %s '%s' not played (%s): id %s released for a resend" % [
 		kind, e.key, RSEffects.RunResult.keys()[r], data.relay_event_id])
