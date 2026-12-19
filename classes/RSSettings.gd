@@ -185,6 +185,13 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 ## before this field existed has no key for it and loads with this default
 ## (100 %, i.e. as loud as before); no migration needed.
 @export_range(0, 100) var effects_volume_percent: int = 100
+## "Share diagnostics" (config window, Advanced tab): explicit opt-in consent
+## to send sanitized log files to nivek (RSDiagnostics): once after "Save &
+## Start Overlay", and from the "Send diagnostics" button. Off (the default):
+## nothing is ever sent, the button included. A settings.tres written before
+## this field existed has no key for it and loads it as false; the saver
+## skips it while false, so an untouched file gains no line. No migration.
+@export var share_diagnostics_enabled := false
 
 @export var auto_connect : bool = false
 # max_messages_in_chat (default 100) was removed: it was never used (the chat

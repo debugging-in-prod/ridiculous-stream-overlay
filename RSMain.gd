@@ -41,6 +41,10 @@ var goal_bar: RSGoalBar
 # Goal unlock effects ("chaos" bundle / celebration) and the top contributor
 # thank-you, hooked to RSGoalBar.unlock_moment (RSGoalUnlock).
 var goal_unlock: RSGoalUnlock
+# Opt-in diagnostics upload (RSDiagnostics). Created in start_everything(); it
+# sends nothing unless RSSettings.share_diagnostics_enabled is on: once from
+# _start_sources(), or from the config window's "Send diagnostics" button.
+var diagnostics: RSDiagnostics
 
 # Control nodes
 @onready var btn_floating_menu: RSFloatingMenu = %btn_floating_menu
@@ -228,6 +232,10 @@ func start_everything() -> void:
 	nivek_relay = RSNivekRelay.new()
 	nivek_relay.name = &"RSNivekRelay"
 	add_child(nivek_relay)
+	# Opens nothing until a report is sent (toggle on: at Start, or the button).
+	diagnostics = RSDiagnostics.new()
+	diagnostics.name = &"RSDiagnostics"
+	add_child(diagnostics)
 	user_mng.start()
 	# Split out of RSCustom. Created before custom.start() so its forwarders
 	# always resolve. custom / slots / roulette / goal_bar / goal_unlock are started with the
@@ -338,6 +346,8 @@ func _start_sources() -> void:
 	# Power-up toggle is on (RSSettings.turn_stream_off_power_up_enabled) and
 	# the OBS host/port are set.
 	no_obs_ws.sync_turn_stream_off_connection()
+	# One diagnostics report, only if "Share diagnostics" is on (opt-in).
+	diagnostics.send_startup_report()
 
 
 ## The config window's X (close_requested). Before the overlay was started this
