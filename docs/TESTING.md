@@ -1211,10 +1211,12 @@ the event consumers are not bound there yet.
 - `config_height_lock` (right after `config_shown_once`, which has already
   found `resized_while_shown=[]`; re-checked here): `min_size.y == max_size.y
   == size.y`, `max_size.x` more than twice the width, `min_size.x` the
-  scene's. Set 120 px wider (as a drag does) the window takes that width at
-  the same height and the tab gaps follow (still even, wider); a taller and a
-  shorter size are clamped to the locked height; set back, size and gaps are
-  as before.
+  fitted width (at most the width, above the scene's 420). Set 120 px wider
+  (as a drag does) the window takes that width at the same height and the tab
+  gaps follow (still even, wider); a taller and a shorter size are clamped to
+  the locked height; a size 80 px narrower than `min_size.x` is clamped back
+  to it with the tab gaps still even (tab bar uncut); set back, size and gaps
+  are as before.
 - `config_shown_once` (runs right after `config_twitch_button`): regression
   check for the see-through strip under the config window's title bar on
   Wayland. From launch on (the smoke scene connects `win_config.size_changed`
@@ -1438,9 +1440,11 @@ the event consumers are not bound there yet.
   `upgrade_wrong_type` steps.
 - `config_top_edge`: the band under the config window's title bar is drawn
   as at 44d70fa. The config panel and its scroll container have no
-  "panel" style override, so they draw the main theme's own `PanelContainer` /
-  `ScrollContainer` "panel" styles (binary `ui/ridiculous_stream_main.theme`,
-  top border and rounded top corners included, as before PR #51). The panel
+  "panel" style override, so they draw the theme's own `PanelContainer` /
+  `ScrollContainer` "panel" styles: the config window's own
+  `instances/settings/win_config_theme.tres` where it has one (the panel),
+  else the binary `ui/ridiculous_stream_main.theme` (no flat-top copies, as
+  before PR #51). The panel
   starts at y 0 and spans the window, the scroll container sits at the panel
   style's top margin and the margin container keeps its 16 px top margin. The
   detail prints the theme's top edges. Headless (embedded window) it can't see
@@ -1655,8 +1659,8 @@ unchanged).
 
 The config window lost the Twitch status label and the relay status label
 (one to two lines each) and has no spacer or note under the Twitch button.
-It is now five tabs, fitted to 728 x 568 at runtime (width fitted to the tab
-titles with 8 px gaps; height 568 because the tallest tab needs it,
+It is now five tabs, fitted to 728 x 573 at runtime (width fitted to the tab
+titles with 8 px gaps; height 573 because the tallest tab needs it,
 `CONFIG_WINDOW_HEIGHT` 560 is the minimum target; locked by `lock_height`; the old
 single page was about 1094 px tall), checked by `config_tabs`,
 `config_tab_spacing` and `config_height_lock`. Its

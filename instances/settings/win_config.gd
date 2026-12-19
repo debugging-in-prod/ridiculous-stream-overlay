@@ -58,13 +58,15 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ## so nothing inside could resize it anyway (smoke checks config_tabs and
 ## config_shown_once).
 ## Height lock: once fitted (fit_to_content, before the window is shown)
-## min_size.y and max_size.y are both that height, so the user can drag the
-## window wider or narrower but not taller or shorter (lock_height).
+## min_size.y and max_size.y are both that height and min_size.x is the fitted
+## width, so the user can drag the window wider (and back) but not narrower
+## than fitted, nor taller or shorter (lock_height).
 ##
 ## Tab bar spacing (smoke check config_tab_spacing): the gap left of the first
 ## tab, every gap between two tabs and the gap right of the last tab, all
 ## measured against the tab bar background (the TabContainer's width), are the
-## same. The theme's tabbar_background has 4 px side margins and the engine
+## same. The config theme's tabbar_background (win_config_theme.tres; its
+## 9 px top margin is the space above the tabs) has 4 px side margins and the engine
 ## default side_margin is 8 with no tab separation, which put "Start" 12 px in
 ## while the tabs touched each other. Now the TabContainer gets its own copy of
 ## that style with no left margin, side_margin = the left gap, tab_separation =
@@ -219,13 +221,14 @@ func tab_gaps() -> PackedFloat32Array:
 
 
 ## Locks the height to the current one (min_size.y = max_size.y = size.y) and
-## leaves the width free (min_size.x from the scene, max_size.x
+## lets the width grow but not shrink below the fitted width (min_size.x =
+## size.x, so a drag narrower can't clip the tab bar; max_size.x
 ## CONFIG_WINDOW_MAX_WIDTH). Changing the limits to the current size doesn't
 ## resize the window. Called by fit_to_content (before the window is shown)
 ## and by RSMain after its one decorations re-fit.
 func lock_height() -> void:
-	min_size = Vector2i(_base_min_size.x, size.y)
-	max_size = Vector2i(maxi(CONFIG_WINDOW_MAX_WIDTH, _base_min_size.x), size.y)
+	min_size = Vector2i(size.x, size.y)
+	max_size = Vector2i(maxi(CONFIG_WINDOW_MAX_WIDTH, size.x), size.y)
 
 
 ## Back to the scene's limits (min_size from the scene, no max_size), so a
@@ -306,9 +309,12 @@ func _init() -> void:
 func _ready() -> void:
 	# close_requested (X) is handled by RSMain._on_config_close_requested: quit
 	# before the overlay is started, back to the overlay without saving after.
-	# pnl_config and scr keep the theme's own "panel" styles
-	# (ui/ridiculous_stream_main.theme, inherited from the RSMain root), as at
-	# 44d70fa: don't override them.
+	# pnl_config and scr have no "panel" style override (as at 44d70fa): they
+	# draw the config window's own theme (win_config_theme.tres, set on this
+	# Window in win_config.tscn, the dark slate + purple look). That theme only
+	# styles this window: ui/ridiculous_stream_main.theme and the overlay's
+	# widgets are untouched, and anything it leaves out (fonts) still comes from
+	# the main theme on the RSMain root.
 	_base_min_size = min_size
 	_wrap_in_scroll()
 	_setup_tabs()
@@ -329,6 +335,26 @@ func _wrap_in_scroll() -> void:
 	mrg.reparent(scr_config, false)
 	mrg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mrg.size_flags_vertical = Control.SIZE_EXPAND_FILL
+
+
+## How far a drawer's card reaches past the drawer body on each side. Less than
+## the rows' 8 px separation and the pages' 8 px padding, so it never overlaps a
+## neighbour or gets clipped.
+const DRAWER_CARD_GROW := 4.0
+
+
+## Draws the config theme's inset card (RSConfigCard "panel",
+## win_config_theme.tres) behind an open drawer's body. Drawn, not a wrapping
+## PanelContainer, so the card adds no minimum size and the window size stays
+## exactly what it was.
+func _add_drawer_card(body: Control) -> void:
+	body.draw.connect(_draw_drawer_card.bind(body))
+
+
+func _draw_drawer_card(body: Control) -> void:
+	var sb: StyleBox = body.get_theme_stylebox(&"panel", &"RSConfigCard")
+	if sb != null:
+		body.draw_style_box(sb, Rect2(Vector2.ZERO, body.size).grow(DRAWER_CARD_GROW))
 
 
 ## Populates the controls from the saved settings. Called by RSMain.start_everything()
@@ -1533,7 +1559,8 @@ func _build_turn_stream_off_controls() -> void:
 	lb_turn_stream_off_note.text = TURN_STREAM_OFF_NOTE
 	lb_turn_stream_off_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lb_turn_stream_off_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lb_turn_stream_off_note.modulate = Color(1, 1, 1, 0.7)
+	# Muted helper text (config theme variation, #9aa5b8).
+	lb_turn_stream_off_note.theme_type_variation = &"RSConfigMuted"
 
 	btn_obs_drawer = Button.new()
 	btn_obs_drawer.name = &"btn_obs_drawer"
@@ -1551,6 +1578,7 @@ func _build_turn_stream_off_controls() -> void:
 	gc_obs.add_theme_constant_override(&"h_separation", 8)
 	gc_obs.add_theme_constant_override(&"v_separation", 8)
 	gc_obs.visible = false
+	_add_drawer_card(gc_obs)
 	ln_obs_host = _obs_field(&"ln_obs_host", "localhost", "OBS WebSocket host, e.g. localhost or 127.0.0.1. Enter or the primary button saves it.")
 	ln_obs_port = _obs_field(&"ln_obs_port", "4455", "OBS WebSocket port (1-65535). Enter or the primary button saves it.")
 	ln_obs_password = _obs_field(&"ln_obs_password", "Server password", "OBS WebSocket server password. Never shown in clear. Enter or the primary button saves it.")
@@ -1758,6 +1786,7 @@ func _build_twitch_credentials_controls() -> void:
 	gc_twitch_credentials.add_theme_constant_override(&"h_separation", 8)
 	gc_twitch_credentials.add_theme_constant_override(&"v_separation", 8)
 	gc_twitch_credentials.visible = false
+	_add_drawer_card(gc_twitch_credentials)
 	ln_twitch_client_id = _twitch_credential_field(&"ln_twitch_client_id", TWITCH_CLIENT_ID_TOOLTIP)
 	ln_twitch_client_secret = _twitch_credential_field(&"ln_twitch_client_secret",
 		"Your Twitch application's client secret. Never shown. Blank keeps the saved one. Enter or the primary button saves it.")
@@ -2021,6 +2050,7 @@ func _build_custom_media_controls() -> void:
 	vb_custom_media = VBoxContainer.new()
 	vb_custom_media.name = &"vb_custom_media"
 	vb_custom_media.visible = false
+	_add_drawer_card(vb_custom_media)
 
 	ck_custom_media_agree = CheckBox.new()
 	ck_custom_media_agree.name = &"ck_custom_media_agree"

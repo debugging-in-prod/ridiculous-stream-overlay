@@ -374,13 +374,22 @@ the pinned primary button, which shows on every tab:
 | Advanced | "+ OBS WebSocket v5 connection" drawer (Host, Port, Password), Toggle Debug View |
 
 The window gets its size once, before it is first shown (`fit_to_content`):
-728 x 568 at runtime, fitted (height: `CONFIG_WINDOW_HEIGHT` 560 is the
-minimum target, and it is 568 because the tallest tab with every drawer
+728 x 573 at runtime, fitted (height: `CONFIG_WINDOW_HEIGHT` 560 is the
+minimum target, and it is 573 because the tallest tab with every drawer
 collapsed needs it; width from the tab titles: the scene's 600 or wider, and
 with the bundled Rubik 20 px font the five tab titles with 8 px gaps
 (`TAB_GAP`) need 728). Its height is then locked
-(`lock_height`: `min_size.y == max_size.y == size.y`, `max_size.x` 16384), so
-the user can drag it wider or narrower but not taller or shorter. The tab bar
+(`lock_height`: `min_size.y == max_size.y == size.y`, `min_size.x` the fitted
+width, `max_size.x` 16384), so the user can drag it wider (and back) but not
+narrower than fitted, which would clip the tab bar, nor taller or shorter. The
+window has its own dark theme (`instances/settings/win_config_theme.tres`, set
+on the `WinConfig` window: slate `#20242c` panel, `#1a1e26` inset cards behind
+the tab pages and open drawers, `#161920` text inputs, `#3b4252` 1 px borders
+and separators, purple `#6c47ff` active tab and primary button,
+`#2e3440` inactive tabs and secondary buttons, `#eceff4` / `#9aa5b8` text); it
+styles only this window, never the overlay. Its `tabbar_background` top margin
+(9 px) leaves 5 px more space above the tab buttons than the main theme's 4.
+The tab bar
 keeps equal gaps left of "Start", between adjacent tabs and right of
 "Advanced" (`update_tab_gaps`, following the width; integer pixels can leave
 the two outer gaps up to 2 px off). The old single page was about
