@@ -360,6 +360,11 @@ must be in the PASS/FAIL/SKIP format, no sentinel may appear in any output or
 in what the fake tools were given, and the user dirs and env files must be
 unchanged. `self_check.ps1` has no automated run (no Windows CI) and was
 written without PowerShell available; please report its first Windows run.
+On a Godot run past its watchdog it kills the process tree with `taskkill.exe`
+under a local `Continue` preference (try/catch, exit code checked,
+`Process.Kill()` fallback), so it can't throw under
+`$ErrorActionPreference = "Stop"`; `-Godot godot` (a bare name, also in
+`$env:GODOT`) is resolved on PATH with `Get-Command`.
 
 ## Upgrade and stale import cache tests
 
@@ -636,7 +641,8 @@ data.
   re-send of it is still a duplicate, while `RS.custom.cheer_seen` holds
   exactly `RSEffects.PAID_SEEN_CAP` (256) with its oldest ids evicted (fields
   appended after the original ones).
-- `relay_power_up_jumpscare` / `relay_extension_jumpscare_woman` (extras on)
+- `relay_power_up_jumpscare` / `relay_extension_jumpscare_woman` (extras on;
+  the SKU doesn't need them)
   each send one frame and wait for the face to show (1 s) and hide (2.5 s).
   Both go through `RS.custom.jumpscare_queue`, so the second shows ~0.35 s
   after it is sent (the 0.3 s gap after the first one's hide, plus the 0.05 s
@@ -816,13 +822,39 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
 - `kevin_extras_off` then fires the gated triggers with the extras off: the
   `theyagich` `wb!` chat trigger, the rewards `Beer Nye!`, `smoke chirp` and
   `Shut down stream` (now off through its own toggle, see Turn Stream Off
-  below), the `jumpscare` power-up, and the `test_beans` /
-  `jumpscare_woman` SKUs. It checks that nothing spawns, shows, plays or
-  queues an alert. It also checks that the generic `fart` reward still plays.
-  The `kiwi` trigger is deliberately not fired (it would open a browser).
-- `menu_beans`, `reward_beans`, `cmd_fake_beans` and `reward_cheer` also run
-  with the extras off. `_run` then sets `RS.settings.kevin_channel_extras = true` (in memory
-  only) before `relay_extension_test_beans`. Every later check, including the
+  below) and the `jumpscare` power-up. It checks that nothing spawns, shows,
+  plays or queues an alert. It also checks that the generic `fart` reward
+  still plays. The `kiwi` trigger is deliberately not fired (it would open a
+  browser). The Extension SKUs are no longer fired here: they are the generic
+  Bits catalog now (next checks).
+- M4 Task 1, right after `kevin_extras_off`, extras still off (one function,
+  `_test_extension_catalog_extras_off`, three lines; all three are also
+  required lines of step 3 in `tests/verify_isolation.sh`):
+  - `extension_catalog_generic`: every SKU in
+    `RSCustom.GENERIC_EXTENSION_SKUS` has a paid entry in `extension_effects`
+    with gate none, no cooldown / age limit, its catalog label (label and
+    banner text without buy / spend / purchase / donate) and a suggested price
+    of 30-50 Bits; `jumpscare_woman` is on `jumpscare_queue` with its abort
+    hook; the table's default gate is none; any SKU outside the catalog must
+    be gated `GATE_KEVIN`.
+  - `extension_sku_extras_off`: relay frames with ids: `beans` spawns beans
+    and one banner, the same id again counts a duplicate and adds no banner or
+    beans; `test_beans` spawns beans; `grenades` spawns 5 grenades (or up to
+    the 69 cap); `jumpscare_woman` twice (two ids) plus a duplicate of the
+    first: exactly two scares, alternating, through `jumpscare_queue`, one
+    duplicate. Banners (shortened to 0.1 s) read exactly `A viewer unleashed
+    beans!` x2, `... grenades!`, `... a jumpscare!` x2, with no paying verb,
+    no "bits" and no price.
+  - `kevin_extras_gated_skus`: the `jumpscare` and `A mullion beanz`
+    power-ups and Kevin's reward titles keep gate `GATE_KEVIN`, and the two
+    power-ups sent as relay frames neither scare nor credit; no extension key
+    mentions Turn Stream Off / Shut down stream, and SKU frames
+    `turn_stream_off`, `Turn Stream Off` and `Shut down stream` start no
+    countdown and credit nothing.
+- `menu_beans`, `reward_beans`, `cmd_fake_beans`, `reward_cheer` and
+  `relay_extension_test_beans` also run with the extras off. `_run` then sets
+  `RS.settings.kevin_channel_extras = true` (in memory only). Every later
+  check, including the
   jumpscare, `reward_smoke_chirp`, `reward_beer_nye` and
   `reward_shut_down_stream_alert` (which also turns on its own toggle,
   `shut_down_stream_reward_enabled`, and checks the bar has no visible cancel
@@ -1350,7 +1382,13 @@ the event consumers are not bound there yet.
   `user://twitch_sign_in_reset.pending` are set; the Connect button tooltip
   and the drawer tooltips say what happens), `secret_deferred` (a secret change
   while pending applies nothing), `cancelled` (A again cancels it, marker
-  gone), `save_return` ("Save & Return" with B defers the same way),
+  gone), `save_failed_no_marker` (#75 low: B + Enter while saves are refused,
+  set on `RS.loader.settings_save_block_reason` directly so no warning band
+  enters the shown window: the reset is pending in memory, no marker, the disk
+  still holds A; the next good `RS.save_settings()` returns OK and writes the
+  marker; A again removes it; the refused save's expected error is dropped,
+  errors raised before it still fail the check), `save_return` ("Save &
+  Return" with B defers the same way),
   `reconnect` ("Reconnect with Twitcher", stubbed sign-in that fails, no
   network: the old sign-in is cleared and B applied before the sign-in runs,
   nothing pending afterwards, the button is free), `restart` (a marker left by

@@ -53,6 +53,30 @@ const TURN_STREAM_OFF_POWER_UP := "Turn Stream Off"
 const SHUT_DOWN_STREAM_REWARD := "Shut down stream"
 const GATE_TURN_STREAM_OFF_POWER_UP := &"turn_stream_off_power_up_enabled"
 const GATE_SHUT_DOWN_STREAM_REWARD := &"shut_down_stream_reward_enabled"
+## Public Twitch Extension Bits catalog (M4): SKU -> [banner label, suggested
+## Bits]. Every entry is generic (no channel names, OBS sources, local programs
+## or channel-specific text), not behind kevin_channel_extras, paid (paid_seen
+## dedupe by Bits transaction id, never queued out by age or cooldown) and
+## credited through RSThanks as "A viewer unleashed <label>!". The label is
+## on-stream text: it never says buy / spend / purchase / donate. Bits prices
+## are set on the products in the Twitch developer console (30-50 Bits); the
+## number here is only the documented suggestion (docs/FEATURES.md). The SKU
+## strings must match the console products exactly. test_beans is the existing
+## "In Development" test product, kept as an alias of beans.
+## Built in _build_effects(); a smoke check (extension_catalog_generic) walks
+## this list, so a new catalog product goes here and in _build_effects().
+const GENERIC_EXTENSION_SKUS := {
+	"beans": ["beans", 30],
+	"test_beans": ["beans", 30],
+	"grenades": ["grenades", 40],
+	"jumpscare_woman": ["a jumpscare", 50],
+}
+## Grenades per grenades SKU purchase (RSPhysicsScene.MAX_GRANADES caps the
+## live total at 69).
+const EXTENSION_GRENADES := 5
+## Fake beans per beans / test_beans SKU purchase (same as "!b 69").
+const EXTENSION_BEANS := 69
+
 ## Oldest a Turn Stream Off trigger may be (seconds) and still end the stream.
 const TURN_STREAM_OFF_MAX_AGE_S := 60.0
 ## A trigger timestamp further than this in the future (clock skew or a bogus
@@ -172,7 +196,11 @@ var kevin_reward_effects: RSEffects
 ## Custom Power-ups by title (relay only). Gate KEVIN, except "Turn Stream
 ## Off" (own gate turn_stream_off_power_up_enabled, default off).
 var power_up_effects: RSEffects
-## Twitch Extension Bits products by SKU (relay only). Gate KEVIN.
+## Twitch Extension Bits products by SKU (relay only). The public catalog
+## (GENERIC_EXTENSION_SKUS) is generic: default gate NONE, so it works with
+## kevin_channel_extras off. A channel-specific SKU must be added with gate
+## RSEffects.GATE_KEVIN explicitly. Never an SKU for Turn Stream Off (Power-up
+## only).
 var extension_effects: RSEffects
 ## Paid relay power-ups and SKUs already handled, keyed "<kind>:<relay_event_id>"
 ## (kind = power_up / extension, so the two never collide). Checked first in
@@ -291,14 +319,24 @@ func _build_effects() -> void:
 	_add_paid(p, RSThanks.KIND_POWER_UP, TURN_STREAM_OFF_POWER_UP, TURN_STREAM_OFF_POWER_UP, func(_u, d): turn_stream_off(d), GATE_TURN_STREAM_OFF_POWER_UP)
 	power_up_effects = p
 
-	# (Follow-up: move this map out of code into per-broadcaster config so it's
-	# redistributable.)
-	var x := RSEffects.new(RSEffects.GATE_KEVIN, true)
-	# Test product: same behavior as the "!b 69" chat command (69 fake beans).
-	_add_paid(x, RSThanks.KIND_EXTENSION, "test_beans", "beans", func(_u, _d): spawn_fake_beans("", null, PackedStringArray(["69"])))
-	# Bits reward: a centered scary image + a scream (see jumpscare_woman).
-	# Same queue as the power-up, so the two never overlap.
-	_add_paid(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", "a jumpscare", func(_u, _d): await jumpscare_woman())
+	# Twitch Extension Bits products: the public catalog (GENERIC_EXTENSION_SKUS),
+	# generic, so the table's default gate is NONE and it works out of the box
+	# with kevin_channel_extras off. Unknown SKUs are logged as unmapped. A
+	# channel-specific product would be added with gate RSEffects.GATE_KEVIN.
+	# No Turn Stream Off SKU, on purpose (Power-up only). Labels and the suggested
+	# Bits come from GENERIC_EXTENSION_SKUS.
+	var x := RSEffects.new(RSEffects.GATE_NONE, true)
+	var beans_fn := func(_u, _d): spawn_fake_beans("", null, PackedStringArray([str(EXTENSION_BEANS)]))
+	# 69 fake beans (same as the "!b 69" chat command). test_beans is the
+	# existing in-development console product.
+	_add_paid(x, RSThanks.KIND_EXTENSION, "beans", _sku_label("beans"), beans_fn)
+	_add_paid(x, RSThanks.KIND_EXTENSION, "test_beans", _sku_label("test_beans"), beans_fn)
+	# A handful of grenades (spawn_grenade; the physics scene caps live grenades).
+	_add_paid(x, RSThanks.KIND_EXTENSION, "grenades", _sku_label("grenades"),
+		func(_u, _d): spawn_grenade("", null, PackedStringArray([str(EXTENSION_GRENADES)])))
+	# A centered scary image + a scream (see jumpscare_woman). Same queue as the
+	# jumpscare power-up, so paid scares never overlap or get swallowed.
+	_add_paid(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", _sku_label("jumpscare_woman"), func(_u, _d): await jumpscare_woman())
 	x.use_queue("jumpscare_woman", jumpscare_queue)
 	x.set_abort("jumpscare_woman", abort_jumpscare)
 	extension_effects = x
@@ -517,6 +555,12 @@ func _paid_run(kind: String, e: RSEffects.Entry, data: RSTwitchEventData) -> voi
 		kind, e.key, RSEffects.RunResult.keys()[r], data.relay_event_id])
 
 
+# The banner label of a catalog SKU (GENERIC_EXTENSION_SKUS), else the SKU.
+static func _sku_label(sku: String) -> String:
+	var row: Array = GENERIC_EXTENSION_SKUS.get(sku, [])
+	return str(row[0]) if not row.is_empty() else sku
+
+
 # Adds a paid entry whose run callable credits the viewer first (_thanks_first).
 # `label` is the entry's display label and the banner's "unleashed <label>".
 # `gate` null = the table's default gate.
@@ -560,9 +604,11 @@ func on_extension_interaction(data: RSTwitchEventData):
 		_log.i("Extension SKU '%s': duplicate id %s (seq %d), skipped" % [data.product_sku, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Extension: sku='%s' (%d bits)" % [data.product_sku, data.bits])
-	# This SKU map is Kevin's extension products (table default gate KEVIN).
-	if not RSEffects.gate_open(extension_effects.gate_for(data.product_sku)):
-		_log.i("Extension SKU '%s' ignored: kevin_channel_extras is off" % data.product_sku)
+	# The public catalog has no gate (GATE_NONE); a channel-specific SKU added
+	# with its own gate (e.g. GATE_KEVIN) is refused here while that is off.
+	var gate: StringName = extension_effects.gate_for(data.product_sku)
+	if not RSEffects.gate_open(gate):
+		_log.i("Extension SKU '%s' ignored: %s is off" % [data.product_sku, gate])
 		return
 	var e: RSEffects.Entry = extension_effects.find(data.product_sku)
 	if e == null:

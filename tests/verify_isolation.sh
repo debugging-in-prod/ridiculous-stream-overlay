@@ -361,6 +361,15 @@ run_step smoke_all res://tests/smoke_all.tscn SMOKE_ALL_OK 03
 if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 	fail_step smoke_all "SMOKE FAIL line(s) in log"
 fi
+# Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
+# kevin_channel_extras off, Kevin's extras gated, and the #75 marker fix.
+require_lines "${LOGS[smoke_all]}" smoke_all \
+	'^SMOKE extension_catalog_generic OK' \
+	'^SMOKE extension_sku_extras_off OK' \
+	'^SMOKE kevin_extras_gated_skus OK' \
+	'^SMOKE kevin_extras_off OK' \
+	'^SMOKE twitch_client_id_mid_stream OK' \
+	|| fail_step smoke_all "required SMOKE line(s) missing"
 
 # 4-10. User settings survive an update (renamed keys migrated), an unreadable settings.tres is never
 # overwritten, and a stale or missing class cache is repaired instead of
