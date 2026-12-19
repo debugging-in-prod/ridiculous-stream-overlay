@@ -87,6 +87,13 @@ Known issues:
   of a duplicate relay cheer.
 - Signing in with a different Twitch account keeps the saved broadcaster, and
   there is no field to change `broadcaster_id` (edit `settings.tres`).
+- Upgrading past #87 (`feat/interactions-toggles`), until Kevin's stable tag
+  includes it: new keys with defaults, no migration. An old `settings.tres`
+  (even with `kevin_channel_extras = true`) loads the two Power-ups off
+  (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`), so Kevin turns
+  "A mullion beanz" and Jumpscare on once in the Interactions tab after
+  updating, and the `jumpscare_woman` Extension Bits SKU, which was on for
+  everyone, is now off until the streamer turns Jumpscare on.
 
 ## 3. How it fits together
 
@@ -267,7 +274,8 @@ Work items, in order:
 ## 5. Testing and quality
 
 - Feature inventory and manual by-eye checklist: `docs/FEATURES.md`.
-- Headless smoke test, laser stress test and upgrade test: `docs/TESTING.md`.
+- Headless smoke test, laser stress test and upgrade test:
+  `docs/TESTING.md`. Run them on Linux and the Windows test laptop.
 - Failures are filed as GitHub issues in this repo with an OS label.
 - One fix branch and one PR per issue.
 
