@@ -363,7 +363,8 @@ if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
 # kevin_channel_extras off, Kevin's extras gated (M2: his chat commands and
-# hardcoded OBS actions too, generic commands still on), the #75 marker fix,
+# hardcoded OBS actions too, generic commands still on), the Interactions tab
+# toggles (sections, defaults, each of the six gating its triggers), the #75 marker fix,
 # the M5 local custom media store, UI and playback (+ #77 save failure, #78
 # no-frame fallback and closed-window pick), the #76 marker retry, the Effects
 # volume slider's release preview (before Start and mid-stream), the tabbed
@@ -377,6 +378,14 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE kevin_extras_off OK' \
 	'^SMOKE kevin_chat_commands_gated OK' \
 	'^SMOKE kevin_extras_generic_commands OK' \
+	'^SMOKE config_interactions_sections OK' \
+	'^SMOKE settings_interactions_defaults OK' \
+	'^SMOKE interactions_toggle_mullion_beanz OK' \
+	'^SMOKE interactions_toggle_jumpscare OK' \
+	'^SMOKE interactions_toggle_beans OK' \
+	'^SMOKE interactions_toggle_grenades OK' \
+	'^SMOKE interactions_toggle_fart OK' \
+	'^SMOKE interactions_toggle_cheer OK' \
 	'^SMOKE twitch_client_id_mid_stream OK' \
 	'^SMOKE custom_media_agreement_gate OK' \
 	'^SMOKE custom_media_formats_load OK' \
@@ -409,7 +418,8 @@ for s in "${UPGRADE_STEPS[@]}"; do
 		upgrade_preserve|upgrade_turn_stream_off) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 				'^UPGRADE custom_media_defaults OK' '^UPGRADE custom_media_not_written OK' \
 				'^UPGRADE effects_volume_release_preview OK' \
-			|| fail_step "$s" "UPGRADE_OK, a custom_media or the effects_volume_release_preview line missing" ;;
+				'^UPGRADE interactions_toggles_default OK' '^UPGRADE interactions_toggles_saved OK' \
+			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview or interactions_toggles line missing" ;;
 		upgrade_*) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 			|| fail_step "$s" "UPGRADE_OK missing" ;;
 		stale_cache_dry_run) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=\[RSGoalUnlock, RSThanks\] action=' \

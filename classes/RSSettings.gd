@@ -110,11 +110,40 @@ const RS_SFX_FOLDER = "sfx/"
 @export var roulette_widget_enabled := true
 # Kevin's own channel behaviour: chat text triggers (kiwi, theyagich "wb!",
 # dawdle), the first-message-of-session handler (needs OBS), the channel-specific
-# channel-point reward titles, the custom Power-up titles and the Twitch
-# Extension SKU map in RSCustom. Off by default so another streamer's overlay
-# only runs the generic effects. Turn on with "Kevin channel extras" in the
-# config window, or `kevin_channel_extras = true` in settings.tres.
+# channel-point reward titles, Kevin's chat commands and named !b presets, and
+# the actions on his hardcoded OBS names in RSCustom. Off by default so another
+# streamer's overlay only runs the generic effects. Turn on with "Kevin channel
+# extras" in the config window (Interactions tab, "Channel Extras"), or
+# `kevin_channel_extras = true` in settings.tres. The "A mullion beanz" and
+# "jumpscare" Power-ups are NOT behind it any more: they have their own toggles
+# below.
 @export var kevin_channel_extras := false
+
+# Interactions tab toggles (RSWinConfig, built in _build_interactions_controls).
+# Each is the gate (RSEffects entry gate, a bool on RS.settings) of the triggers
+# listed. A settings.tres written before these existed has no key for them and
+# loads them with these defaults; no migration (the old kevin_channel_extras
+# value is NOT copied into the two Power-up toggles: they start off).
+## Power-ups section, off by default: the custom Power-up "A mullion beanz"
+## (11 x "!b 69"; RSCustom.MULLION_BEANZ_POWER_UP). Not a Kevin extra.
+@export var mullion_beanz_power_up_enabled := false
+## Power-ups section, off by default: the custom Power-up "jumpscare" AND the
+## Extension Bits SKU "jumpscare_woman" (both RSCustom.jumpscare_woman through
+## the paid jumpscare queue). One toggle for both. Not a Kevin extra.
+@export var jumpscare_enabled := false
+## Effects section, on by default (existing setups keep them): the "beans"
+## channel-point reward, the Extension Bits SKUs "beans" / "test_beans" and the
+## "!b [n]" chat command (Kevin's named !b presets also need kevin_channel_extras).
+@export var beans_effect_enabled := true
+## Effects section, on by default: the "Granades!" channel-point reward and the
+## Extension Bits SKU "grenades". (The !g chat command is not gated.)
+@export var grenades_effect_enabled := true
+## Effects section, on by default: the "fart" channel-point reward and the
+## "!fart" chat command.
+@export var fart_effect_enabled := true
+## Effects section, on by default: the Cheer! channel-point reward (title
+## cheer_reward_title).
+@export var cheer_effect_enabled := true
 ## Channel-point reward title that plays the cheerleader effect (RSCustom.cheer).
 ## Must match the Twitch reward title exactly. Empty means the default,
 ## RSCustom.CHEER_REWARD_TITLE ("Cheer!"). Change it in settings.tres.

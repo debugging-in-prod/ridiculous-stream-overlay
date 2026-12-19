@@ -48,9 +48,30 @@ const JUMPSCARE_GAP_S := 0.3
 ## (case-sensitive, no trimming) against power_up_title.
 const TURN_STREAM_OFF_POWER_UP := "Turn Stream Off"
 const GATE_TURN_STREAM_OFF_POWER_UP := &"turn_stream_off_power_up_enabled"
+
+# Interactions tab toggles (RSSettings; the config window's "Power-ups" and
+# "Effects" sections). Each is an RSEffects entry gate (a bool on RS.settings)
+# or, for chat commands, checked at call time (_effect_refused).
+## Custom Power-up titles (exact, case-sensitive), each behind its own toggle
+## (default off), not kevin_channel_extras.
+const MULLION_BEANZ_POWER_UP := "A mullion beanz"
+const JUMPSCARE_POWER_UP := "jumpscare"
+## "A mullion beanz" Power-up.
+const GATE_MULLION_BEANZ_POWER_UP := &"mullion_beanz_power_up_enabled"
+## "jumpscare" Power-up AND the jumpscare_woman Extension SKU (one toggle).
+const GATE_JUMPSCARE := &"jumpscare_enabled"
+## "beans" reward, beans / test_beans SKUs, "!b [n]" (default on).
+const GATE_BEANS := &"beans_effect_enabled"
+## "Granades!" reward, grenades SKU (default on).
+const GATE_GRENADES := &"grenades_effect_enabled"
+## "fart" reward, "!fart" (default on).
+const GATE_FART := &"fart_effect_enabled"
+## The Cheer! reward (default on).
+const GATE_CHEER := &"cheer_effect_enabled"
 ## Public Twitch Extension Bits catalog (M4): SKU -> [banner label, suggested
 ## Bits]. Every entry is generic (no channel names, OBS sources, local programs
-## or channel-specific text), not behind kevin_channel_extras, paid (paid_seen
+## or channel-specific text), not behind kevin_channel_extras but behind its
+## Interactions toggle (GENERIC_EXTENSION_SKU_GATES), paid (paid_seen
 ## dedupe by Bits transaction id, never queued out by age or cooldown) and
 ## credited through RSThanks as "A viewer unleashed <label>!". The label is
 ## on-stream text: it never says buy / spend / purchase / donate. Bits prices
@@ -65,6 +86,14 @@ const GENERIC_EXTENSION_SKUS := {
 	"test_beans": ["beans", 30],
 	"grenades": ["grenades", 40],
 	"jumpscare_woman": ["a jumpscare", 50],
+}
+## The Interactions toggle (RSSettings bool) each catalog SKU's entry is gated
+## by. Every catalog SKU has one; none is GATE_KEVIN.
+const GENERIC_EXTENSION_SKU_GATES := {
+	"beans": GATE_BEANS,
+	"test_beans": GATE_BEANS,
+	"grenades": GATE_GRENADES,
+	"jumpscare_woman": GATE_JUMPSCARE,
 }
 ## Grenades per grenades SKU purchase (RSPhysicsScene.MAX_GRANADES caps the
 ## live total at 69).
@@ -125,6 +154,9 @@ const KEVIN_BEANS_VARIANTS: Array[String] = ["temptic", "giganzo", "jake", "anih
 ## Kevin-only commands / OBS actions refused because the gate was off (read by
 ## the smoke test).
 var kevin_extras_refused: int = 0
+## Chat commands (!b, !fart) refused because their Interactions toggle was off
+## (read by the smoke test).
+var effect_toggle_refused: int = 0
 ## Kevin's chat commands while registered (empty while the gate is off).
 var _kevin_commands: Array[TwitchCommand] = []
 ## True once add_commands ran (after the Twitch connection).
@@ -207,20 +239,25 @@ var _slots_seen: Dictionary:
 
 ## Effect tables (see RSEffects), built by _build_effects() in start().
 ## Generic channel-point rewards: no channel names, OBS sources, local programs
-## or channel-specific assets. Always on (GATE_NONE).
+## or channel-specific assets. Always on (GATE_NONE), except "beans",
+## "Granades!" and "fart" (Interactions Effects toggles GATE_BEANS /
+## GATE_GRENADES / GATE_FART, default on).
 var reward_effects: RSEffects
 ## The Cheer! reward. Its title is a setting (cheer_reward_title()), so it is a
-## single entry matched after reward_effects rather than a table key.
+## single entry matched after reward_effects rather than a table key. Gate
+## GATE_CHEER (default on).
 var _cheer_effect: RSEffects.Entry
 ## Kevin's channel-specific channel-point rewards (OBS sources, named streamers,
 ## Windows paths, local_res assets). Gate KEVIN; matched after Cheer!.
 var kevin_reward_effects: RSEffects
-## Custom Power-ups by title (relay only). Gate KEVIN, except "Turn Stream
-## Off" (own gate turn_stream_off_power_up_enabled, default off).
+## Custom Power-ups by title (relay only). Each mapped title has its own gate
+## (default off): GATE_MULLION_BEANZ_POWER_UP, GATE_JUMPSCARE,
+## GATE_TURN_STREAM_OFF_POWER_UP. Default gate KEVIN (unmapped titles).
 var power_up_effects: RSEffects
 ## Twitch Extension Bits products by SKU (relay only). The public catalog
-## (GENERIC_EXTENSION_SKUS) is generic: default gate NONE, so it works with
-## kevin_channel_extras off. A channel-specific SKU must be added with gate
+## (GENERIC_EXTENSION_SKUS) is generic: default gate NONE and each SKU behind
+## its Interactions toggle (GENERIC_EXTENSION_SKU_GATES), so it never needs
+## kevin_channel_extras. A channel-specific SKU must be added with gate
 ## RSEffects.GATE_KEVIN explicitly. Never an SKU for Turn Stream Off (Power-up
 ## only).
 var extension_effects: RSEffects
@@ -298,16 +335,19 @@ func start():
 # RSEffects.GATE_KEVIN.
 func _build_effects() -> void:
 	var r := RSEffects.new(RSEffects.GATE_NONE)
-	r.add("beans", func(_u, d): beans(d.username))
+	# beans, Granades! and fart are behind their Interactions "Effects" toggles
+	# (default on); the other generic rewards are always on.
+	r.add("beans", func(_u, d): beans(d.username), false, GATE_BEANS)
 	r.add("Give advice", give_advice, true)
 	r.add("Get advice", func(_u, d): get_advice(d))
 	r.add("Force raid a random streamer", func(u, d): RS.alert_scene.wheel_of_random_raid(u, d.user_input))
 	r.add("Change Stream Title", change_stream_title, true)
-	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade())
-	r.add("fart", func(_u, _d): play_fart())
+	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade(), false, GATE_GRENADES)
+	r.add("fart", func(_u, _d): play_fart(), false, GATE_FART)
 	reward_effects = r
 
-	_cheer_effect = RSEffects.Entry.new(CHEER_REWARD_TITLE, func(_u, _d): cheer())
+	# Behind the "Cheer" Effects toggle (default on).
+	_cheer_effect = RSEffects.Entry.new(CHEER_REWARD_TITLE, func(_u, _d): cheer(), GATE_CHEER)
 
 	var k := RSEffects.new(RSEffects.GATE_KEVIN)
 	k.add("open useless website", func(_u, _d): open_useless_website())
@@ -323,16 +363,20 @@ func _build_effects() -> void:
 	kevin_reward_effects = k
 
 	# Power-ups and SKUs are paid (true): they may queue, never age-skip.
+	# The table's default gate stays KEVIN, so an unmapped title is ignored while
+	# the extras are off; every mapped Power-up has its own toggle (default off).
 	var p := RSEffects.new(RSEffects.GATE_KEVIN, true)
-	# Test power-up: same behavior as the "!b 69" chat command, 11 times over.
+	# Same behavior as the "!b 69" chat command, 11 times over. Own toggle
+	# (mullion_beanz_power_up_enabled), not kevin_channel_extras.
 	# Paid entries are added with _add_paid: label = the banner's "<name> unleashed
 	# <label>!", credited when the effect starts (see _thanks_first).
-	_add_paid(p, RSThanks.KIND_POWER_UP, "A mullion beanz", "mullion beanz", func(_u, _d): _mullion_beanz())
-	# Awaited by jumpscare_queue: returns once the scare is hidden.
-	_add_paid(p, RSThanks.KIND_POWER_UP, "jumpscare", "a jumpscare", func(_u, _d): await jumpscare_woman())
-	p.use_queue("jumpscare", jumpscare_queue)
+	_add_paid(p, RSThanks.KIND_POWER_UP, MULLION_BEANZ_POWER_UP, "mullion beanz", func(_u, _d): _mullion_beanz(), GATE_MULLION_BEANZ_POWER_UP)
+	# Awaited by jumpscare_queue: returns once the scare is hidden. Toggle
+	# jumpscare_enabled, shared with the jumpscare_woman SKU below.
+	_add_paid(p, RSThanks.KIND_POWER_UP, JUMPSCARE_POWER_UP, "a jumpscare", func(_u, _d): await jumpscare_woman(), GATE_JUMPSCARE)
+	p.use_queue(JUMPSCARE_POWER_UP, jumpscare_queue)
 	# Watchdog only: a scare abandoned while showing is hidden so the next one plays.
-	p.set_abort("jumpscare", abort_jumpscare)
+	p.set_abort(JUMPSCARE_POWER_UP, abort_jumpscare)
 	# Turn Stream Off: own gate (default off), not kevin_channel_extras. Fresh
 	# live events only: on_power_up checks turn_stream_off_stale_reason before
 	# running it.
@@ -340,23 +384,28 @@ func _build_effects() -> void:
 	power_up_effects = p
 
 	# Twitch Extension Bits products: the public catalog (GENERIC_EXTENSION_SKUS),
-	# generic, so the table's default gate is NONE and it works out of the box
-	# with kevin_channel_extras off. Unknown SKUs are logged as unmapped. A
+	# generic, so the table's default gate is NONE and nothing in it needs
+	# kevin_channel_extras; each SKU is behind its Interactions toggle
+	# (GENERIC_EXTENSION_SKU_GATES). Unknown SKUs are logged as unmapped. A
 	# channel-specific product would be added with gate RSEffects.GATE_KEVIN.
 	# No Turn Stream Off SKU, on purpose (Power-up only). Labels and the suggested
 	# Bits come from GENERIC_EXTENSION_SKUS.
 	var x := RSEffects.new(RSEffects.GATE_NONE, true)
 	var beans_fn := func(_u, _d): spawn_fake_beans("", null, PackedStringArray([str(EXTENSION_BEANS)]))
 	# 69 fake beans (same as the "!b 69" chat command). test_beans is the
-	# existing in-development console product.
-	_add_paid(x, RSThanks.KIND_EXTENSION, "beans", _sku_label("beans"), beans_fn)
-	_add_paid(x, RSThanks.KIND_EXTENSION, "test_beans", _sku_label("test_beans"), beans_fn)
+	# existing in-development console product. Toggle beans_effect_enabled.
+	_add_paid(x, RSThanks.KIND_EXTENSION, "beans", _sku_label("beans"), beans_fn, GENERIC_EXTENSION_SKU_GATES["beans"])
+	_add_paid(x, RSThanks.KIND_EXTENSION, "test_beans", _sku_label("test_beans"), beans_fn, GENERIC_EXTENSION_SKU_GATES["test_beans"])
 	# A handful of grenades (spawn_grenade; the physics scene caps live grenades).
+	# Toggle grenades_effect_enabled.
 	_add_paid(x, RSThanks.KIND_EXTENSION, "grenades", _sku_label("grenades"),
-		func(_u, _d): spawn_grenade("", null, PackedStringArray([str(EXTENSION_GRENADES)])))
+		func(_u, _d): spawn_grenade("", null, PackedStringArray([str(EXTENSION_GRENADES)])),
+		GENERIC_EXTENSION_SKU_GATES["grenades"])
 	# A centered scary image + a scream (see jumpscare_woman). Same queue as the
-	# jumpscare power-up, so paid scares never overlap or get swallowed.
-	_add_paid(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", _sku_label("jumpscare_woman"), func(_u, _d): await jumpscare_woman())
+	# jumpscare power-up, so paid scares never overlap or get swallowed, and the
+	# same toggle (jumpscare_enabled).
+	_add_paid(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", _sku_label("jumpscare_woman"), func(_u, _d): await jumpscare_woman(),
+		GENERIC_EXTENSION_SKU_GATES["jumpscare_woman"])
 	x.use_queue("jumpscare_woman", jumpscare_queue)
 	x.set_abort("jumpscare_woman", abort_jumpscare)
 	extension_effects = x
@@ -371,10 +420,12 @@ func add_commands() -> void:
 	_cmd("quack", RS.play_sfx.bind("quack"), "Quack!")
 	_cmd("beginning", play_beginning, "Plays \"In the beginning\".")
 	_cmd("yippee", play_yippee, "Plays \"Yippee!\".")
-	_cmd("fart", play_fart, "Plays a random fart sound")
+	# !fart and !b are behind their Effects toggles (fart / beans), checked at
+	# call time (_effect_refused), so they need no re-registration.
+	_cmd("fart", chat_fart, "Plays a random fart sound")
 	_cmd("twist_it", play_twist_it, "Plays twist it sound effect")
 
-	_cmd("b", spawn_fake_beans, "Those beans are fake!", 0, 1)
+	_cmd("b", chat_beans, "Those beans are fake!", 0, 1)
 	_cmd("n", add_name_to_scene, "Add your smol name to the stream.")
 	_cmd("shake", shake_bodies, "These beans on stream need shaking!")
 	_cmd("snow", let_it_snow, "Manadono has snow on stream, we have our snow at home!" if kevin_extras_on() else "Let it snow on stream!")
@@ -431,6 +482,38 @@ func kevin_command_names() -> PackedStringArray:
 		if is_instance_valid(cmd) and not cmd.is_queued_for_deletion():
 			out.append(cmd.command)
 	return out
+
+
+## "!b [n]": spawn_fake_beans unless the Beans toggle (beans_effect_enabled) is
+## off. Kevin's named presets ("!b vex") also need kevin_channel_extras
+## (spawn_fake_beans checks that).
+func chat_beans(
+			from_username: String = "",
+			info: TwitchCommandInfo = null,
+			args: PackedStringArray = []
+		) -> void:
+	if _effect_refused(GATE_BEANS, "!b"): return
+	spawn_fake_beans(from_username, info, args)
+
+
+## "!fart": play_fart unless the Fart toggle (fart_effect_enabled) is off.
+func chat_fart(
+			from_username: String = "",
+			info: TwitchCommandInfo = null,
+			args: PackedStringArray = []
+		) -> void:
+	if _effect_refused(GATE_FART, "!fart"): return
+	play_fart(from_username, info, args)
+
+
+## True (logged, counted in effect_toggle_refused) when a chat command must not
+## run because its Interactions toggle (`gate`, a bool on RS.settings) is off.
+func _effect_refused(gate: StringName, what: String) -> bool:
+	if RS.settings != null and RSEffects.gate_open(gate):
+		return false
+	effect_toggle_refused += 1
+	_log.i("%s ignored: %s is off" % [what, gate])
+	return true
 
 
 ## True while kevin_channel_extras is on (RSEffects.GATE_KEVIN open).
@@ -528,12 +611,14 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 	# do nothing.
 	var title: String = data.reward_title
 	var e: RSEffects.Entry = reward_effects.find(title)
-	# Generic entries are open (GATE_NONE); a closed one does nothing.
+	if e == null and title == cheer_reward_title():
+		e = _cheer_effect
+	# Generic entries are open (GATE_NONE) except beans / Granades! / fart and
+	# Cheer!, behind their Interactions "Effects" toggles; a closed one does
+	# nothing (and the title is not looked up further).
 	if e != null and not RSEffects.gate_open(e.gate):
 		_log.i("Reward '%s' ignored: %s is off" % [title, e.gate])
 		return
-	if e == null and title == cheer_reward_title():
-		e = _cheer_effect
 	if e == null and RSEffects.gate_open(kevin_reward_effects.gate_for(title)):
 		e = kevin_reward_effects.find(title)
 	if e != null:
@@ -599,9 +684,11 @@ func on_power_up(data: RSTwitchEventData):
 		_log.i("Power-up '%s' from %s: duplicate id %s (seq %d), skipped" % [data.power_up_title, data.username, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Power-up: '%s' (%d bits) from %s" % [data.power_up_title, data.bits, data.username])
-	# These titles are Kevin's channel's power-ups (table default gate KEVIN, so
-	# unmapped titles are ignored too while extras are off), plus "Turn Stream
-	# Off" with its own gate (turn_stream_off_power_up_enabled).
+	# Every mapped Power-up has its own toggle (default off), none is a Kevin
+	# extra: "A mullion beanz" (mullion_beanz_power_up_enabled), "jumpscare"
+	# (jumpscare_enabled, shared with the jumpscare_woman SKU) and "Turn Stream
+	# Off" (turn_stream_off_power_up_enabled). The table's default gate is KEVIN,
+	# so unmapped titles are ignored while the extras are off.
 	var gate: StringName = power_up_effects.gate_for(data.power_up_title)
 	if not RSEffects.gate_open(gate):
 		_log.i("Power-up '%s' ignored: %s is off" % [data.power_up_title, gate])
@@ -704,8 +791,9 @@ func on_extension_interaction(data: RSTwitchEventData):
 		_log.i("Extension SKU '%s': duplicate id %s (seq %d), skipped" % [data.product_sku, data.relay_event_id, data.relay_seq])
 		return
 	_log.i("Extension: sku='%s' (%d bits)" % [data.product_sku, data.bits])
-	# The public catalog has no gate (GATE_NONE); a channel-specific SKU added
-	# with its own gate (e.g. GATE_KEVIN) is refused here while that is off.
+	# Each catalog SKU is behind its Interactions toggle
+	# (GENERIC_EXTENSION_SKU_GATES: beans / grenades / jumpscare); a
+	# channel-specific SKU added with GATE_KEVIN is refused while that is off.
 	var gate: StringName = extension_effects.gate_for(data.product_sku)
 	if not RSEffects.gate_open(gate):
 		_log.i("Extension SKU '%s' ignored: %s is off" % [data.product_sku, gate])

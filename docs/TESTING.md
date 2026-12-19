@@ -258,13 +258,17 @@ What it adds on top of the wrapper:
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
+  the Interactions toggle lines (`config_interactions_sections`,
+  `settings_interactions_defaults`, `interactions_toggle_mullion_beanz`,
+  `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
   `config_twitch_channel_tooltip`, `config_height_lock`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
   ones.
-- Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`
-  and `custom_media_not_written` in `upgrade_preserve` and
-  `upgrade_turn_stream_off`) and the `RSBOOT missing=`
+- Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
+  `custom_media_not_written`, `effects_volume_release_preview`,
+  `interactions_toggles_default` and `interactions_toggles_saved` in
+  `upgrade_preserve` and `upgrade_turn_stream_off`) and the `RSBOOT missing=`
   decision line in the `stale_cache_*` logs, on top of `run_upgrade.sh`'s
   own checks.
 - Writes one log per step (`00-godot-version.log`, `01-isolation_check.log`,
@@ -409,7 +413,7 @@ see its README) for `upgrade_turn_stream_off`; its other user files come from
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries and no `user://custom_media/` folder exists (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Interactions toggles, not in the fixture, load with the Effects ones (`beans_effect_enabled`, `grenades_effect_enabled`, `fart_effect_enabled`, `cheer_effect_enabled`) true and the Power-up ones (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`) false although the fixture has `kevin_channel_extras = true`, the config toggles show it (`interactions_toggles_default`, also in `upgrade_turn_stream_off`), and the same holds on disk after the saves (`interactions_toggles_saved`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries and no `user://custom_media/` folder exists (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and the since-removed reward toggle `shut_down_stream_reward_enabled = true` (now a retired key); the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the retired reward key loads without error, is not migrated and has no config toggle, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); the retired-key checks (`retired_key_in_fixture`, `retired_key_gone`, `retired_keys_dropped_*`) cover `shut_down_stream_reward_enabled` here; after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. The wrapper also greps the saved file for the new key and the three OBS lines, and that the old key and the retired reward key are gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
@@ -839,7 +843,8 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
 - `kevin_extras_off` then fires the gated triggers with the extras off: the
   `theyagich` `wb!` chat trigger, the rewards `Beer Nye!`, `smoke chirp` and
   `Shut down stream` (a retired title that does nothing now, see Turn Stream
-  Off below) and the `jumpscare` power-up. It checks that nothing spawns, shows,
+  Off below) and the `jumpscare` power-up (no longer a Kevin extra: silent
+  because its own Jumpscare toggle is off by default too). It checks that nothing spawns, shows,
   plays or queues an alert. It also checks that the generic `fart` reward
   still plays. The `kiwi` trigger is deliberately not fired (it would open a
   browser). The Extension SKUs are no longer fired here: they are the generic
@@ -849,7 +854,9 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   required lines of step 3 in `tests/verify_isolation.sh`):
   - `extension_catalog_generic`: every SKU in
     `RSCustom.GENERIC_EXTENSION_SKUS` has a paid entry in `extension_effects`
-    with gate none, no cooldown / age limit, its catalog label (label and
+    gated by its Interactions toggle (`GENERIC_EXTENSION_SKU_GATES`, never
+    `GATE_KEVIN`; the Jumpscare toggle is turned on for this function and its
+    default, off, checked), no cooldown / age limit, its catalog label (label and
     banner text without buy / spend / purchase / donate) and a suggested price
     of 30-50 Bits; `jumpscare_woman` is on `jumpscare_queue` with its abort
     hook; the table's default gate is none; any SKU outside the catalog must
@@ -862,9 +869,10 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     duplicate. Banners (shortened to 0.1 s) read exactly `A viewer unleashed
     beans!` x2, `... grenades!`, `... a jumpscare!` x2, with no paying verb,
     no "bits" and no price.
-  - `kevin_extras_gated_skus`: the `jumpscare` and `A mullion beanz`
-    power-ups and Kevin's reward titles keep gate `GATE_KEVIN`, and the two
-    power-ups sent as relay frames neither scare nor credit; no extension key
+  - `kevin_extras_gated_skus`: Kevin's reward titles keep gate `GATE_KEVIN`;
+    the `jumpscare` and `A mullion beanz` power-ups are on their own toggles
+    (`jumpscare_enabled`, `mullion_beanz_power_up_enabled`, not KEVIN), and with
+    those off the two sent as relay frames neither scare nor credit; no extension key
     mentions Turn Stream Off / Shut down stream, and SKU frames
     `turn_stream_off`, `Turn Stream Off` and `Shut down stream` start no
     countdown and credit nothing.
@@ -896,10 +904,45 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   - `kevin_extras_generic_commands`: with the extras off, `!discord` with a
     configured invite posts it, `!knock` and `!d` play, `!b 2` spawns beans,
     `!snow` snows with no chat line, every `GENERIC_EXTENSION_SKUS` entry is
-    ungated, and none of it counts as a Kevin refusal.
+    gated only by its Interactions toggle (never `GATE_KEVIN`), and none of it
+    counts as a Kevin refusal.
+- Interactions toggles, right after those (all required lines of step 3 in
+  `tests/verify_isolation.sh`; thanks banners off, settings restored after).
+  Rewards, Power-ups and SKUs are sent through the real handlers with their
+  entry's `run` swapped for a counter (restored after), so the gate checks run
+  without the heavy effects; `!b 2` / `!fart` and the jumpscares run for real:
+  - `interactions_toggle_mullion_beanz`: the `A mullion beanz` Power-up is on
+    gate `mullion_beanz_power_up_enabled` (not KEVIN); refused with the toggle
+    off and the extras ON, runs with the toggle on and the extras OFF.
+  - `interactions_toggle_jumpscare`: the `jumpscare` Power-up **and** the
+    `jumpscare_woman` SKU are both on gate `jumpscare_enabled` (not KEVIN);
+    with it off (extras ON) neither shows the scare nor adds a
+    `jumpscare_queue` run; with it on (extras OFF) each shows the real scare
+    (0.2 s), one queue run each.
+  - `interactions_toggle_beans`: the `beans` reward and the `beans` /
+    `test_beans` SKUs on gate `beans_effect_enabled`: none runs while off, each
+    once while on; `!b 2` (`RSCustom.chat_beans`) spawns nothing and counts one
+    `effect_toggle_refused` while off, spawns 2 while on.
+  - `interactions_toggle_grenades`: the `Granades!` reward and the `grenades`
+    SKU on gate `grenades_effect_enabled`, off / on.
+  - `interactions_toggle_fart`: the `fart` reward on gate
+    `fart_effect_enabled`, off / on; `!fart` (`chat_fart`) silent and counted
+    while off, plays while on.
+  - `interactions_toggle_cheer`: the Cheer! reward (`cheer_reward_title()`) on
+    gate `cheer_effect_enabled`, off / on.
+- Config and settings side (before `config_shown_once`, so a resize would
+  fail it): `config_interactions_sections` checks the three captions
+  (Power-ups, Effects, Channel Extras; `RSConfigHeader`), their order, the two
+  two-column grids, every toggle showing its default (Power-ups off, Effects
+  on) and writing its key, the Interactions tab fitting its page, and no
+  window resize; `settings_interactions_defaults` loads a `settings.tres`
+  without the keys (with `kevin_channel_extras = true`): Power-ups off,
+  Effects on, nothing migrated, the same after a re-save.
 - `menu_beans`, `reward_beans`, `cmd_fake_beans`, `reward_cheer` and
   `relay_extension_test_beans` also run with the extras off. `_run` then sets
-  `RS.settings.kevin_channel_extras = true` (in memory only). Every later
+  `RS.settings.kevin_channel_extras = true`, `jumpscare_enabled = true` and
+  `mullion_beanz_power_up_enabled = true` (in memory only; the two Power-ups
+  are not Kevin extras any more). Every later
   check, including the
   jumpscare, `reward_smoke_chirp`, `reward_beer_nye` and
   `turn_stream_off_alert` (which turns on the Power-up toggle,

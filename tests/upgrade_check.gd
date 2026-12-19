@@ -19,6 +19,12 @@
 #               custom_media_copyright_agreed / custom_media_entries (M5),
 #               absent from the fixture, load as false / empty, and no
 #               user://custom_media/ folder is created (custom_media_defaults).
+#               The Interactions tab toggles, absent from the fixture, load with
+#               the Effects toggles (beans / grenades / fart / cheer) on and the
+#               Power-up toggles ("A mullion beanz", Jumpscare) off although the
+#               fixture has kevin_channel_extras = true, the config toggles show
+#               it, and the saves keep it (interactions_toggles_default /
+#               interactions_toggles_saved; also in turn_stream_off_migrate).
 #               effects_volume_percent, absent from the fixture, loads as 100
 #               (slider 100 %, Effects bus at 0 dB); the slider is then dragged
 #               to RESTART_EFFECTS_VOLUME (one preview sound on release, none
@@ -201,6 +207,55 @@ func _run(started: Array) -> void:
 	_finish()
 
 
+## Interactions tab toggles (RSSettings): Effects on by default, Power-ups off.
+const INTERACTIONS_EFFECT_KEYS: Array[String] = ["beans_effect_enabled", "grenades_effect_enabled",
+	"fart_effect_enabled", "cheer_effect_enabled"]
+const INTERACTIONS_POWER_UP_KEYS: Array[String] = ["mullion_beanz_power_up_enabled", "jumpscare_enabled"]
+
+
+## True when `r` holds the Interactions defaults (none of the keys in the
+## fixture, Effects true, Power-ups false, kevin_channel_extras as in the
+## fixture) and, with a config window `wc`, its toggles show them.
+func _interactions_defaults_ok(r: RSSettings, wc: RSWinConfig, expected: Dictionary) -> bool:
+	if r == null:
+		return false
+	for key: String in INTERACTIONS_EFFECT_KEYS + INTERACTIONS_POWER_UP_KEYS:
+		if expected.has(key):
+			return false
+	for key: String in INTERACTIONS_EFFECT_KEYS:
+		if r.get(key) != true:
+			return false
+	for key: String in INTERACTIONS_POWER_UP_KEYS:
+		if r.get(key) != false:
+			return false
+	if r.kevin_channel_extras != (expected.get("kevin_channel_extras", false) == true):
+		return false
+	if wc != null:
+		var toggles: Dictionary = wc.interactions_toggles()
+		for key: String in INTERACTIONS_EFFECT_KEYS + INTERACTIONS_POWER_UP_KEYS:
+			var ck: CheckButton = toggles.get(StringName(key), null)
+			if ck == null or ck.button_pressed != (r.get(key) == true):
+				return false
+		if wc.ck_kevin_channel_extras.button_pressed != r.kevin_channel_extras:
+			return false
+	return true
+
+
+## "key=value ..." for the Interactions toggles (booleans only, no secrets).
+func _interactions_state(r: RSSettings, wc: RSWinConfig) -> String:
+	if r == null:
+		return "<not loaded>"
+	var parts: PackedStringArray = []
+	for key: String in INTERACTIONS_EFFECT_KEYS + INTERACTIONS_POWER_UP_KEYS + ["kevin_channel_extras"]:
+		parts.append("%s=%s" % [key, r.get(key)])
+	if wc != null:
+		var toggles: Dictionary = wc.interactions_toggles()
+		for key: String in INTERACTIONS_EFFECT_KEYS + INTERACTIONS_POWER_UP_KEYS:
+			var ck: CheckButton = toggles.get(StringName(key), null)
+			parts.append("toggle_%s=%s" % [key, ck.button_pressed if ck != null else "missing"])
+	return " ".join(parts)
+
+
 func _check_preserve() -> void:
 	var fixture := _fixture_values()
 	var migrate: bool = _case == "turn_stream_off_migrate"
@@ -318,6 +373,15 @@ func _check_preserve() -> void:
 		_report("turn_stream_off_defaults", tso_off and obs_fields and obs_idle,
 			"toggles_off=%s obs_fields_shown=%s obs_not_connected=%s" % [tso_off, obs_fields, obs_idle])
 
+	# The Interactions tab toggles are newer than both fixture formats and not in
+	# them: the Effects toggles (beans / grenades / fart / cheer) load ON, so an
+	# upgraded install keeps those effects, and the Power-up toggles ("A mullion
+	# beanz", Jumpscare) load OFF even though the fixture has
+	# kevin_channel_extras = true (they are not Kevin extras any more; nothing
+	# is copied from the extras, nothing migrated). The config toggles show it.
+	_report("interactions_toggles_default", _interactions_defaults_ok(RS.settings, wc, expected),
+		"%s" % _interactions_state(RS.settings, wc))
+
 	var path := RSSettings.get_settings_filepath()
 	var saves0: int = loader.settings_saves_ok
 	# Real debounced save, through a UI handler. thanks_min_bits is newer than
@@ -408,6 +472,10 @@ func _check_preserve() -> void:
 		var tso_disk: bool = after_discord != null and after_discord.turn_stream_off_power_up_enabled == false
 		_report("turn_stream_off_saved_off", tso_disk, "toggle off on disk after the saves=%s" % tso_disk)
 	_report("retired_keys_dropped_discord", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
+	# The rewritten file still has the Interactions defaults (Effects on,
+	# Power-ups off) and kevin_channel_extras as the fixture had it.
+	_report("interactions_toggles_saved", _interactions_defaults_ok(after_discord, null, expected),
+		"on disk after the saves: %s" % _interactions_state(after_discord, null))
 	# After all three saves the banner position read back from disk is still
 	# bottom_center (written or left at its default, either way the same place).
 	var pos_on_disk: String = after_discord.thanks_position if after_discord != null else "<not loaded>"
