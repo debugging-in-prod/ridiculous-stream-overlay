@@ -2249,10 +2249,14 @@ func _take_twitch_credentials() -> bool:
 #   line says why; RSCustomMedia refuses imports without it as well.
 # - "Add sound" (.wav/.ogg/.mp3) / "Add video" (.ogv) open a FileDialog on the
 #   whole file system (ACCESS_FILESYSTEM, the OS dialog when there is one).
-#   The picked file is copied into user://custom_media/ on this PC
-#   (RS.custom_media.import_file, which saves the settings); nothing is
-#   uploaded. The optional name field names it (blank = the file name); that
-#   name is also the channel-point reward title that plays it.
+#   The picked file is copied into the media folder on this PC (custom_media/
+#   in the data folder; RS.custom_media.import_file_async, which saves the
+#   settings); nothing is uploaded. The copy runs in the background, so a
+#   large video doesn't freeze the window: the status line says "Copying ..."
+#   and both Add buttons stay disabled until it is done (also while the store
+#   moves old media into the data folder at startup). The optional name field
+#   names it (blank = the file name); that name is also the channel-point
+#   reward title that plays it.
 # - The ffmpeg command for converting other video is shown, selectable.
 # - One row per item: its name, Preview (plays it now; videos only once the
 #   overlay is started, since the overlay draws nothing before Start) and
@@ -2266,6 +2270,8 @@ const CUSTOM_MEDIA_DRAWER_OPEN_TEXT := "- Custom sounds & videos"
 const CUSTOM_MEDIA_AGREE_TEXT := "I won't breach copyright"
 const CUSTOM_MEDIA_AGREEMENT := "By ticking this, I confirm that every sound and video I add is my own or that I have permission to use it on stream, and that adding it breaches no one's copyright. Added files stay on this PC and are never uploaded."
 const CUSTOM_MEDIA_GATE_HINT := "Tick the copyright agreement above to add sounds and videos."
+const CUSTOM_MEDIA_MOVING_HINT := "Moving your sounds and videos into the data folder..."
+const CUSTOM_MEDIA_BUSY_TOOLTIP := "Wait until the current copy is done."
 const CUSTOM_MEDIA_FORMATS_HINT := "Plays .wav, .ogg and .mp3 sounds and .ogv (Ogg Theora) videos. Convert other videos with ffmpeg:"
 const CUSTOM_MEDIA_TRIGGER_HINT := "A channel-point reward named exactly like an item plays it."
 const CUSTOM_MEDIA_AUDIO_FILTER := "*.wav, *.ogg, *.mp3 ; Sounds (.wav, .ogg, .mp3)"
@@ -2381,6 +2387,15 @@ func _build_custom_media_controls() -> void:
 	# Video previews become available at Start.
 	if not RS.overlay_activated.is_connected(refresh_custom_media_list):
 		RS.overlay_activated.connect(refresh_custom_media_list)
+	# Background copies / the startup move: Add buttons off while one runs.
+	var store := custom_media_store()
+	if store != null and not store.busy_changed.is_connected(_on_custom_media_busy_changed):
+		store.busy_changed.connect(_on_custom_media_busy_changed)
+
+
+func _on_custom_media_busy_changed(_busy: bool) -> void:
+	_refresh_custom_media_gate()
+	refresh_custom_media_list()
 
 
 func _custom_media_wrap_label(node_name: StringName, text: String) -> Label:
@@ -2445,13 +2460,21 @@ func _refresh_custom_media_gate() -> void:
 	if btn_custom_media_add_audio == null:
 		return
 	var allowed: bool = is_custom_media_add_allowed()
-	btn_custom_media_add_audio.disabled = not allowed
-	btn_custom_media_add_video.disabled = not allowed
-	btn_custom_media_add_audio.tooltip_text = "Pick a .wav, .ogg or .mp3 file to copy into the overlay's media folder." if allowed else CUSTOM_MEDIA_GATE_HINT
-	btn_custom_media_add_video.tooltip_text = "Pick an .ogv (Ogg Theora) video to copy into the overlay's media folder." if allowed else CUSTOM_MEDIA_GATE_HINT
+	var store := custom_media_store()
+	var busy: bool = store != null and store.is_busy()
+	btn_custom_media_add_audio.disabled = not allowed or busy
+	btn_custom_media_add_video.disabled = not allowed or busy
+	btn_custom_media_add_audio.tooltip_text = CUSTOM_MEDIA_GATE_HINT if not allowed else (CUSTOM_MEDIA_BUSY_TOOLTIP if busy \
+		else "Pick a .wav, .ogg or .mp3 file to copy into the overlay's media folder.")
+	btn_custom_media_add_video.tooltip_text = CUSTOM_MEDIA_GATE_HINT if not allowed else (CUSTOM_MEDIA_BUSY_TOOLTIP if busy \
+		else "Pick an .ogv (Ogg Theora) video to copy into the overlay's media folder.")
+	var moving: bool = busy and store.busy_job() == CustomMediaStore.JOB_MIGRATE
 	if not allowed and custom_media_status_text.is_empty():
 		_show_custom_media_status(CUSTOM_MEDIA_GATE_HINT, true)
-	elif allowed and lb_custom_media_status.text == CUSTOM_MEDIA_GATE_HINT and custom_media_status_text.is_empty():
+	elif allowed and moving and custom_media_status_text.is_empty():
+		_show_custom_media_status(CUSTOM_MEDIA_MOVING_HINT, false)
+	elif allowed and lb_custom_media_status.text in [CUSTOM_MEDIA_GATE_HINT, CUSTOM_MEDIA_MOVING_HINT] \
+			and custom_media_status_text.is_empty():
 		_show_custom_media_status("", false)
 
 
@@ -2480,6 +2503,8 @@ func open_custom_media_picker(kind: String) -> bool:
 	if not is_custom_media_add_allowed():
 		set_custom_media_status(CUSTOM_MEDIA_GATE_HINT, true)
 		return false
+	if custom_media_store().is_busy():
+		return false # the Add buttons are disabled meanwhile; the status says why
 	custom_media_picker_kind = kind
 	var filters := PackedStringArray([CUSTOM_MEDIA_VIDEO_FILTER if kind == CustomMediaStore.KIND_VIDEO else CUSTOM_MEDIA_AUDIO_FILTER])
 	if custom_media_picker_hook.is_valid():
@@ -2510,26 +2535,37 @@ func _custom_media_dialog() -> FileDialog:
 
 ## The picker's file_selected. Ignored while this window is hidden: closing the
 ## config window while the native file picker is still open must not import
-## (or save) the file picked afterwards.
+## (or save) the file picked afterwards. A coroutine (tests await it): returns
+## once the import is done.
 func _on_custom_media_file_selected(path: String) -> void:
 	if not visible:
 		custom_media_picks_ignored += 1
 		print("RSWinConfig: custom media pick ignored, the config window is closed")
 		return
-	import_custom_media(path)
+	await import_custom_media(path)
 
 
 ## Copies the file at `path` into the media folder (named from the name field,
-## blank = the file name), refreshes the list and shows the result. Returns the
-## store's result.
+## blank = the file name) in the background, refreshes the list and shows the
+## result. A coroutine: `var r: Dictionary = await import_custom_media(path)`
+## gives the store's result. While the copy runs the status line says so and
+## the window stays usable (RSCustomMedia.import_file_async).
 func import_custom_media(path: String) -> Dictionary:
 	var store := custom_media_store()
-	var r: Dictionary = store.import_file(path, ln_custom_media_name.text if ln_custom_media_name != null else "")
+	var display_name: String = ln_custom_media_name.text if ln_custom_media_name != null else ""
+	if store.is_busy():
+		var busy_r: Dictionary = await store.import_file_async(path, display_name) # refused: code busy
+		set_custom_media_status(str(busy_r.error), true)
+		return busy_r
+	set_custom_media_status("Copying %s..." % path.get_file(), false)
+	var r: Dictionary = await store.import_file_async(path, display_name)
 	if r.ok:
-		ln_custom_media_name.text = ""
+		if ln_custom_media_name != null and ln_custom_media_name.text == display_name:
+			ln_custom_media_name.text = ""
 		set_custom_media_status("Added %s '%s'." % [_custom_media_kind_word(str(r.entry.kind)), str(r.entry.name)], false)
 	else:
 		set_custom_media_status(str(r.error), true)
+	_refresh_custom_media_gate()
 	refresh_custom_media_list()
 	return r
 

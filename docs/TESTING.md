@@ -255,6 +255,10 @@ What it adds on top of the wrapper:
   `custom_media_formats_load`, `custom_media_unsupported_ffmpeg_hint`,
   `custom_media_path_guard`, `custom_media_persist_remove`,
   `config_custom_media_drawer`, `custom_media_persist_failure`,
+  `custom_media_root_follows_data_dir`, `custom_media_migration_move`,
+  `custom_media_migration_collision`, `custom_media_migration_interrupted`,
+  `custom_media_migration_rerun`, `custom_media_migration_fallback`,
+  `custom_media_async_import`,
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
@@ -264,12 +268,14 @@ What it adds on top of the wrapper:
   lines (`config_diagnostics`, `diagnostics_off_sends_nothing`,
   `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
   `diagnostics_startup_on`, `diagnostics_no_token`, `diagnostics_endpoint`,
-  `diagnostics_sanitize`, `diagnostics_word_names`, `diagnostics_no_logs`,
-  `diagnostics_http_status`, `settings_share_diagnostics_default`),
+  `diagnostics_sanitize`, `diagnostics_name_boundaries`, `diagnostics_word_names`,
+  `diagnostics_no_logs`, `diagnostics_http_status`,
+  `settings_share_diagnostics_default`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
-  `config_twitch_channel_tooltip`, `config_height_lock`) and
-  `config_shown_once OK resized_while_shown=[]` next to the earlier required
-  ones.
+  `config_twitch_channel_tooltip`, `config_height_lock`),
+  `config_shown_once OK resized_while_shown=[]` and the paid ledger's
+  unreadable-file rename (`paid_ledger_bad_preserved`) next to the earlier
+  required ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
   `interactions_toggles_default`, `interactions_toggles_saved`,
@@ -419,7 +425,7 @@ see its README) for `upgrade_turn_stream_off`; its other user files come from
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Interactions toggles, not in the fixture, load with the Effects ones (`beans_effect_enabled`, `grenades_effect_enabled`, `fart_effect_enabled`, `cheer_effect_enabled`) true and the Power-up ones (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`) false although the fixture has `kevin_channel_extras = true`, the config toggles show it (`interactions_toggles_default`, also in `upgrade_turn_stream_off`), and the same holds on disk after the saves (`interactions_toggles_saved`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries and no `user://custom_media/` folder exists (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Interactions toggles, not in the fixture, load with the Effects ones (`beans_effect_enabled`, `grenades_effect_enabled`, `fart_effect_enabled`, `cheer_effect_enabled`) true and the Power-up ones (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`) false although the fixture has `kevin_channel_extras = true`, the config toggles show it (`interactions_toggles_default`, also in `upgrade_turn_stream_off`), and the same holds on disk after the saves (`interactions_toggles_saved`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries, no `user://custom_media/` folder and no `custom_media/` folder in the fixture's data folder exists, and `RS.custom_media` uses `custom_media/` in the data folder from `settings.ini` with no legacy folder and no background move (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and the since-removed reward toggle `shut_down_stream_reward_enabled = true` (now a retired key); the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the retired reward key loads without error, is not migrated and has no config toggle, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); the retired-key checks (`retired_key_in_fixture`, `retired_key_gone`, `retired_keys_dropped_*`) cover `shut_down_stream_reward_enabled` here; after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. The wrapper also greps the saved file for the new key and the three OBS lines, and that the old key and the retired reward key are gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
@@ -668,6 +674,11 @@ data.
   re-send of it is still a duplicate, while `RS.custom.cheer_seen` holds
   exactly `RSEffects.PAID_SEEN_CAP` (256) with its oldest ids evicted (fields
   appended after the original ones).
+- `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
+  bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
+  without an id always count. The counted ids are saved with the summary
+  (`counted_cheer_ids`) and come back on load; an older summary without the
+  key loads with none.
 - `relay_power_up_jumpscare` / `relay_extension_jumpscare_woman` (extras on;
   the SKU doesn't need them)
   each send one frame and wait for the face to show (1 s) and hide (2.5 s).
@@ -682,9 +693,9 @@ data.
   (never overlapping), the scream is stopped at each hide, and each hide ->
   next show is at least `RSCustom.JUMPSCARE_GAP_S` (the real gap is that plus
   the 0.05 s audio lead, which absorbs the one-frame polling slack). A burst of
-  `JUMPSCARE_QUEUE_CAP` + 2 alternating kinds leaves exactly the cap waiting,
-  drops one (`jumpscare_queue.dropped` + 1), and then plays cap + 1 shows with
-  the same gap and alternation rules.
+  `JUMPSCARE_QUEUE_CAP` + 2 alternating kinds drops nothing (paid): one runs,
+  cap + 1 wait (`jumpscare_queue.over_cap` + 1, `dropped` unchanged), and all
+  cap + 2 play with the same gap and alternation rules.
 - `effect_cooldown` (extras on): every shipped entry (and Cheer!) has
   `cooldown_s` 0. A probe entry with `cooldown_s` 1 on a fresh non-paid
   `RSEffects` table (paid entries refuse a cooldown), called through
@@ -699,14 +710,41 @@ data.
   `use_queue` and set directly; it stays 0 and the expected "max_age_s
   refused" errors are consumed by the check, any other error fails it), and a
   trigger that waited 0.8 s still runs (`stale` 0).
-- `paid_drop_forget` (extras on): shows shortened to 0.2 s. A burst of
-  `JUMPSCARE_QUEUE_CAP` + 2 power-up jumpscares with distinct ids: one is
-  dropped (`jumpscare_queue.dropped` + 1, `RS.custom.paid_released` + 1); its
-  `power_up:<id>` key is not in `RS.custom.paid_seen` while the played and
-  queued ones are; `jumpscare_queue.last_dropped_desc` (the drop warning text)
-  names the buyer's display name, the event id and the seq. After the queue
-  drains, re-sending the dropped id (fresh seq) shows the face and runs once
-  more without counting a duplicate; a further re-send is a duplicate.
+- `paid_over_cap_kept` (extras on): shows shortened to 0.2 s. A burst of
+  `JUMPSCARE_QUEUE_CAP` + 2 power-up jumpscares with distinct ids: one runs and
+  cap + 1 wait; nothing is dropped (`jumpscare_queue.dropped` and
+  `RS.custom.paid_released` unchanged, `jumpscare_queue.over_cap` + 1), every
+  id stays in `RS.custom.paid_seen` and every scare plays. Re-sending the last
+  one afterwards is a duplicate (`paid_duplicates` + 1) and plays nothing.
+- `paid_ledger_file`: `RSPaidLedger.read_file` / `write_file` on temp paths in
+  the throwaway data dir. Missing, garbage, truncated or non-object main ->
+  empty (warning, no error); a valid main -> its content; a complete tmp next
+  to it wins (newest write), a truncated tmp is ignored; malformed parts are
+  dropped. A write parses back the same and leaves no tmp, also over an
+  existing file (the Windows remove-then-rename path). An event survives the
+  JSON round trip (`RSTwitchEventData.to_persist_dict` / `from_persist_dict`,
+  ints stay ints, `relay_replay` set on the way back).
+- `paid_ledger_bad_preserved` (required by `tests/verify_isolation.sh` step
+  03): an unreadable main ledger is renamed, never overwritten. Corrupt main
+  with no tmp: reads empty, the main is renamed to `<main>.bad` with its bytes
+  unchanged, and a following `write_file` makes a new valid main without
+  touching the `.bad`. A second corrupt main goes to `<main>.bad.1` (the
+  `.bad` is kept); a corrupt main next to a truncated tmp is still renamed
+  (`.bad.2`). A corrupt main next to a complete tmp (the tmp is used), a
+  missing main and a valid main rename nothing. Linux/macOS only: a main with
+  permissions 0 (can't be opened) is moved to the next free name with its bytes
+  intact; skipped on Windows or when the open still works (e.g. as root).
+- `paid_ledger_restart`: `RS.custom` pointed at temp ledger paths. A
+  power-up's id is in the ledger file when its effect starts (a probe entry
+  reads the file from inside its run) and a cheer's id right after
+  `on_cheered`; a fresh `RSCustom` loading that file skips both re-deliveries
+  as duplicates and runs nothing. With one scare showing and two waiting, the
+  file lists exactly the two waiting ones in order; once the queue drains it
+  lists none. A fresh `RSCustom` loading the saved list restores both into its
+  `jumpscare_queue` in their old order with `relay_replay` set
+  (`paid_restored` 2); the first starts at once and the file then lists only
+  the second, then none; a re-send of a restored id is a duplicate. A corrupt
+  ledger loads empty and is rewritten valid.
 - `effect_queue_watchdog`: probe queue (watchdog 0.5 s, gap 0.1 s) not wired
   to any handler. An effect that awaits a signal that never fires is abandoned
   after ~0.5 s (the next entry starts 0.5-1.5 s after it, `timeouts` 1, one
@@ -1597,7 +1635,8 @@ source folder and imported by absolute path.
 
 - `custom_media_agreement_gate`: `RS.settings` starts with
   `custom_media_copyright_agreed = false` and no entries, `RS.custom_media`
-  saves through `RS.save_settings`, `user://custom_media/` does not exist after
+  saves through `RS.save_settings` and uses `user://custom_media/` (the smoke
+  run has no custom data folder), that folder does not exist after
   launch, and `RS.custom_media.import_file` refuses (`not_agreed`, folder still
   absent). A scratch store refuses until the agreement is true (message names
   the copyright agreement, nothing copied, registry empty), then accepts.
@@ -1648,7 +1687,8 @@ source folder and imported by absolute path.
   audio filter (`*.wav, *.ogg, *.mp3`) or the video filter (`*.ogv`) (test
   hook instead of the dialog), the dialog is an open-file dialog with
   `ACCESS_FILESYSTEM`, the ffmpeg command is shown verbatim. Adding the `.ogg`
-  and `.ogv` fixtures (as `file_selected` would) adds two rows with Preview /
+  and `.ogv` fixtures (as `file_selected` would; awaited, since the drawer
+  copies in the background) adds two rows with Preview /
   Remove (name field used, then cleared; green status); an `.mp4` is refused
   with a red status holding the ffmpeg command. Removing both deletes the
   copies and shows "No sounds or videos added yet." Through all of it the
@@ -1663,6 +1703,67 @@ source folder and imported by absolute path.
   (`RSLoader.settings_save_block_reason`, the expected `push_error` dropped)
   imports nothing, `RS.settings` is unchanged and the drawer shows the error
   in red.
+
+### Custom media data folder, migration and background copy
+
+Right after `custom_media_persist_failure`, on scratch `RSSettings` and scratch
+folders in the smoke data dir: `user://smoke_cm_legacy` stands in for an older
+version's `user://custom_media/`, `user://smoke_cm_data` for a custom data
+folder (its media folder `user://smoke_cm_data/custom_media`). All removed
+afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
+
+- `custom_media_root_follows_data_dir`: `RSCustomMedia.root_for_data_dir`
+  gives `user://custom_media/` for the user data dir (with or without a
+  trailing `/`) or a blank one, and `<data_dir>/custom_media` for a custom
+  data folder; `RS.custom_media` uses the folder for `RSSettings.data_dir`
+  with no legacy folder and nothing running. No custom data folder
+  (`use_data_dir(<user data dir>)`): no legacy folder, `start_migration` /
+  `migrate_now` do nothing. A custom one: root inside it, the old folder as
+  `legacy_root`, nothing created; with no old media `start_migration` starts
+  no thread, clears `legacy_root` and creates no folder.
+- `custom_media_migration_move`: a `.wav` and an `.ogv` in the registry and an
+  unrelated `notes.txt` in the old folder; the entries play from the old folder
+  before. `migrate_now`: state `done`, both in the new folder byte-identical,
+  gone from the old one, `notes.txt` untouched, no `.part`, registry and other
+  settings unchanged and not saved, entries resolve into the new folder and
+  play, and a new import lands in the new folder.
+- `custom_media_migration_collision`: same name, other bytes. A registry file
+  (`a.wav`): with a failing save the entry is rolled back, the old `a.wav`
+  stays and plays from the old folder, the verified `a_2.wav` copy is kept
+  but unused (a recovered `settings.tmp.tres` may point at it), state
+  `partial`; with a working save that copy is reused (no `a_3.wav`) and the
+  entry is renamed to `a_2.wav` (saved),
+  the new folder's `a.wav` keeps its bytes and the old `a.wav` is deleted. An
+  unregistered file (`b.mp3`) is kept as `b_2.mp3`. Same bytes in both
+  (`c.ogg`, an earlier interrupted run): the old copy is dropped. The empty old
+  folder is removed.
+- `custom_media_migration_interrupted`: a stale `x.wav.part` in the new folder
+  is removed first; a copy that fails part-way (`copy_fault_after_bytes`, as a
+  full disk) leaves the original byte-identical, no `x.wav` / `.part` in the
+  new folder, the entry still plays from the old folder (state `partial`)
+  while a smaller file moves; the next run moves it (state `done`).
+- `custom_media_migration_rerun`: a second run, and a fresh store as at the
+  next start, change nothing (same files, no save, no thread); the old file
+  showing up again with the same bytes is dropped, not copied as `z_2.wav`.
+- `custom_media_migration_fallback`: a media folder that can't be created
+  (its parent is a file): state `fallback`, the old folder stays the media
+  folder, the file untouched and playing, an import goes into the old folder;
+  a store with nothing to move falls back the same way at its first import.
+  No engine error is raised (the path is checked before anything is created,
+  `RSCustomMedia._make_dir_quiet`) and the blocking file is untouched. The
+  same folder spelled differently is a no-op. The same folder through a
+  symlink (only where `DirAccess.create_link` works, so usually skipped on
+  Windows) is detected by the probe file and nothing is deleted.
+- `custom_media_async_import`: `import_file_async` with small slowed chunks:
+  busy while copying (`busy_changed` true, frames keep coming), a second
+  import refused (`busy`), nothing listed yet; when done the entry is added
+  and saved once, the copy is byte-identical, no `.part`. `shutdown()`
+  mid-copy (as on quit): the `.part` existed during the copy; afterwards no
+  `.part` and no copy, registry unchanged, nothing saved, the awaiting call
+  gets `copy_failed`, and the worker's late finish adds nothing.
+
+### Custom media UI and playback (M5 Task 2, continued)
+
 - `custom_media_playback` (after `reward_beer_nye`, overlay started), with a
   scratch store set as `RS.custom_media_player.store`: a `.wav` plays on one
   `AudioStreamPlayer` on the Effects bus, freed when it finishes; the `.ogv`
@@ -1776,6 +1877,11 @@ macOS home folders), plus a `settings.tres`, a `.ogg` and a
   `<id>_<login>` word goes; a name with punctuation is bounded;
   `account_names` drops a `HOME` folder name that is not the account name
   (CI's `.../home`).
+- `diagnostics_name_boundaries`: a known pure-ASCII name next to an emoji, a
+  curly apostrophe, "…" or CJK text (before or after, any case) is replaced
+  (non-ASCII characters are word boundaries for ASCII names); inside a longer
+  ASCII word (`kevins`, `xkevin`, `kevin_x`) it stays; a non-ASCII display name
+  and a punctuated name next to an emoji still go.
 - `diagnostics_word_names` (after `diagnostics_no_token`): the CI leak end
   to end: `extra_names` adds `home`, `secret`, `users`, `media`, `token`, and
   a manual report to the stub still passes the body checks (no

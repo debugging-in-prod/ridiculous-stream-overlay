@@ -353,7 +353,9 @@ func start():
 # triggers back into their queue in their old order (relay_replay = true). They
 # play even if their toggle was turned off since: the purchase was accepted
 # while it was on. A saved trigger whose entry no longer exists (or is no longer
-# a queued paid entry) is logged and left out; the next save drops it.
+# a queued paid entry) is logged and left out; the next save drops it. An
+# unreadable or corrupt ledger file is renamed to paid_effects.json.bad (a free
+# name) by RSPaidLedger.read_file before the save below writes a new one.
 func _load_paid_ledger() -> void:
 	var ledger: Dictionary = RSPaidLedger.read_file(paid_ledger_path, paid_ledger_tmp_path)
 	paid_seen.restore(ledger["seen"]["paid"])

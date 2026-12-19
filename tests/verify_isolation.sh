@@ -372,8 +372,9 @@ fi
 # no-frame fallback and closed-window pick), the #76 marker retry, the Effects
 # volume slider's release preview (before Start and mid-stream), the tabbed
 # config window (five tabs, fixed height, every tab and drawer shown with no
-# resize, one setting per tab persisted, preview timer cancelled on hide), and
-# the config window never resized while shown.
+# resize, one setting per tab persisted, preview timer cancelled on hide), the
+# config window never resized while shown, and an unreadable paid ledger
+# (user://paid_effects.json) kept as .bad instead of being overwritten.
 require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE extension_catalog_generic OK' \
 	'^SMOKE extension_sku_extras_off OK' \
@@ -397,6 +398,7 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE diagnostics_no_token OK' \
 	'^SMOKE diagnostics_endpoint OK' \
 	'^SMOKE diagnostics_sanitize OK' \
+	'^SMOKE diagnostics_name_boundaries OK' \
 	'^SMOKE settings_share_diagnostics_default OK' \
 	'^SMOKE twitch_client_id_mid_stream OK' \
 	'^SMOKE custom_media_agreement_gate OK' \
@@ -406,6 +408,13 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE custom_media_persist_remove OK' \
 	'^SMOKE config_custom_media_drawer OK' \
 	'^SMOKE custom_media_persist_failure OK' \
+	'^SMOKE custom_media_root_follows_data_dir OK' \
+	'^SMOKE custom_media_migration_move OK' \
+	'^SMOKE custom_media_migration_collision OK' \
+	'^SMOKE custom_media_migration_interrupted OK' \
+	'^SMOKE custom_media_migration_rerun OK' \
+	'^SMOKE custom_media_migration_fallback OK' \
+	'^SMOKE custom_media_async_import OK' \
 	'^SMOKE custom_media_playback OK' \
 	'^SMOKE custom_media_no_frame_fallback OK' \
 	'^SMOKE custom_media_pick_ignored_hidden OK' \
@@ -417,6 +426,7 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE config_shown_once OK resized_while_shown=\[\]' \
 	'^SMOKE config_height_lock OK' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
+	'^SMOKE paid_ledger_bad_preserved OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
 
 # 4-10. User settings survive an update (renamed keys migrated), an unreadable settings.tres is never

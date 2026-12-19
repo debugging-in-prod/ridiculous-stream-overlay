@@ -16,7 +16,11 @@ extends RefCounted
 ## (user://nivek_relay_cursor.txt), never in settings.tres. Written to a tmp
 ## file and renamed over the real one, like RSNivekRelay.write_cursor_file
 ## (same Windows remove-then-rename fallback). A missing, unreadable or corrupt
-## file reads as empty (warning logged), never as an error.
+## file reads as empty (warning logged), never as an error. An unreadable or
+## corrupt main file (it exists but can't be opened or parsed, and no complete
+## tmp was used) is first renamed to a free name, paid_effects.json.bad (or
+## .bad.1, .bad.2, ... if that exists), so the next save doesn't write over the
+## saved seen ids and waiting scares (preserve_bad_file).
 ##
 ## Format (version 1):
 ##   {"version": 1,
@@ -31,6 +35,10 @@ const PATH := "user://paid_effects.json"
 ## Written first, then renamed over PATH (write_file).
 const TMP_PATH := "user://paid_effects.json.tmp"
 const VERSION := 1
+## Suffix of the name an unreadable main file is moved to (preserve_bad_file).
+const BAD_SUFFIX := ".bad"
+## free_bad_path tries BAD_SUFFIX, then BAD_SUFFIX + ".1" up to this index.
+const BAD_MAX_INDEX := 99
 
 
 ## An empty ledger in the normalised shape read_file returns.
@@ -41,8 +49,9 @@ static func empty() -> Dictionary:
 ## The ledger stored in `path`, normalised (see empty()). A complete tmp file
 ## (it parses as a JSON object) wins over the main file: it is the newest write
 ## whose rename never happened (crash, or a failed rename on Windows). Missing,
-## unreadable or corrupt files read as empty. Static and path-driven so the
-## smoke test can use temp paths.
+## unreadable or corrupt files read as empty; an unreadable or corrupt main file
+## is moved aside first (preserve_bad_file), a missing one is not. Static and
+## path-driven so the smoke test can use temp paths.
 static func read_file(path: String, tmp_path: String) -> Dictionary:
 	var tmp: Variant = _parse(tmp_path)
 	if tmp != null:
@@ -52,11 +61,46 @@ static func read_file(path: String, tmp_path: String) -> Dictionary:
 		return empty()
 	var main: Variant = _parse(path)
 	if main == null:
-		var msg := "paid ledger: %s is unreadable or corrupt, starting empty" % path
+		var kept := preserve_bad_file(path)
+		var where := ("kept it as %s" % kept) if not kept.is_empty() \
+			else "could not move it aside, the next save will replace it"
+		var msg := "paid ledger: %s is unreadable or corrupt, starting empty; %s" % [path, where]
 		_log.w(msg)
 		push_warning("RSPaidLedger: " + msg)
 		return empty()
 	return normalise(main)
+
+
+## The first free name among path + BAD_SUFFIX, path + BAD_SUFFIX + ".1", ...
+## (up to BAD_MAX_INDEX), or "" if none is free. Never an existing file.
+static func free_bad_path(path: String) -> String:
+	var candidate := path + BAD_SUFFIX
+	if not FileAccess.file_exists(candidate):
+		return candidate
+	for i in range(1, BAD_MAX_INDEX + 1):
+		candidate = "%s%s.%d" % [path, BAD_SUFFIX, i]
+		if not FileAccess.file_exists(candidate):
+			return candidate
+	return ""
+
+
+## Renames the unreadable file at `path` to free_bad_path(path), so an existing
+## .bad file is never overwritten. Returns the new path, or "" if it could not be
+## moved (no free name, or the rename failed, e.g. the file is locked on
+## Windows); both are logged. A rename needs only the folder to be writable, so
+## a file that exists but can't be opened is usually kept too.
+static func preserve_bad_file(path: String) -> String:
+	var bad := free_bad_path(path)
+	if bad.is_empty():
+		_log.w("paid ledger: no free name to keep the unreadable %s (%s to %s.%d all exist)" % [
+			path, path + BAD_SUFFIX, path + BAD_SUFFIX, BAD_MAX_INDEX])
+		return ""
+	var err := DirAccess.rename_absolute(ProjectSettings.globalize_path(path), ProjectSettings.globalize_path(bad))
+	if err != OK:
+		_log.w("paid ledger: could not rename the unreadable %s to %s: %s" % [path, bad, error_string(err)])
+		return ""
+	_log.w("paid ledger: renamed the unreadable %s to %s" % [path, bad])
+	return bad
 
 
 ## Keeps only well-formed parts of a parsed ledger: id lists of non-empty

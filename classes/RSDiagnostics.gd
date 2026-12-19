@@ -562,6 +562,9 @@ const _NAME_KV_KEY := r"(?:user|login|name|display|broadcaster|chatter|channel|n
 # One name: ASCII letters, digits, _ or any non-ASCII character (localized
 # Twitch display names).
 const _NAME_CHAR := r"(?:[A-Za-z0-9_]|[^\x00-\x7F])"
+# An ASCII word character: the boundary for pure-ASCII names, so a non-ASCII
+# neighbour (emoji, ’, …, CJK) ends the word ("kevin👋", "kevin’s", "kevinさん").
+const _ASCII_WORD_CHAR := r"[A-Za-z0-9_]"
 const _VALUE := r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"',;&}\]]+)"
 # A name value: as _VALUE, but a bare one also stops at ")" ("(x=name)").
 const _NAME_VALUE := r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"',;&}\])]+)"
@@ -573,6 +576,10 @@ static var _re_letter: RegEx
 ## One word as names are matched: a run of _NAME_CHAR.
 static var _re_word: RegEx
 static var _re_word_only: RegEx
+## One ASCII word: a run of _ASCII_WORD_CHAR (pure-ASCII names are looked up in
+## these as well, with non-ASCII characters as boundaries).
+static var _re_ascii_word: RegEx
+static var _re_ascii_word_only: RegEx
 
 
 static func _compile() -> void:
@@ -647,6 +654,8 @@ static func _compile() -> void:
 	_re_letter = RegEx.create_from_string("[A-Za-z]")
 	_re_word = RegEx.create_from_string(_NAME_CHAR + "+")
 	_re_word_only = RegEx.create_from_string("^" + _NAME_CHAR + "+$")
+	_re_ascii_word = RegEx.create_from_string(_ASCII_WORD_CHAR + "+")
+	_re_ascii_word_only = RegEx.create_from_string("^" + _ASCII_WORD_CHAR + "+$")
 
 
 ## `text` sanitized, in this order (each step can't be undone by a later one):
@@ -676,17 +685,25 @@ static func sanitize(text: String, secrets: PackedStringArray = [], names: Packe
 
 
 ## `text` with every name in `names` (MIN_REPLACE_LEN+ characters) replaced by
-## USER where it stands as a whole word (not next to a letter, digit, "_" or
-## non-ASCII character), ignoring case. Names made only of such characters (all
-## Twitch logins, IDs, localized display names) are looked up word by word in a
-## set, so any number of names is cheap; a word "<id>_<login>" (a users folder
-## file name) counts when either part is known. Names with other characters
-## (an OS account such as "first.last") are matched with an escaped pattern,
-## bounded on the sides that start or end with a word character. The
-## placeholders "<user>", "<redacted>" and "<host>" are never touched.
+## USER where it stands as a whole word, ignoring case. Word boundaries: a name
+## made only of ASCII characters is bounded by ASCII letters, digits and "_"
+## only, so a non-ASCII neighbour (emoji, curly apostrophe, "…", CJK text) does
+## not hide it ("kevin👋", "kevin’s", "kevinさん" -> "<user>👋", ...); a name
+## holding a non-ASCII character (a localized display name) is bounded by
+## those and by any non-ASCII character. Names made only of word characters
+## (all Twitch logins, IDs, localized display names) are looked up word by word
+## in a set, so any number of names is cheap: first in runs of ASCII word and
+## non-ASCII characters (every name), then in runs of ASCII word characters
+## (the pure-ASCII names); the second pass only ever replaces more. A word
+## "<id>_<login>" (a users folder file name) counts when either part is known.
+## Names with other characters (an OS account such as "first.last") are matched
+## with an escaped pattern, bounded on the sides that start or end with a word
+## character. The placeholders "<user>", "<redacted>" and "<host>" are never
+## touched.
 static func replace_names(text: String, names: PackedStringArray) -> String:
 	_compile()
 	var words: Dictionary = {}
+	var ascii_words: Dictionary = {}
 	var others: Array[String] = []
 	for v: String in names:
 		var n: String = v.strip_edges()
@@ -694,6 +711,8 @@ static func replace_names(text: String, names: PackedStringArray) -> String:
 			continue
 		if _re_word_only.search(n) != null:
 			words[n.to_lower()] = true
+			if _re_ascii_word_only.search(n) != null:
+				ascii_words[n.to_lower()] = true
 		elif not others.has(n):
 			others.append(n)
 	var t: String = text
@@ -702,11 +721,18 @@ static func replace_names(text: String, names: PackedStringArray) -> String:
 		var re := RegEx.new()
 		if re.compile(_name_pattern(n)) == OK:
 			t = re.sub(t, USER, true)
+	t = _replace_known_words(t, _re_word, words)
+	return _replace_known_words(t, _re_ascii_word, ascii_words)
+
+
+## `t` with every match of `word_re` that is a known word (see _is_known_word)
+## replaced by USER, placeholders left alone.
+static func _replace_known_words(t: String, word_re: RegEx, words: Dictionary) -> String:
 	if words.is_empty():
 		return t
 	var parts := PackedStringArray()
 	var last: int = 0
-	for m: RegExMatch in _re_word.search_all(t):
+	for m: RegExMatch in word_re.search_all(t):
 		if _is_known_word(m.get_string(), words) and not _is_placeholder(t, m):
 			parts.append(t.substr(last, m.get_start() - last))
 			parts.append(USER)
@@ -734,7 +760,9 @@ static func _is_placeholder(t: String, m: RegExMatch) -> bool:
 
 ## A case-insensitive pattern for one name holding a non-word character: every
 ## ASCII punctuation character escaped, word boundaries only on the sides where
-## the name starts or ends with a word character.
+## the name starts or ends with a word character: ASCII word characters for a
+## pure-ASCII name (a non-ASCII neighbour is a boundary), ASCII word or any
+## non-ASCII character for a name holding a non-ASCII character.
 static func _name_pattern(n: String) -> String:
 	var body: String = ""
 	for c: String in n:
@@ -743,9 +771,17 @@ static func _name_pattern(n: String) -> String:
 			body += "\\" + c
 		else:
 			body += c
-	var head: String = "(?<!" + _NAME_CHAR + ")" if _re_word_only.search(n[0]) != null else ""
-	var tail: String = "(?!" + _NAME_CHAR + ")" if _re_word_only.search(n[n.length() - 1]) != null else ""
+	var bound: String = _ASCII_WORD_CHAR if _is_ascii(n) else _NAME_CHAR
+	var head: String = "(?<!" + bound + ")" if _re_word_only.search(n[0]) != null else ""
+	var tail: String = "(?!" + bound + ")" if _re_word_only.search(n[n.length() - 1]) != null else ""
 	return "(?i)" + head + body + tail
+
+
+static func _is_ascii(s: String) -> bool:
+	for c: String in s:
+		if c.unicode_at(0) >= 128:
+			return false
+	return true
 
 
 static func _redact_long_tokens(text: String) -> String:

@@ -629,6 +629,7 @@ func _run() -> void:
 	_test_settings_share_diagnostics_default()
 	_test_diagnostics_endpoint()
 	_test_diagnostics_sanitize()
+	_test_diagnostics_name_boundaries()
 	_test_thanks_position_spelling()
 	_test_settings_obs_port_invalid()
 	# M5 Task 1: local custom media store (scratch settings and folders; the
@@ -639,7 +640,16 @@ func _run() -> void:
 	_test_custom_media_path_guard()
 	_test_custom_media_persist_remove()
 	# #77 low: a failed settings save is reported and rolled back.
-	_test_custom_media_persist_failure()
+	await _test_custom_media_persist_failure()
+	# Custom media follows the data folder; the old user://custom_media/ is
+	# migrated (scratch folders); large copies run in the background.
+	_test_custom_media_root_follows_data_dir()
+	_test_custom_media_migration_move()
+	_test_custom_media_migration_collision()
+	_test_custom_media_migration_interrupted()
+	_test_custom_media_migration_rerun()
+	_test_custom_media_migration_fallback()
+	await _test_custom_media_async_import()
 	await _test_config_warning_band()
 	_test_config_top_edge()
 	_test_config_opaque()
@@ -741,6 +751,7 @@ func _run() -> void:
 	# Paid ledger (RSPaidLedger): seen ids saved before the effect runs, waiting
 	# scares saved and restored across a restart.
 	await _test_paid_ledger_file()
+	await _test_paid_ledger_bad_preserved()
 	await _test_paid_ledger_restart()
 	await _test_effect_queue_watchdog()
 	await _test_watchdog_abort_jumpscare()
@@ -6869,6 +6880,8 @@ func _test_paid_ledger_file() -> void:
 	var check := func(label: String, main_text: Variant, tmp_text: Variant, want_paid: Array, want_pending: int) -> void:
 		_remove_test_file(main_p)
 		_remove_test_file(tmp_p)
+		# Corrupt cases move the main aside (paid_ledger_bad_preserved checks that).
+		_remove_paid_bad_files(main_p)
 		if main_text != null:
 			_write_test_file(main_p, str(main_text))
 		if tmp_text != null:
@@ -6891,6 +6904,7 @@ func _test_paid_ledger_file() -> void:
 
 	_remove_test_file(main_p)
 	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
 	var first: bool = RSPaidLedger.write_file(main_p, tmp_p, good) == OK and not FileAccess.file_exists(tmp_p) \
 		and RSPaidLedger.read_file(main_p, tmp_p)["seen"]["paid"] == ["power_up:a", "extension:b"]
 	var second_ledger := RSPaidLedger.empty()
@@ -6920,6 +6934,115 @@ func _test_paid_ledger_file() -> void:
 	_report("paid_ledger_file", reads_ok and first and second and event_ok and bad_ok,
 		"reads=%s write=%s rewrite_existing=%s event_round_trip=%s wrong_types_default=%s" % [
 		"ok" if reads_ok else ",".join(cases), first, second, event_ok, bad_ok])
+
+
+## RSPaidLedger.read_file keeps an unreadable main file instead of letting the
+## next save write over it (temp paths in the throwaway data dir):
+## - corrupt main, no tmp: reads empty, the main is renamed to <main>.bad with
+##   its bytes unchanged; a following write_file makes a new valid main and
+##   leaves the .bad alone;
+## - a second corrupt main: renamed to <main>.bad.1, <main>.bad not overwritten;
+## - corrupt main + truncated tmp: the main is still renamed (<main>.bad.2);
+## - corrupt main + complete tmp: the tmp is used, nothing is renamed;
+## - missing main, or a valid main: nothing is renamed;
+## - a main that exists but can't be opened (Linux/macOS only: permissions set
+##   to 0; skipped on Windows or when the open still works, e.g. as root): moved
+##   to the next free name with its bytes intact.
+func _test_paid_ledger_bad_preserved() -> void:
+	_begin()
+	var main_p := "user://smoke_paid_ledger_bad.json"
+	var tmp_p := "user://smoke_paid_ledger_bad.json.tmp"
+	var bad0 := main_p + ".bad"
+	var bad1 := main_p + ".bad.1"
+	var bad2 := main_p + ".bad.2"
+	var bad3 := main_p + ".bad.3"
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
+	var good := {"version": 1, "seen": {"paid": ["power_up:keep"], "cheer": []}, "pending": []}
+	var good_text := JSON.stringify(good)
+	var bad: Array[String] = []
+
+	# Corrupt main, no tmp: moved to .bad, bytes unchanged.
+	const CORRUPT_A := "{\"seen\": {\"paid\": [\"power_up:a\""
+	_write_test_file(main_p, CORRUPT_A)
+	var got: Dictionary = RSPaidLedger.read_file(main_p, tmp_p)
+	if not (got["seen"]["paid"] as Array).is_empty() or FileAccess.file_exists(main_p) \
+			or _read_test_file(bad0) != CORRUPT_A:
+		bad.append("first_corrupt main_left=%s bad=%s" % [FileAccess.file_exists(main_p), _read_test_file(bad0)])
+	# The later save writes a new main and leaves the .bad alone.
+	if RSPaidLedger.write_file(main_p, tmp_p, good) != OK \
+			or RSPaidLedger.read_file(main_p, tmp_p)["seen"]["paid"] != ["power_up:keep"] \
+			or _read_test_file(bad0) != CORRUPT_A or FileAccess.file_exists(bad1):
+		bad.append("save_after_keep bad=%s bad1=%s" % [_read_test_file(bad0), FileAccess.file_exists(bad1)])
+
+	# A second corrupt main: .bad exists, so .bad.1; .bad untouched.
+	const CORRUPT_B := "[1, 2]"
+	_write_test_file(main_p, CORRUPT_B)
+	RSPaidLedger.read_file(main_p, tmp_p)
+	if FileAccess.file_exists(main_p) or _read_test_file(bad1) != CORRUPT_B or _read_test_file(bad0) != CORRUPT_A:
+		bad.append("second_corrupt bad=%s bad1=%s" % [_read_test_file(bad0), _read_test_file(bad1)])
+
+	# Corrupt main + truncated tmp: the tmp isn't used, so the main is kept as .bad.2.
+	const CORRUPT_C := "not json {"
+	_write_test_file(main_p, CORRUPT_C)
+	_write_test_file(tmp_p, good_text.left(10))
+	RSPaidLedger.read_file(main_p, tmp_p)
+	if FileAccess.file_exists(main_p) or _read_test_file(bad2) != CORRUPT_C:
+		bad.append("truncated_tmp bad2=%s" % _read_test_file(bad2))
+	_remove_test_file(tmp_p)
+
+	# Corrupt main + complete tmp: the tmp wins, nothing is renamed.
+	_write_test_file(main_p, CORRUPT_C)
+	_write_test_file(tmp_p, good_text)
+	got = RSPaidLedger.read_file(main_p, tmp_p)
+	if got["seen"]["paid"] != ["power_up:keep"] or _read_test_file(main_p) != CORRUPT_C or FileAccess.file_exists(bad3):
+		bad.append("complete_tmp paid=%s main=%s bad3=%s" % [got["seen"]["paid"], _read_test_file(main_p), FileAccess.file_exists(bad3)])
+	_remove_test_file(tmp_p)
+
+	# Missing main, then a valid main: nothing is renamed or created.
+	_remove_test_file(main_p)
+	RSPaidLedger.read_file(main_p, tmp_p)
+	if FileAccess.file_exists(main_p) or FileAccess.file_exists(bad3):
+		bad.append("missing main=%s bad3=%s" % [FileAccess.file_exists(main_p), FileAccess.file_exists(bad3)])
+	_write_test_file(main_p, good_text)
+	got = RSPaidLedger.read_file(main_p, tmp_p)
+	if got["seen"]["paid"] != ["power_up:keep"] or _read_test_file(main_p) != good_text or FileAccess.file_exists(bad3):
+		bad.append("valid main=%s bad3=%s" % [_read_test_file(main_p), FileAccess.file_exists(bad3)])
+
+	# Exists but can't be opened: renamed to the next free name (.bad.3).
+	var unopenable := "skipped (Windows)"
+	if OS.get_name() != "Windows":
+		var locked_text := "{\"seen\": {\"paid\": [\"power_up:locked\"]}}"
+		_write_test_file(main_p, locked_text)
+		FileAccess.set_unix_permissions(main_p, 0)
+		if FileAccess.open(main_p, FileAccess.READ) != null:
+			unopenable = "skipped (file still opens)"
+			FileAccess.set_unix_permissions(main_p, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+		else:
+			got = RSPaidLedger.read_file(main_p, tmp_p)
+			var moved: bool = not FileAccess.file_exists(main_p) and FileAccess.file_exists(bad3)
+			if moved:
+				FileAccess.set_unix_permissions(bad3, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+			else:
+				FileAccess.set_unix_permissions(main_p, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+			var kept_ok: bool = moved and _read_test_file(bad3) == locked_text and (got["seen"]["paid"] as Array).is_empty()
+			unopenable = "ok" if kept_ok else "moved=%s bad3=%s" % [moved, _read_test_file(bad3)]
+			if not kept_ok:
+				bad.append("unopenable " + unopenable)
+
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
+	_report("paid_ledger_bad_preserved", bad.is_empty(), "%s unopenable=%s" % [
+		"cases=ok" if bad.is_empty() else "failed=[%s]" % "; ".join(bad), unopenable])
+
+
+## Removes <main>.bad and <main>.bad.1 .. .bad.9 left by RSPaidLedger.preserve_bad_file.
+func _remove_paid_bad_files(main_path: String) -> void:
+	_remove_test_file(main_path + RSPaidLedger.BAD_SUFFIX)
+	for i in range(1, 10):
+		_remove_test_file("%s%s.%d" % [main_path, RSPaidLedger.BAD_SUFFIX, i])
 
 
 ## The paid ledger across a simulated crash/restart (RS.custom pointed at temp
@@ -7047,6 +7170,7 @@ func _test_paid_ledger_restart() -> void:
 	c4.free()
 	_remove_test_file(main_p)
 	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
 
 	_report("paid_ledger_restart", idle and saved_first and redelivery_skipped and waiting_saved and cleared \
 		and restored and restored_dup and corrupt_ok,
@@ -8843,7 +8967,7 @@ func _test_config_custom_media_drawer() -> void:
 	var picker_refused: bool = not wc.open_custom_media_picker(CustomMedia.KIND_AUDIO) \
 		and not wc.open_custom_media_picker(CustomMedia.KIND_VIDEO) and picks.is_empty() and wc.fd_custom_media == null \
 		and wc.custom_media_status_error and wc.lb_custom_media_status.text == RSWinConfig.CUSTOM_MEDIA_GATE_HINT
-	var r_gate: Dictionary = wc.import_custom_media(_cm_source("tone_660hz.ogg"))
+	var r_gate: Dictionary = await wc.import_custom_media(_cm_source("tone_660hz.ogg"))
 	var import_refused: bool = not r_gate.ok and r_gate.code == CustomMedia.E_NOT_AGREED and wc.custom_media_rows().is_empty() \
 		and _cm_files().is_empty() and wc.custom_media_status_error
 
@@ -8873,17 +8997,17 @@ func _test_config_custom_media_drawer() -> void:
 
 	# Add (as the dialog's file_selected would), then a refused file.
 	wc.ln_custom_media_name.text = "Smoke honk"
-	wc._on_custom_media_file_selected(_cm_source("tone_660hz.ogg"))
+	await wc._on_custom_media_file_selected(_cm_source("tone_660hz.ogg"))
 	var honk_ok: bool = wc.custom_media_rows().size() == 1 and not wc.custom_media_status_error \
 		and wc.ln_custom_media_name.text.is_empty() and s.custom_media_entries.size() == 1 \
 		and str(s.custom_media_entries[0].name) == "Smoke honk" and _cm_files().size() == 1
-	wc._on_custom_media_file_selected(_cm_source("testsrc_64x48.ogv"))
+	await wc._on_custom_media_file_selected(_cm_source("testsrc_64x48.ogv"))
 	var rows_after_add: Array[HBoxContainer] = wc.custom_media_rows()
 	var clip_ok: bool = rows_after_add.size() == 2 and s.custom_media_entries.size() == 2 and _cm_files().size() == 2
 	var row_controls: bool = clip_ok
 	for row: HBoxContainer in rows_after_add:
 		row_controls = row_controls and row.get_node_or_null(^"btn_preview") is Button and row.get_node_or_null(^"btn_remove") is Button
-	wc._on_custom_media_file_selected(_cm_source_bytes("clip.mp4", "not really media".to_utf8_buffer()))
+	await wc._on_custom_media_file_selected(_cm_source_bytes("clip.mp4", "not really media".to_utf8_buffer()))
 	var refused_ok: bool = wc.custom_media_status_error and wc.custom_media_status_text.contains(CM_FFMPEG) \
 		and wc.custom_media_rows().size() == 2 and s.custom_media_entries.size() == 2
 	await _physics_frames(3)
@@ -8973,7 +9097,7 @@ func _test_custom_media_persist_failure() -> void:
 	RS.custom_media.root = CM_ROOT
 	loader.settings_save_block_reason = "smoke custom_media_persist_failure"
 	var wc: RSWinConfig = RS.win_config
-	var r5: Dictionary = wc.import_custom_media(_cm_source("tone_660hz.ogg"))
+	var r5: Dictionary = await wc.import_custom_media(_cm_source("tone_660hz.ogg"))
 	var rs_rolled_back: bool = not r5.ok and r5.code == CustomMedia.E_SAVE_FAILED and RS.settings.custom_media_entries.is_empty() \
 		and _cm_files().is_empty() and wc.custom_media_status_error and wc.custom_media_status_text.contains("could not be saved") \
 		and wc.custom_media_rows().is_empty()
@@ -8989,6 +9113,492 @@ func _test_custom_media_persist_failure() -> void:
 		"import_save_failed_rolled_back=%s(%s) import_ok_after=%s remove_save_failed_kept=%s(%s) remove_ok_after=%s rs_save_refused_rolled_back+red_status=%s(%s) resaved=%s%s" % [
 		import_rolled_back, r1.code, import_ok, remove_rolled_back, r3.code, remove_ok, rs_rolled_back, r5.code, resaved,
 		"" if no_early_errs else " | error before the save block: %s" % errs_before[0]])
+
+
+# ============ custom media data folder, migration and async copy ==============
+# Scratch folders in the smoke data dir stand in for the old media folder
+# (CM_LEGACY, as user://custom_media/ of an older version) and a custom data
+# folder (CM_DATA; its media folder CM_DATA/custom_media). The real
+# user://custom_media/ and RS.settings are never touched.
+const CM_LEGACY := "user://smoke_cm_legacy"
+const CM_DATA := "user://smoke_cm_data"
+const CM_NEW := "user://smoke_cm_data/custom_media"
+
+
+## Empty CM_LEGACY, CM_DATA (no media folder in it yet) and CM_SRC.
+func _cm_mig_reset() -> bool:
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(CM_DATA.path_join("blocker")))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(CM_DATA.path_join("link_media")))
+	for d: String in [CM_NEW, CM_DATA, CM_LEGACY, CM_SRC]:
+		_cm_rmdir(d)
+	for d: String in [CM_DATA, CM_LEGACY, CM_SRC]:
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(d))
+	return _in_smoke_dir(ProjectSettings.globalize_path(CM_DATA)) and _in_smoke_dir(ProjectSettings.globalize_path(CM_LEGACY)) \
+		and _in_smoke_dir(ProjectSettings.globalize_path(CM_SRC))
+
+
+func _cm_mig_cleanup() -> void:
+	_cm_mig_reset()
+	for d: String in [CM_DATA, CM_LEGACY, CM_SRC]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(d))
+
+
+func _cm_put(dir: String, file: String, bytes: PackedByteArray) -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var f := FileAccess.open(dir.path_join(file), FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(bytes)
+		f.close()
+
+
+func _cm_get(dir: String, file: String) -> PackedByteArray:
+	var path := dir.path_join(file)
+	return FileAccess.get_file_as_bytes(path) if FileAccess.file_exists(path) else PackedByteArray()
+
+
+func _cm_has_parts(dir: String) -> bool:
+	var da := DirAccess.open(dir)
+	if da == null:
+		return false
+	for f: String in da.get_files():
+		if f.ends_with(".part"):
+			return true
+	return false
+
+
+func _cm_fixture(fixture: String) -> PackedByteArray:
+	return FileAccess.get_file_as_bytes(CM_FIXTURES + fixture)
+
+
+## A store as RSMain sets it up with a custom data folder: imports go to
+## CM_NEW, the old folder CM_LEGACY is legacy_root.
+func _cm_mig_store(s: RSSettings, persist: Callable = Callable()) -> CustomMedia:
+	var store := CustomMedia.new(s, CM_NEW, persist)
+	store.legacy_root = CM_LEGACY
+	return store
+
+
+## Media folder location rules (RSCustomMedia.root_for_data_dir / use_data_dir):
+## no custom data folder (data_dir = the user data dir, with or without a
+## trailing "/", or blank) -> user://custom_media/ as before, no legacy folder,
+## start_migration / migrate_now do nothing and create nothing; a custom data
+## folder -> <data_dir>/custom_media with user://custom_media/ as legacy_root,
+## nothing created by use_data_dir, and start_migration with no old media is a
+## no-op that clears legacy_root and creates no folder. The running app
+## (smoke: no settings.ini data folder) uses the folder for RSSettings.data_dir,
+## has no legacy folder and nothing running.
+func _test_custom_media_root_follows_data_dir() -> void:
+	_begin()
+	const NAME := "custom_media_root_follows_data_dir"
+	if not _cm_mig_reset():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var user_dir := OS.get_user_data_dir()
+	var scratch := ProjectSettings.globalize_path(CM_DATA)
+	var real_dir := ProjectSettings.globalize_path(CustomMedia.LEGACY_ROOT)
+	var real_existed: bool = DirAccess.dir_exists_absolute(real_dir)
+	var rules: bool = CustomMedia.root_for_data_dir(user_dir) == CustomMedia.DEFAULT_ROOT \
+		and CustomMedia.root_for_data_dir(user_dir + "/") == CustomMedia.DEFAULT_ROOT \
+		and CustomMedia.root_for_data_dir("") == CustomMedia.DEFAULT_ROOT \
+		and CustomMedia.root_for_data_dir(scratch) == scratch.path_join("custom_media") \
+		and CustomMedia.same_path(CustomMedia.DEFAULT_ROOT, user_dir.path_join("custom_media")) \
+		and not CustomMedia.same_path(CM_LEGACY, CM_NEW)
+	var rs_store: bool = CustomMedia.same_path(RS.custom_media.root, CustomMedia.root_for_data_dir(RSSettings.data_dir)) \
+		and RS.custom_media.legacy_root.is_empty() and not RS.custom_media.is_busy()
+	var s := RSSettings.new()
+	var unset := CustomMedia.new(s)
+	unset.use_data_dir(user_dir)
+	var unset_ok: bool = unset.root == CustomMedia.DEFAULT_ROOT and unset.legacy_root.is_empty() \
+		and not unset.start_migration() and not unset.is_busy() \
+		and str(unset.migrate_now().get("state", "")) == CustomMedia.MIGRATION_NONE
+	var custom := CustomMedia.new(s)
+	custom.use_data_dir(scratch)
+	var custom_root: bool = custom.root == scratch.path_join("custom_media") and custom.legacy_root == CustomMedia.LEGACY_ROOT \
+		and not DirAccess.dir_exists_absolute(scratch.path_join("custom_media"))
+	# Nothing in the (absent) old folder: no thread, no folder, legacy cleared.
+	var no_op: bool = not custom.start_migration() and not custom.is_busy() and custom.legacy_root.is_empty() \
+		and not DirAccess.dir_exists_absolute(scratch.path_join("custom_media")) \
+		and DirAccess.dir_exists_absolute(real_dir) == real_existed
+	_cm_mig_cleanup()
+	_report(NAME, rules and rs_store and unset_ok and custom_root and no_op,
+		"rules=%s rs_store_follows_data_dir=%s(root=%s legacy='%s') data_dir_unset_same_folder_no_op=%s custom_data_dir_root=%s no_old_media_no_op=%s" % [
+		rules, rs_store, RS.custom_media.root, RS.custom_media.legacy_root, unset_ok, custom_root, no_op])
+
+
+## Normal move: the old folder holds a .wav and a .ogv (both in the registry)
+## and an unrelated notes.txt. Before: entries resolve into the old folder and
+## play. migrate_now: state done, both files in the new folder with the same
+## bytes, gone from the old one, notes.txt untouched (so the old folder stays),
+## no .part left, registry and other settings unchanged and not saved (nothing
+## renamed), entries resolve into the new folder and still play, legacy_root
+## cleared; a new import goes into the new folder.
+func _test_custom_media_migration_move() -> void:
+	_begin()
+	const NAME := "custom_media_migration_move"
+	if not _cm_mig_reset():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var wav := _cm_fixture("tone_440hz.wav")
+	var ogv := _cm_fixture("testsrc_64x48.ogv")
+	_cm_put(CM_LEGACY, "honk.wav", wav)
+	_cm_put(CM_LEGACY, "clip.ogv", ogv)
+	_cm_put(CM_LEGACY, "notes.txt", "keep me".to_utf8_buffer())
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	s.thanks_min_bits = 41
+	var entries: Array[Dictionary] = [
+		{"id": "mig_honk", "name": "Mig honk", "kind": "audio", "file": "honk.wav"},
+		{"id": "mig_clip", "name": "Mig clip", "kind": "video", "file": "clip.ogv"},
+	]
+	s.custom_media_entries = entries
+	var entries_before := var_to_str(s.custom_media_entries)
+	var saves := [0]
+	var persist := func() -> Error:
+		saves[0] += 1
+		return OK
+	var store := _cm_mig_store(s, persist)
+	var before_ok: bool = store.absolute_path(entries[0]) == CM_LEGACY.path_join("honk.wav") \
+		and store.load_stream("mig_honk") is AudioStreamWAV and store.load_stream("mig_clip") is VideoStreamTheora
+	var res: Dictionary = store.migrate_now()
+	var moved: bool = str(res.get("state", "")) == CustomMedia.MIGRATION_DONE and _cm_get(CM_NEW, "honk.wav") == wav \
+		and _cm_get(CM_NEW, "clip.ogv") == ogv and not FileAccess.file_exists(CM_LEGACY.path_join("honk.wav")) \
+		and not FileAccess.file_exists(CM_LEGACY.path_join("clip.ogv")) and not _cm_has_parts(CM_NEW)
+	var others_kept: bool = _cm_get(CM_LEGACY, "notes.txt") == "keep me".to_utf8_buffer()
+	var registry_same: bool = var_to_str(s.custom_media_entries) == entries_before and saves[0] == 0 and s.thanks_min_bits == 41 \
+		and s.custom_media_copyright_agreed
+	var resolves: bool = store.legacy_root.is_empty() and store.absolute_path(entries[0]) == CM_NEW.path_join("honk.wav") \
+		and store.absolute_path(entries[1]) == CM_NEW.path_join("clip.ogv") and store.validate_entry(entries[1]).is_empty() \
+		and store.load_stream("mig_honk") is AudioStreamWAV and store.load_stream("mig_clip") is VideoStreamTheora
+	var r: Dictionary = store.import_file(_cm_source("tone_660hz.ogg"), "After move")
+	var import_new: bool = r.ok and FileAccess.file_exists(CM_NEW.path_join(str(r.entry.get("file", "")))) and saves[0] == 1
+	_cm_mig_cleanup()
+	_report(NAME, before_ok and moved and others_kept and registry_same and resolves and import_new,
+		"played_from_old_before=%s moved_same_bytes=%s other_files_untouched=%s registry_unchanged_not_saved=%s(saves=%d) paths_resolve_after=%s import_into_new=%s result=%s" % [
+		before_ok, moved, others_kept, registry_same, saves[0], resolves, import_new, res])
+
+
+## Name collisions never overwrite and keep both files:
+## - a.wav (registry) differs from the new folder's a.wav: the new a.wav keeps
+##   its bytes; the old one is copied as a_2.wav and the entry renamed to it.
+##   First with a failing save: the entry is rolled back, the old a.wav stays and
+##   still plays (resolved from the old folder), the verified a_2.wav copy is
+##   kept (a recovered settings.tmp.tres may point at it) but unused, state
+##   partial. Then with a working save: that copy is reused (no a_3.wav), entry
+##   -> a_2.wav (saved), old a.wav deleted, it plays from the new folder, the
+##   other entry unchanged.
+## - b.mp3 (not in the registry) differs: kept as b_2.mp3, new b.mp3 untouched.
+## - c.ogg with the same bytes in both (an earlier run copied it, then stopped):
+##   the old copy is dropped, the new one kept.
+## The old folder is removed once it is empty.
+func _test_custom_media_migration_collision() -> void:
+	_begin()
+	const NAME := "custom_media_migration_collision"
+	if not _cm_mig_reset():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var wav := _cm_fixture("tone_440hz.wav")
+	var mp3 := _cm_fixture("tone_880hz.mp3")
+	var ogg := _cm_fixture("tone_660hz.ogg")
+	var theirs_a := "someone else's a.wav".to_utf8_buffer()
+	var theirs_b := "someone else's b.mp3".to_utf8_buffer()
+	_cm_put(CM_LEGACY, "a.wav", wav)
+	_cm_put(CM_NEW, "a.wav", theirs_a)
+	_cm_put(CM_LEGACY, "b.mp3", mp3)
+	_cm_put(CM_NEW, "b.mp3", theirs_b)
+	_cm_put(CM_LEGACY, "c.ogg", ogg)
+	_cm_put(CM_NEW, "c.ogg", ogg)
+	var s := RSSettings.new()
+	var entries: Array[Dictionary] = [
+		{"id": "col_a", "name": "Col a", "kind": "audio", "file": "a.wav"},
+		{"id": "col_c", "name": "Col c", "kind": "audio", "file": "c.ogg"},
+	]
+	s.custom_media_entries = entries
+	var entries_before := var_to_str(s.custom_media_entries)
+	var fail := [true]
+	var calls := [0]
+	var persist := func() -> Error:
+		calls[0] += 1
+		return ERR_FILE_CANT_WRITE if fail[0] else OK
+	var store := _cm_mig_store(s, persist)
+
+	var r1: Dictionary = store.migrate_now()
+	var a_entry: Dictionary = store.find_entry("col_a")
+	var save_failed_kept: bool = int(r1.get("save_error", OK)) == ERR_FILE_CANT_WRITE \
+		and var_to_str(s.custom_media_entries) == entries_before and _cm_get(CM_LEGACY, "a.wav") == wav \
+		and _cm_get(CM_NEW, "a.wav") == theirs_a and _cm_get(CM_NEW, "a_2.wav") == wav \
+		and (r1.get("renamed", {}) as Dictionary).is_empty() \
+		and str(r1.get("state", "")) == CustomMedia.MIGRATION_PARTIAL and store.legacy_root == CM_LEGACY \
+		and store.absolute_path(a_entry) == CM_LEGACY.path_join("a.wav") and store.load_stream("col_a") is AudioStreamWAV
+	var orphan_kept_both: bool = _cm_get(CM_NEW, "b.mp3") == theirs_b and _cm_get(CM_NEW, "b_2.mp3") == mp3 \
+		and not FileAccess.file_exists(CM_LEGACY.path_join("b.mp3"))
+	var same_bytes_deduped: bool = _cm_get(CM_NEW, "c.ogg") == ogg and not FileAccess.file_exists(CM_LEGACY.path_join("c.ogg")) \
+		and not FileAccess.file_exists(CM_NEW.path_join("c_2.ogg"))
+
+	fail[0] = false
+	var r2: Dictionary = store.migrate_now()
+	a_entry = store.find_entry("col_a")
+	var renamed_ok: bool = str(r2.get("state", "")) == CustomMedia.MIGRATION_DONE and str(a_entry.get("file", "")) == "a_2.wav" \
+		and _cm_get(CM_NEW, "a.wav") == theirs_a and _cm_get(CM_NEW, "a_2.wav") == wav \
+		and not FileAccess.file_exists(CM_NEW.path_join("a_3.wav")) and not (r2.get("created", []) as Array).has("a_2.wav") \
+		and not FileAccess.file_exists(CM_LEGACY.path_join("a.wav")) and str(store.find_entry("col_c").get("file", "")) == "c.ogg" \
+		and store.absolute_path(a_entry) == CM_NEW.path_join("a_2.wav") and store.load_stream("col_a") is AudioStreamWAV \
+		and calls[0] == 2 and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(CM_LEGACY)) \
+		and not _cm_has_parts(CM_NEW)
+	_cm_mig_cleanup()
+	_report(NAME, save_failed_kept and orphan_kept_both and same_bytes_deduped and renamed_ok,
+		"failed_save_rolled_back_old_kept=%s unreferenced_kept_both=%s same_bytes_deduped=%s renamed_after_good_save=%s(entry=%s saves=%d) results=%s / %s" % [
+		save_failed_kept, orphan_kept_both, same_bytes_deduped, renamed_ok, a_entry.get("file", ""), calls[0], r1, r2])
+
+
+## Interrupted copies leave the originals intact and are retried:
+## - x.wav.part (a copy killed mid-way) in the new folder is removed first;
+## - a copy that fails part-way (copy_fault_after_bytes, as a full disk would)
+##   leaves the original byte-identical in the old folder, no x.wav and no
+##   x.wav.part in the new one, the entry still plays from the old folder,
+##   state partial, while a smaller file (y.ogg) moves;
+## - the next run (fault cleared) moves x.wav: state done, no .part anywhere.
+func _test_custom_media_migration_interrupted() -> void:
+	_begin()
+	const NAME := "custom_media_migration_interrupted"
+	if not _cm_mig_reset():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var wav := _cm_fixture("tone_440hz.wav")  # ~22 KB
+	var ogg := _cm_fixture("tone_660hz.ogg")  # ~4 KB
+	_cm_put(CM_LEGACY, "x.wav", wav)
+	_cm_put(CM_NEW, "x.wav.part", wav.slice(0, 1000))
+	_cm_put(CM_LEGACY, "y.ogg", ogg)
+	var s := RSSettings.new()
+	var entries: Array[Dictionary] = [
+		{"id": "int_x", "name": "Int x", "kind": "audio", "file": "x.wav"},
+		{"id": "int_y", "name": "Int y", "kind": "audio", "file": "y.ogg"},
+	]
+	s.custom_media_entries = entries
+	var store := _cm_mig_store(s)
+	store.copy_fault_after_bytes = 10000 # x.wav fails part-way, y.ogg is smaller and gets through
+	var r1: Dictionary = store.migrate_now()
+	var failed: Dictionary = r1.get("failed", {})
+	var stale_part_removed: bool = int(r1.get("parts_removed", 0)) >= 1
+	var original_intact: bool = failed.has("x.wav") and _cm_get(CM_LEGACY, "x.wav") == wav \
+		and not FileAccess.file_exists(CM_NEW.path_join("x.wav")) and not _cm_has_parts(CM_NEW) and not _cm_has_parts(CM_LEGACY)
+	var still_plays: bool = str(r1.get("state", "")) == CustomMedia.MIGRATION_PARTIAL and store.legacy_root == CM_LEGACY \
+		and store.absolute_path(entries[0]) == CM_LEGACY.path_join("x.wav") and store.load_stream("int_x") is AudioStreamWAV
+	var other_moved: bool = _cm_get(CM_NEW, "y.ogg") == ogg and not FileAccess.file_exists(CM_LEGACY.path_join("y.ogg")) \
+		and store.load_stream("int_y") is AudioStreamOggVorbis
+	store.copy_fault_after_bytes = -1
+	var r2: Dictionary = store.migrate_now()
+	var retried: bool = str(r2.get("state", "")) == CustomMedia.MIGRATION_DONE and _cm_get(CM_NEW, "x.wav") == wav \
+		and not FileAccess.file_exists(CM_LEGACY.path_join("x.wav")) and not _cm_has_parts(CM_NEW) \
+		and store.absolute_path(entries[0]) == CM_NEW.path_join("x.wav") and store.load_stream("int_x") is AudioStreamWAV \
+		and str(s.custom_media_entries[0].get("file", "")) == "x.wav"
+	_cm_mig_cleanup()
+	_report(NAME, stale_part_removed and original_intact and still_plays and other_moved and retried,
+		"stale_part_removed=%s failed_copy_original_intact=%s still_plays_from_old=%s other_file_moved=%s retry_moves_it=%s results=%s / %s" % [
+		stale_part_removed, original_intact, still_plays, other_moved, retried, r1, r2])
+
+
+## Already migrated: a second run on the same store and a fresh store as at the
+## next start (legacy_root set again, old folder gone) change nothing (same
+## files and bytes, no save, no thread). The old file showing up again with
+## the same bytes (its delete had failed) is dropped, not copied as z_2.wav.
+func _test_custom_media_migration_rerun() -> void:
+	_begin()
+	const NAME := "custom_media_migration_rerun"
+	if not _cm_mig_reset():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var wav := _cm_fixture("tone_440hz.wav")
+	_cm_put(CM_LEGACY, "z.wav", wav)
+	var s := RSSettings.new()
+	var entries: Array[Dictionary] = [{"id": "re_z", "name": "Re z", "kind": "audio", "file": "z.wav"}]
+	s.custom_media_entries = entries
+	var saves := [0]
+	var persist := func() -> Error:
+		saves[0] += 1
+		return OK
+	var store := _cm_mig_store(s, persist)
+	var first: bool = str(store.migrate_now().get("state", "")) == CustomMedia.MIGRATION_DONE
+	var files_after := var_to_str(DirAccess.get_files_at(CM_NEW))
+	var again: Dictionary = store.migrate_now()
+	var next_start := _cm_mig_store(s, persist)
+	var started: bool = next_start.start_migration()
+	var again2: Dictionary = next_start.migrate_now()
+	var unchanged: bool = first and str(again.get("state", "")) == CustomMedia.MIGRATION_DONE and not started \
+		and not next_start.is_busy() and not again2.has("moved") and var_to_str(DirAccess.get_files_at(CM_NEW)) == files_after \
+		and _cm_get(CM_NEW, "z.wav") == wav and saves[0] == 0 and str(s.custom_media_entries[0].get("file", "")) == "z.wav" \
+		and next_start.load_stream("re_z") is AudioStreamWAV
+	_cm_put(CM_LEGACY, "z.wav", wav)
+	var third := _cm_mig_store(s, persist)
+	var r3: Dictionary = third.migrate_now()
+	var dup_dropped: bool = (r3.get("deduped", []) as Array).has("z.wav") and not FileAccess.file_exists(CM_LEGACY.path_join("z.wav")) \
+		and not FileAccess.file_exists(CM_NEW.path_join("z_2.wav")) and var_to_str(DirAccess.get_files_at(CM_NEW)) == files_after \
+		and saves[0] == 0
+	_cm_mig_cleanup()
+	_report(NAME, unchanged and dup_dropped,
+		"rerun_no_change=%s(files=%s saves=%d) same_bytes_again_dropped=%s result=%s" % [unchanged, files_after, saves[0], dup_dropped, r3])
+
+
+## The new folder can't be used: keep the old one, lose nothing.
+## - unwritable: the data folder's "custom_media" would sit under a file
+##   (CM_DATA/blocker is a file), so it can't be created: state fallback, root
+##   becomes the old folder, legacy_root cleared, the file untouched and still
+##   playing, nothing saved; an import then goes into the old folder too. A
+##   store with no media to move falls back the same way at its first import.
+##   All of it without an engine error (the path is checked before any folder
+##   is created: RSCustomMedia._make_dir_quiet); the blocking file is untouched.
+## - same folder spelled differently (absolute path + "/"): nothing to do,
+##   files untouched.
+## - same folder through a symlink (where the OS lets us create one; skipped
+##   otherwise, e.g. Windows without the privilege): the probe file shows it,
+##   state fallback, the file is NOT deleted.
+func _test_custom_media_migration_fallback() -> void:
+	_begin()
+	const NAME := "custom_media_migration_fallback"
+	if not _cm_mig_reset():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var wav := _cm_fixture("tone_440hz.wav")
+	_cm_put(CM_LEGACY, "u.wav", wav)
+	_cm_put(CM_DATA, "blocker", "a file, not a folder".to_utf8_buffer())
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	var entries: Array[Dictionary] = [{"id": "fb_u", "name": "Fb u", "kind": "audio", "file": "u.wav"}]
+	s.custom_media_entries = entries
+	var saves := [0]
+	var persist := func() -> Error:
+		saves[0] += 1
+		return OK
+	var blocked_root := CM_DATA.path_join("blocker").path_join("custom_media")
+	var store := CustomMedia.new(s, blocked_root, persist)
+	store.legacy_root = CM_LEGACY
+	var r1: Dictionary = store.migrate_now()
+	var unwritable_ok: bool = r1.get("unwritable", false) and str(r1.get("state", "")) == CustomMedia.MIGRATION_FALLBACK \
+		and store.root == CM_LEGACY and store.legacy_root.is_empty() and _cm_get(CM_LEGACY, "u.wav") == wav \
+		and store.load_stream("fb_u") is AudioStreamWAV and saves[0] == 0
+	var r_imp: Dictionary = store.import_file(_cm_source("tone_660hz.ogg"), "Into old")
+	var import_old: bool = r_imp.ok and FileAccess.file_exists(CM_LEGACY.path_join(str(r_imp.entry.get("file", ""))))
+	# No media to move, unusable new folder: the first import falls back.
+	var s2 := RSSettings.new()
+	s2.custom_media_copyright_agreed = true
+	var lazy := CustomMedia.new(s2, blocked_root)
+	lazy.legacy_root = CM_LEGACY
+	var r_lazy: Dictionary = lazy.import_file(_cm_source("tone_880hz.mp3"), "Lazy")
+	var lazy_ok: bool = r_lazy.ok and lazy.root == CM_LEGACY and FileAccess.file_exists(CM_LEGACY.path_join(str(r_lazy.entry.get("file", ""))))
+	# Refused up front, quietly (no engine error: _report counts those): the
+	# blocking file is untouched and nothing was created under or beside it; a
+	# normal nested folder is still created.
+	var blocked_abs := ProjectSettings.globalize_path(blocked_root)
+	var nested_abs := ProjectSettings.globalize_path(CM_DATA.path_join("nested/deeper"))
+	var quiet_refusal: bool = int(r1.get("error", OK)) != OK \
+		and _cm_get(CM_DATA, "blocker") == "a file, not a folder".to_utf8_buffer() \
+		and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(CM_DATA.path_join("blocker"))) \
+		and CustomMedia._make_dir_quiet(blocked_abs) != OK and not DirAccess.dir_exists_absolute(blocked_abs) \
+		and CustomMedia._make_dir_quiet(nested_abs) == OK and DirAccess.dir_exists_absolute(nested_abs)
+	DirAccess.remove_absolute(nested_abs)
+	DirAccess.remove_absolute(nested_abs.get_base_dir())
+	# Same folder, other spelling.
+	var spelled := CustomMedia.new(s, ProjectSettings.globalize_path(CM_LEGACY) + "/", persist)
+	spelled.legacy_root = CM_LEGACY
+	var files_before := var_to_str(DirAccess.get_files_at(CM_LEGACY))
+	var r_same: Dictionary = spelled.migrate_now()
+	var same_ok: bool = not r_same.has("moved") and var_to_str(DirAccess.get_files_at(CM_LEGACY)) == files_before \
+		and _cm_get(CM_LEGACY, "u.wav") == wav
+	# Same folder through a symlink.
+	var link := CM_DATA.path_join("link_media")
+	var link_note := "skipped"
+	var link_ok := true
+	var da := DirAccess.open(CM_DATA)
+	if da != null and da.create_link(ProjectSettings.globalize_path(CM_LEGACY), ProjectSettings.globalize_path(link)) == OK:
+		var linked := CustomMedia.new(s, link, persist)
+		linked.legacy_root = CM_LEGACY
+		var r_link: Dictionary = linked.migrate_now()
+		link_ok = r_link.get("same_folder", false) and str(r_link.get("state", "")) == CustomMedia.MIGRATION_FALLBACK \
+			and _cm_get(CM_LEGACY, "u.wav") == wav and var_to_str(DirAccess.get_files_at(CM_LEGACY)) == files_before
+		link_note = str(link_ok)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(link)) # the link only, never its target
+	var no_saves: bool = saves[0] == 1 # only the "Into old" import saved
+	_cm_mig_cleanup()
+	_report(NAME, unwritable_ok and import_old and lazy_ok and quiet_refusal and same_ok and link_ok and no_saves,
+		"unwritable_keeps_old=%s import_into_old=%s first_import_falls_back=%s quiet_refusal_blocker_untouched=%s same_folder_spelled_no_op=%s symlink_same_folder=%s saves=%d result=%s" % [
+		unwritable_ok, import_old, lazy_ok, quiet_refusal, same_ok, link_note, saves[0], r1])
+
+
+## Background copy (import_file_async), the way the config drawer adds a file:
+## with small slowed chunks, while the copy runs the store is busy
+## (busy_changed true), frames keep coming (the window doesn't freeze), a
+## second import is refused with code busy and nothing is listed yet; when it
+## finishes the entry is added and saved once, the copy has the same bytes, no
+## .part is left and busy_changed false fired. Quitting mid-copy (shutdown):
+## the .part existed during the copy, afterwards no .part and no copy are left,
+## the registry is unchanged, nothing was saved and the awaiting call gets a
+## refusal; the worker's late finish adds nothing.
+func _test_custom_media_async_import() -> void:
+	_begin()
+	const NAME := "custom_media_async_import"
+	if not _cm_reset_dirs():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	var saves := [0]
+	var persist := func() -> Error:
+		saves[0] += 1
+		return OK
+	var store := CustomMedia.new(s, CM_ROOT, persist)
+	var busy_events: Array = []
+	store.busy_changed.connect(func(b: bool) -> void: busy_events.append(b))
+	store.copy_chunk_bytes = 1024
+	store.copy_chunk_delay_usec = 3000
+	var ogv := _cm_fixture("testsrc_64x48.ogv")
+	var src := _cm_source("testsrc_64x48.ogv")
+	var busy_frames := [0]
+	var count_frames := func() -> void:
+		if store.is_busy():
+			busy_frames[0] += 1
+	get_tree().process_frame.connect(count_frames)
+	var pending: Array = []
+	var job := func() -> void:
+		var res_a: Dictionary = await store.import_file_async(src, "Async clip")
+		pending.append(res_a)
+	job.call()
+	var during: bool = store.is_busy() and store.busy_job() == CustomMedia.JOB_IMPORT and busy_events == [true] \
+		and s.custom_media_entries.is_empty() and pending.is_empty()
+	var second: Dictionary = store.import_file(_cm_source("tone_440hz.wav"))
+	var second_async: Dictionary = await store.import_file_async(_cm_source("tone_440hz.wav"))
+	var refused: bool = not second.ok and second.code == CustomMedia.E_BUSY and not second_async.ok and second_async.code == CustomMedia.E_BUSY
+	var done: bool = await _until(func(): return not pending.is_empty(), 5.0)
+	var r: Dictionary = pending[0] if done else {}
+	var finished: bool = done and r.get("ok", false) and not store.is_busy() and busy_events == [true, false] \
+		and s.custom_media_entries.size() == 1 and _cm_get(CM_ROOT, str(r.entry.get("file", ""))) == ogv \
+		and not _cm_has_parts(CM_ROOT) and saves[0] == 1 and store.load_stream(str(r.entry.get("id", ""))) is VideoStreamTheora
+	var not_frozen: bool = busy_frames[0] >= 1
+
+	# Quit while a copy is in flight.
+	store.copy_chunk_bytes = 512
+	store.copy_chunk_delay_usec = 20000 # ~44 chunks x 20 ms: still copying when we quit
+	var entries_before := var_to_str(s.custom_media_entries)
+	var files_before := var_to_str(_cm_files())
+	var pending2: Array = []
+	var job2 := func() -> void:
+		var r2: Dictionary = await store.import_file_async(_cm_source("tone_440hz.wav", "quit_me.wav"), "Quit me")
+		pending2.append(r2)
+	job2.call()
+	await _physics_frames(3)
+	var part_seen: bool = store.is_busy() and FileAccess.file_exists(CM_ROOT.path_join("quit_me.wav.part"))
+	store.shutdown()
+	var cleaned: bool = not store.is_busy() and not FileAccess.file_exists(CM_ROOT.path_join("quit_me.wav.part")) \
+		and not FileAccess.file_exists(CM_ROOT.path_join("quit_me.wav")) and var_to_str(s.custom_media_entries) == entries_before \
+		and saves[0] == 1 and busy_events.back() == false \
+		and pending2.size() == 1 and not pending2[0].ok and pending2[0].code == CustomMedia.E_COPY_FAILED
+	await _physics_frames(3)
+	var stays_clean: bool = var_to_str(_cm_files()) == files_before and var_to_str(s.custom_media_entries) == entries_before \
+		and pending2.size() == 1 and saves[0] == 1
+	get_tree().process_frame.disconnect(count_frames)
+	_cm_rmdir(CM_ROOT)
+	_cm_rmdir(CM_SRC)
+	_report(NAME, during and refused and finished and not_frozen and part_seen and cleaned and stays_clean,
+		"busy_while_copying=%s second_import_refused_busy=%s finished_added_saved_once=%s(%s) frames_while_busy=%d part_during_copy=%s quit_mid_copy_cleaned=%s no_late_add=%s busy_events=%s" % [
+		during, refused, finished, r.get("error", ""), busy_frames[0], part_seen, cleaned, stays_clean, busy_events])
 
 
 ## Runtime playback through RS.custom_media_player (overlay started), with a
@@ -11775,6 +12385,44 @@ func _test_diagnostics_sanitize() -> void:
 	if not win_names.has("Kev") or not win_names.has("kev"):
 		bad.append("account names (Windows) %s" % [win_names])
 	_report("diagnostics_sanitize", bad.is_empty(), "problems=%s" % [bad])
+
+
+## diagnostics_name_boundaries: a known pure-ASCII name next to a non-ASCII
+## character (emoji, curly apostrophe, "…", CJK text, before or after it, any
+## case) is still replaced, in RSDiagnostics.replace_names and sanitize; the
+## name inside a longer ASCII word ("kevins", "xkevin", "kevin_x") stays; a
+## non-ASCII display name and a punctuated ASCII name next to an emoji still go.
+func _test_diagnostics_name_boundaries() -> void:
+	_begin()
+	var wave: String = char(0x1F44B)
+	var apos := "’"
+	var ellipsis := "…"
+	var san := "さん"
+	var cjk_name := "小明ちゃん"
+	var names := PackedStringArray(["kevin", cjk_name, "first.last"])
+	var bad: PackedStringArray = []
+	var cases: Array = [
+		["kevin" + wave, "<user>" + wave],
+		[wave + "kevin", wave + "<user>"],
+		["Kevin" + apos + "s stream", "<user>" + apos + "s stream"],
+		[apos + "KEVIN" + apos, apos + "<user>" + apos],
+		["kevin" + ellipsis, "<user>" + ellipsis],
+		[ellipsis + "kevin", ellipsis + "<user>"],
+		["kevin" + san, "<user>" + san],
+		[san + "kevin", san + "<user>"],
+		["users/778899001_kevin" + ellipsis, "users/<user>" + ellipsis],
+		["first.last" + wave, "<user>" + wave],
+		["kevins xkevin kevin_x kevin2", "kevins xkevin kevin_x kevin2"],
+		["hi " + cjk_name + "!", "hi <user>!"],
+	]
+	for c: Array in cases:
+		var got: String = RSDiagnostics.replace_names(c[0], names)
+		if got != c[1]:
+			bad.append("case #%d: '%s'" % [cases.find(c), got])
+	var out: String = RSDiagnostics.sanitize("hello kevin" + wave + " and kevin" + apos + "s pal kevins", PackedStringArray(), names)
+	if out != "hello <user>" + wave + " and <user>" + apos + "s pal kevins":
+		bad.append("sanitize: '%s'" % out)
+	_report("diagnostics_name_boundaries", bad.is_empty(), "cases=%d problems=%s" % [cases.size(), bad])
 
 
 ## settings_share_diagnostics_default: RSSettings.share_diagnostics_enabled is
