@@ -1677,28 +1677,6 @@ func iRad_follow_somebody(_data: RSTwitchEventData):
 	pass
 	# RS.twitcher.api.get_followed_channels(
 
-#"!tts" == "en_GB"
-#"!tts_us" == "en_US"
-#"!tts_it" == "it_IT"
-#"!tts_es" == "es_ES"
-#"!tts_fr" == "fr_FR"
-#"!tts_de" == "de_DE"
-#"!tts_pl" == "pl_PL"
-#"!tts_ru" == "ru_RU"
-##"!tts_dk" == "dk_DK"
-##"!tts_ro" == "ro_RO"
-##"!tts_aus" == "en_AS"
-
-##(0)en_US: TTS_MS_EN-US_DAVID_11.0
-##(1)en_GB: TTS_MS_EN-GB_HAZEL_11.0
-##(2)de_DE: TTS_MS_DE-DE_HEDDA_11.0
-##(3)en_US: TTS_MS_EN-US_ZIRA_11.0
-##(4)es_ES: TTS_MS_ES-ES_HELENA_11.0
-##(5)fr_FR: TTS_MS_FR-FR_HORTENSE_11.0
-##(6)it_IT: TTS_MS_IT-IT_ELSA_11.0
-##(7)pl_PL: TTS_MS_PL-PL_PAULINA_11.0
-##(8)ru_RU: TTS_MS_RU-RU_IRINA_11.0
-
 
 func tts(text: String, localization := "en_GB") -> void:
 	var voices = DisplayServer.tts_get_voices()

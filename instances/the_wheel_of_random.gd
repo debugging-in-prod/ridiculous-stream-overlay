@@ -69,11 +69,6 @@ func select_winner_from_wheel():
 	var winner = choices[selected_idx]
 	winner_selected.emit(winner)
 	print("winner selected: %s" % winner)
-	#main.twitcher.api.start_a_raid(
-		#str(RS.settings.broadcaster_id),
-		#str(winner.user_id),
-		#)
-	
 
 
 func build_entire_wheel() -> void:

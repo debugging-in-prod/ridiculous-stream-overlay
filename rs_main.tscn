@@ -33,7 +33,6 @@
 [ext_resource type="PackedScene" uid="uid://bhjtpi0nfv415" path="res://instances/pnl_notifications.tscn" id="17_sodyi"]
 [ext_resource type="Script" uid="uid://blmhj3j00yk45" path="res://addons/twitcher/eventsub/twitch_eventsub.gd" id="17_stwwt"]
 [ext_resource type="Script" uid="uid://cjug64e3433g0" path="res://addons/twitcher/eventsub/twitch_eventsub_config.gd" id="18_t7nc8"]
-[ext_resource type="PackedScene" uid="uid://cokv6nhefofwl" path="res://instances/welcome/pnl_welcome.tscn" id="19_3rcuc"]
 [ext_resource type="PackedScene" uid="uid://dregwshpiqg8j" path="res://instances/alert_overlay.tscn" id="19_gj13v"]
 [ext_resource type="Script" uid="uid://d4lyup0vy1wtu" path="res://addons/twitcher/media/twitch_media_loader.gd" id="19_vn8cx"]
 [ext_resource type="Texture2D" uid="uid://g1dbcjksbotw" path="res://addons/twitcher/assets/fallback_texture.tres" id="20_q2h71"]
@@ -563,12 +562,6 @@ size_flags_horizontal = 3
 size_flags_vertical = 3
 size_flags_stretch_ratio = 0.25
 theme = null
-
-[node name="pnl_welcome" parent="." unique_id=1926970611 instance=ExtResource("19_3rcuc")]
-unique_name_in_owner = true
-visible = false
-layout_mode = 1
-metadata/_edit_lock_ = true
 
 [node name="pnl_summary" parent="." unique_id=832781967 instance=ExtResource("25_ht5xl")]
 unique_name_in_owner = true

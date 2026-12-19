@@ -47,7 +47,6 @@ var goal_unlock: RSGoalUnlock
 @onready var manadono_snow: ColorRect = %manadono_snow
 
 # Panels
-@onready var pnl_welcome: PanelWelcome = %pnl_welcome
 @onready var pnl_notifications: PanelContainer = %pnl_notifications
 @onready var pnl_chat: RSPnlChat = %pnl_chat
 @onready var pnl_settings: RSPnlSettings = %pnl_settings
@@ -86,7 +85,6 @@ var _settings_ini_locked := false
 	pnl_chat,
 	pnl_settings,
 	pnl_summary,
-	#pnl_welcome,
 ]
 
 
@@ -165,25 +163,8 @@ func _ready() -> void:
 	custom_media.persist = save_settings
 	# The saved "Effects volume" (100 % for a settings.tres without the key).
 	RSSfx.set_effects_volume(settings.effects_volume_percent)
-	await welcome_panel_check()
-	
 	setup_mouse_passthrough()
 	start_everything()
-
-
-func welcome_panel_check() -> void:
-	# Welcome menu temporarily disabled — skip the show path and always hide.
-	# This matches the existing returning-user path (should_show() == false).
-	#if pnl_welcome.should_show():
-		#get_window().always_on_top = false
-		#RSUtl.fit_and_center_window_to_display(get_window())
-		#btn_floating_menu.hide()
-		#pnl_welcome.start()
-		#await pnl_welcome.completed
-		#settings.welcome_version = ProjectSettings.get_setting("application/config/version")
-		#save_settings()
-
-	pnl_welcome.hide()
 
 
 func setup_mouse_passthrough():
@@ -593,8 +574,6 @@ func _notification(what: int) -> void:
 func quit():
 	_log.i("Exiting...")
 
-	# Don't save anything if we haven't finished configuring, the settings may be in a bad state
-	#if !pnl_welcome.should_show():
 	save_settings()
 	user_mng.save_all()
 	summary_mng.save_current_summary()
