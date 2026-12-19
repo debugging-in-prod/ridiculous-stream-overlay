@@ -25,6 +25,16 @@
 #               every other fixture value unchanged, then the fixture's are
 #               entered back (the wrapper greps them on disk). No credential
 #               value, fixture or test, may appear in anything logged.
+#               Zero hand-editing (M3 Task 2, twitch_zero_setup_*): the
+#               fixture's missing redirect_url loads blank, means
+#               RSSettings.TWITCH_REDIRECT_URL_DEFAULT and is never written; the
+#               fixture's Twitch setup is complete with it; a sign-in never
+#               replaces the fixture's broadcaster_id/name; every client ID
+#               change (drawer check, "Forget saved") cleared the saved sign-in
+#               (the fixture's auth.conf holds no section the token uses, so the
+#               wrapper's byte check proves nothing else in it was touched) and
+#               reached Twitcher's OAuthSetting at once; "Forget saved" clears it
+#               there at once; the fixture's credentials are entered back.
 #   turn_stream_off_migrate
 #               the same checks on tests/fixtures/upgrade_v2 (upgrade_v1 plus
 #               the Turn Stream Off settings as PR #66 saved them before the
@@ -56,9 +66,14 @@
 #   tests/run_upgrade.sh <godot> upgrade_preserve
 #   tests/run_upgrade.sh <godot> upgrade_turn_stream_off
 #
-# Offline: the fixture itself keeps Twitch (empty redirect_url) and the relay
-# (empty nivek_relay_url) off, so nothing is blanked in memory (that would be
-# written by the forced saves). The relay env vars are unset and its
+# Offline: the overlay is never started here (no "Save & Start Overlay"), so
+# RSTwitcher.start never runs, and the fixture keeps the relay (empty
+# nivek_relay_url) and auto_connect off, so nothing is blanked in memory (that
+# would be written by the forced saves). (The fixture's blank redirect_url used
+# to keep Twitch off too; since M3 Task 2 a blank one means
+# RSSettings.TWITCH_REDIRECT_URL_DEFAULT, so the fixture's Twitch setup is now
+# complete: twitch_zero_setup_* checks.) The zero-setup checks stub the sign-in
+# and the account lookup (RSTwitcher.authorize_hook / current_user_hook). The relay env vars are unset and its
 # nivek_relay.env cache is pinned empty, as in tests/test_isolation.gd.
 extends Node
 
@@ -349,7 +364,9 @@ func _check_preserve() -> void:
 	_report("thanks_position_save_preserves", pos_on_disk == RSThanks.PRESET_BOTTOM_CENTER \
 		and RS.settings.thanks_position == RSThanks.PRESET_BOTTOM_CENTER,
 		"on_disk='%s' in_memory='%s'" % [pos_on_disk, RS.settings.thanks_position])
+	var forgotten0: int = RS.twitcher.sign_ins_forgotten
 	_check_twitch_credentials_drawer(path, expected)
+	await _check_twitch_zero_setup(path, expected, forgotten0)
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# All three saves above went through tmp + rename. Boot-time saves are not counted.
 	var saves: int = loader.settings_saves_ok - saves0
@@ -405,6 +422,77 @@ func _check_twitch_credentials_drawer(path: String, expected: Dictionary) -> voi
 	var leaks: int = _leak_logger.count_containing([fixture_id, fixture_secret,
 		PRESERVE_TWITCH_CLIENT_ID, PRESERVE_TWITCH_CLIENT_SECRET])
 	_report("twitch_credentials_not_logged", leaks == 0, "%d logged line(s) contain a credential value" % leaks)
+
+
+## Zero hand-editing of Twitch settings on the upgraded data (M3 Task 2), right
+## after _check_twitch_credentials_drawer (which changed the client ID to a
+## dummy and back: `forgotten0` is RSTwitcher.sign_ins_forgotten before it).
+## Details print booleans and key names only.
+func _check_twitch_zero_setup(path: String, expected: Dictionary, forgotten0: int) -> void:
+	var s: RSSettings = RS.settings
+	var tw: RSTwitcher = RS.twitcher
+	var wc: RSWinConfig = RS.win_config
+	var text := FileAccess.get_file_as_string(path)
+	# redirect_url: not in the fixture, loads blank, means the default, never written.
+	var redirect_ok: bool = not expected.has("redirect_url") and s.redirect_url.is_empty() \
+		and s.effective_redirect_url() == RSSettings.TWITCH_REDIRECT_URL_DEFAULT \
+		and not text.contains("\nredirect_url = ") \
+		and wc.ln_twitch_redirect_url != null and wc.ln_twitch_redirect_url.text == RSSettings.TWITCH_REDIRECT_URL_DEFAULT
+	_report("twitch_zero_setup_redirect_default", redirect_ok,
+		"fixture_has_key=%s blank_in_memory=%s effective_is_default=%s written_to_disk=%s drawer_shows_it=%s" % [
+		expected.has("redirect_url"), s.redirect_url.is_empty(),
+		s.effective_redirect_url() == RSSettings.TWITCH_REDIRECT_URL_DEFAULT, text.contains("\nredirect_url = "),
+		wc.ln_twitch_redirect_url != null and wc.ln_twitch_redirect_url.text == RSSettings.TWITCH_REDIRECT_URL_DEFAULT])
+	# The fixture's Twitch setup is now complete without editing settings.tres.
+	var setup_ok: bool = s.is_twitch_app_setup() and s.is_twitcher_setup() \
+		and RSTwitcher.start_skip_reason(s, false).is_empty()
+	_report("twitch_zero_setup_complete", setup_ok, "app_setup=%s twitcher_setup=%s start_skip_reason_empty=%s" % [
+		s.is_twitch_app_setup(), s.is_twitcher_setup(), RSTwitcher.start_skip_reason(s, false).is_empty()])
+
+	# A (stubbed) sign-in never replaces the saved broadcaster: no lookup made.
+	var lookups := [0]
+	tw.authorize_hook = func() -> bool: return true
+	tw.current_user_hook = func() -> Dictionary:
+		lookups[0] += 1
+		return {"id": "999999999", "login": "upgrade_other_account"}
+	var signed: bool = await tw.authorize()
+	tw.authorize_hook = Callable()
+	tw.current_user_hook = Callable()
+	tw.is_authorized = false
+	tw.last_connect_error = ""
+	var bad_bc := _diff(_reload(path), expected)
+	var bc_ok: bool = signed and lookups[0] == 0 \
+		and s.broadcaster_id == str(expected.get("broadcaster_id", "?")) \
+		and s.broadcaster_name == str(expected.get("broadcaster_name", "?")) and bad_bc.is_empty()
+	_report("twitch_zero_setup_broadcaster_kept", bc_ok, "signed_in=%s lookups=%d id_kept=%s name_kept=%s differs: %s" % [
+		signed, lookups[0], s.broadcaster_id == str(expected.get("broadcaster_id", "?")),
+		s.broadcaster_name == str(expected.get("broadcaster_name", "?")), ", ".join(bad_bc)])
+
+	# The drawer check's two client ID changes each cleared the saved sign-in and
+	# reached Twitcher at once (the fixture's ID is in OAuthSetting now).
+	var setting: OAuthSetting = tw.auth.oauth_setting
+	var fixture_id: String = str(expected.get("client_id", ""))
+	var fixture_secret: String = str(expected.get("client_secret", ""))
+	var switch_ok: bool = tw.sign_ins_forgotten == forgotten0 + 2 and setting.client_id == fixture_id \
+		and setting.get_client_secret() == fixture_secret
+	_report("twitch_zero_setup_client_switch", switch_ok, "sign_ins_cleared=%d (want 2) oauth_setting_has_fixture_app=%s" % [
+		tw.sign_ins_forgotten - forgotten0, setting.client_id == fixture_id])
+
+	# "Forget saved" clears the application in memory at once (no restart),
+	# then the fixture's credentials are entered back.
+	wc.forget_twitch_credentials()
+	wc.apply_twitch_credentials()
+	var cleared: bool = s.client_id.is_empty() and s.client_secret.is_empty() \
+		and setting.client_id.is_empty() and setting.client_secret.is_empty()
+	wc.ln_twitch_client_id.text = fixture_id
+	wc.ln_twitch_client_secret.text = fixture_secret
+	wc.apply_twitch_credentials()
+	var bad_back := _diff(_reload(path), expected)
+	var back: bool = bad_back.is_empty() and setting.client_id == fixture_id and tw.sign_ins_forgotten == forgotten0 + 4
+	_report("twitch_zero_setup_forget_in_memory", cleared and back, "cleared_at_once=%s restored=%s differs: %s" % [
+		cleared, back, ", ".join(bad_back)])
+	var leaks: int = _leak_logger.count_containing([fixture_id, fixture_secret])
+	_report("twitch_zero_setup_not_logged", leaks == 0, "%d logged line(s) contain a credential value" % leaks)
 
 
 func _check_blocked() -> void:

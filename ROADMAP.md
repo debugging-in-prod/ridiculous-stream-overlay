@@ -346,8 +346,8 @@ Done when:
 Work items:
 - New config menus and changed first-run flows. This is intentional; the
   current flows can change.
-- Re-enable or replace the disabled first-run welcome flow. Task 1, this
-  branch (`feat/twitch-credentials-drawer`): the Twitch client ID/secret, the
+- Re-enable or replace the disabled first-run welcome flow. Task 1
+  (`feat/twitch-credentials-drawer`, #73): the Twitch client ID/secret, the
   welcome flow's only remaining unique job, are entered in a collapsed
   "Twitch app credentials" drawer in the config window (right above Connect
   with Twitcher; same pattern as the OBS drawer, built before
@@ -355,9 +355,26 @@ Work items:
   filled with the saved secret; a blank field keeps the saved value, "Forget
   saved" is the explicit clear; neither value is logged. Checks:
   `config_twitch_credentials_drawer` (smoke), `twitch_credentials_*`
-  (upgrade). Still by hand in `settings.tres`: `broadcaster_id`,
-  `broadcaster_name`, `redirect_url` (with an empty one `RSTwitcher.start`
-  aborts at Start, `RSSettings.is_twitcher_setup`).
+  (upgrade). Task 2, this branch (`feat/zero-hand-edit-twitch`), removed the last hand
+  edits: a blank `redirect_url` means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`
+  (`http://localhost:18297`, the sign-in's OAuthSetting in `rs_main.tscn`;
+  shown read-only in the drawer to register on the Twitch app; the blank is
+  never written), and a blank `broadcaster_id` / `broadcaster_name` is filled
+  from the signed-in account after the first sign-in and saved
+  (`RSTwitcher.ensure_broadcaster_id`; also before EventSub subscribes when
+  Start connects with it still blank; a saved value is never replaced).
+  `RSTwitcher.start_skip_reason` leaves Twitch off with one warning for a
+  relay-only install (device token only) or with no broadcaster and no
+  connect coming. #73 lows fixed: `apply_credentials` clears the in-memory
+  client ID/secret when the saved ones are blank ("Forget saved" works
+  without a restart), and a saved client ID change clears the old
+  application's saved sign-in before the next sign-in
+  (`RSTwitcher.forget_saved_sign_in`). Checks: `twitch_zero_setup`,
+  `relay_only_start` (smoke), `twitch_zero_setup_*` (upgrade). Not verified
+  here: a real sign-in + Get Users lookup (network), Windows by eye.
+  Open: no field to change `broadcaster_id` to another channel (edit
+  `settings.tres`); signing in with a different Twitch account keeps the saved
+  broadcaster.
 - Remove the need for users to bring their own Twitch client ID/secret where
   the relay can cover it.
 - Agent-friendly setup, so Grok Bot, Claude Code, Gemini and other agents can

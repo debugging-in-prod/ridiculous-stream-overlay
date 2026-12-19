@@ -484,6 +484,9 @@ func _run() -> void:
 	await _test_discord_url_config()
 	await _test_config_obs_drawer()
 	await _test_config_twitch_credentials_drawer()
+	# Zero hand-editing (M3 Task 2): before config_shown_once, so its drawer
+	# toggles and connect results are covered by it too.
+	await _test_twitch_zero_setup()
 	_test_discord_url_old_settings()
 	# Before config_shown_once, so it also covers the slider moves.
 	await _test_effects_volume_config()
@@ -506,6 +509,7 @@ func _run() -> void:
 	# is started here. Must run before anything else starts the overlay; it ends
 	# with the overlay started (through the primary button). ---
 	await _test_startup_start()
+	await _test_relay_only_start()
 	await _test_overlay_mode()
 	await _test_panels()
 	await _test_chat_context_menu(user)
@@ -2146,6 +2150,304 @@ func _test_config_twitch_credentials_drawer() -> void:
 		", ".join(others1), ", ".join(others4), ui1, blank_keeps, id_replaced, discarded, forgotten,
 		not_logged, leaks, logged.size(), closed, same_size,
 		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
+
+
+## Dummy values for twitch_zero_setup / relay_only_start (never real ones). The
+## checks fail if any of them shows up in the log.
+const SMOKE_ZERO_CLIENT_ID_A := "smoke-zero-client-id-a-not-real"
+const SMOKE_ZERO_CLIENT_ID_B := "smoke-zero-client-id-b-not-real"
+const SMOKE_ZERO_SECRET := "smoke-zero-secret-not-real"
+const SMOKE_ZERO_SECRET_2 := "smoke-zero-secret-2-not-real"
+const SMOKE_ZERO_DEVICE_TOKEN := "smoke-zero-device-token-not-real"
+const SMOKE_ZERO_BROADCASTER_ID := "900000001"
+const SMOKE_ZERO_BROADCASTER_LOGIN := "rso_smoke_signed_in"
+
+
+## M3 Task 2, zero hand-editing of Twitch settings, on the shown config window
+## before Start (nothing here signs in for real or opens a connection; the
+## RSTwitcher seams authorize_hook / current_user_hook stand in for the OAuth
+## sign-in and the Get Users lookup). Reports twitch_zero_setup with one flag
+## per part:
+## - redirect_default: a fresh RSSettings has a blank redirect_url whose
+##   effective value is RSSettings.TWITCH_REDIRECT_URL_DEFAULT, which is the
+##   redirect URL of rs_main.tscn's OAuthSetting (what the sign-in uses); a
+##   saved non-blank value is kept as it is; is_twitcher_setup() is true with
+##   the redirect URL blank; the drawer shows the URL read-only.
+## - broadcaster: a stubbed sign-in with a blank broadcaster_id fills id and
+##   login from the signed-in account and saves them (re-read from disk); a
+##   saved id is never replaced (no lookup made); a saved name is kept when only
+##   the id was blank; a failed lookup fails the sign-in with a reason and
+##   leaves the id blank; a stubbed sign-in without current_user_hook makes no
+##   lookup.
+## - forget_in_memory: credentials typed into the drawer reach Twitcher's
+##   OAuthSetting at once; "Forget saved" + save clears them there at once (no
+##   restart, no sign-in), and the sign-in failure reason says so.
+## - client_switch: a fake saved sign-in (a fake section under the real token's
+##   identifier in the throwaway user://auth.conf, no real token) is cleared
+##   when the saved client ID changes, before "Connect with Twitcher" signs in
+##   (the stubbed sign-in sees no saved sign-in); a secret-only change and
+##   re-entering the same ID keep it.
+## - skip_reasons: RSTwitcher.start_skip_reason for a device-token-only
+##   install (relay-only), an app with no broadcaster and no connect coming,
+##   one with a connect coming, and a complete setup.
+## - same_size: the drawer opened (as a click does) and closed through all of
+##   this: the window size, natural_height and recorded shown resizes do not
+##   change (config_shown_once covers the whole run too).
+## - not_logged: no dummy value appears in anything logged or printed.
+## Everything is restored: settings as before (saved), seams cleared, not
+## signed in, the auth.conf as it was.
+func _test_twitch_zero_setup() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var tw: RSTwitcher = RS.twitcher
+	var s: RSSettings = RS.settings
+	var path := RSSettings.get_settings_filepath()
+	await _physics_frames(2)
+	var bad: PackedStringArray = []
+	var shown: bool = wc.visible
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+	var saved := {"broadcaster_id": s.broadcaster_id, "broadcaster_name": s.broadcaster_name,
+		"client_id": s.client_id, "client_secret": s.client_secret, "redirect_url": s.redirect_url}
+	var chat_broadcaster: TwitchUser = tw.twitch_chat.broadcaster_user
+	var chat_sender: TwitchUser = tw.twitch_chat.sender_user
+	_logger.take_all()
+	_logger.take_prints()
+	_logger.capture_all = true
+	_logger.capture_prints = true
+	wc.set_twitch_credentials_drawer_open(true)
+	await _physics_frames(2)
+
+	# --- redirect_default ---
+	var fresh := RSSettings.new()
+	var scene_url: String = tw.auth.oauth_setting.redirect_url if tw.auth != null and tw.auth.oauth_setting != null else ""
+	var kept := RSSettings.new()
+	kept.redirect_url = "http://localhost:7777/custom"
+	var full := RSSettings.new()
+	full.client_id = SMOKE_ZERO_CLIENT_ID_A
+	full.client_secret = SMOKE_ZERO_SECRET
+	full.broadcaster_id = SMOKE_ZERO_BROADCASTER_ID
+	var redirect_ok: bool = fresh.redirect_url.is_empty() \
+		and fresh.effective_redirect_url() == RSSettings.TWITCH_REDIRECT_URL_DEFAULT \
+		and scene_url == RSSettings.TWITCH_REDIRECT_URL_DEFAULT \
+		and kept.effective_redirect_url() == "http://localhost:7777/custom" \
+		and full.is_twitcher_setup() and full.redirect_url.is_empty() \
+		and wc.ln_twitch_redirect_url != null and wc.ln_twitch_redirect_url.is_visible_in_tree() \
+		and not wc.ln_twitch_redirect_url.editable \
+		and wc.ln_twitch_redirect_url.text == RSSettings.TWITCH_REDIRECT_URL_DEFAULT
+	if not redirect_ok:
+		bad.append("redirect: fresh_blank=%s effective_default=%s scene_matches=%s kept=%s setup_with_blank=%s drawer_row=%s" % [
+			fresh.redirect_url.is_empty(), fresh.effective_redirect_url() == RSSettings.TWITCH_REDIRECT_URL_DEFAULT,
+			scene_url == RSSettings.TWITCH_REDIRECT_URL_DEFAULT,
+			kept.effective_redirect_url() == "http://localhost:7777/custom", full.is_twitcher_setup(),
+			wc.ln_twitch_redirect_url != null and wc.ln_twitch_redirect_url.text == RSSettings.TWITCH_REDIRECT_URL_DEFAULT])
+
+	# --- broadcaster ---
+	var lookups := [0]
+	var who := [{"id": SMOKE_ZERO_BROADCASTER_ID, "login": SMOKE_ZERO_BROADCASTER_LOGIN}]
+	tw.authorize_hook = func() -> bool: return true
+	tw.current_user_hook = func() -> Dictionary:
+		lookups[0] += 1
+		return who[0]
+	s.broadcaster_id = ""
+	s.broadcaster_name = ""
+	var resolved0: int = tw.broadcaster_ids_resolved
+	var ok1: bool = await tw.authorize()
+	var disk1 := _reload_settings(path)
+	var filled: bool = ok1 and lookups[0] == 1 and s.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
+		and s.broadcaster_name == SMOKE_ZERO_BROADCASTER_LOGIN and tw.broadcaster_ids_resolved == resolved0 + 1 \
+		and disk1 != null and disk1.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
+		and disk1.broadcaster_name == SMOKE_ZERO_BROADCASTER_LOGIN \
+		and tw.twitch_chat.broadcaster_user != null and tw.twitch_chat.broadcaster_user.id == SMOKE_ZERO_BROADCASTER_ID
+	# A saved id is never replaced: no lookup at all.
+	who[0] = {"id": "900000002", "login": "rso_smoke_other"}
+	var ok2: bool = await tw.authorize()
+	var never_replaced: bool = ok2 and lookups[0] == 1 and s.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
+		and s.broadcaster_name == SMOKE_ZERO_BROADCASTER_LOGIN
+	# Only the id blank: the saved name stays.
+	s.broadcaster_id = ""
+	s.broadcaster_name = "rso_smoke_kept_name"
+	var ok3: bool = await tw.authorize()
+	var name_kept: bool = ok3 and s.broadcaster_id == "900000002" and s.broadcaster_name == "rso_smoke_kept_name"
+	# The lookup fails: the sign-in fails with a reason, the id stays blank.
+	s.broadcaster_id = ""
+	who[0] = {}
+	var ok4: bool = await tw.authorize()
+	var lookup_fail: bool = not ok4 and s.broadcaster_id.is_empty() and not tw.last_connect_error.is_empty()
+	# Stubbed sign-in without current_user_hook: no lookup, the sign-in succeeds.
+	tw.current_user_hook = Callable()
+	var lookups_before: int = lookups[0]
+	var ok5: bool = await tw.authorize()
+	var no_lookup: bool = ok5 and lookups[0] == lookups_before and s.broadcaster_id.is_empty() \
+		and tw.last_connect_error.is_empty()
+	var broadcaster_ok: bool = filled and never_replaced and name_kept and lookup_fail and no_lookup
+	if not broadcaster_ok:
+		bad.append("broadcaster: filled=%s never_replaced=%s name_kept=%s lookup_fail=%s no_lookup=%s" % [
+			filled, never_replaced, name_kept, lookup_fail, no_lookup])
+	s.broadcaster_id = str(saved["broadcaster_id"])
+	s.broadcaster_name = str(saved["broadcaster_name"])
+	wc.clear_twitch_result()
+
+	# --- forget_in_memory ---
+	var setting: OAuthSetting = tw.auth.oauth_setting
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
+	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET
+	wc.apply_twitch_credentials()
+	var applied_now: bool = setting.client_id == SMOKE_ZERO_CLIENT_ID_A and setting.get_client_secret() == SMOKE_ZERO_SECRET
+	wc.forget_twitch_credentials()
+	wc.apply_twitch_credentials()
+	var cleared_now: bool = s.client_id.is_empty() and s.client_secret.is_empty() \
+		and setting.client_id.is_empty() and setting.client_secret.is_empty() and setting.get_client_secret().is_empty() \
+		and tw.sign_in_failure_reason() == "no Twitch client ID in settings"
+	# apply_credentials itself (what every sign-in/connect runs) with blank settings.
+	setting.client_id = SMOKE_ZERO_CLIENT_ID_B
+	setting.set_client_secret(SMOKE_ZERO_SECRET_2)
+	tw.apply_credentials()
+	var apply_clears: bool = setting.client_id.is_empty() and setting.client_secret.is_empty()
+	var forget_ok: bool = applied_now and cleared_now and apply_clears
+	if not forget_ok:
+		bad.append("forget_in_memory: applied_now=%s cleared_now=%s apply_clears=%s" % [applied_now, cleared_now, apply_clears])
+
+	# --- client_switch ---
+	var token: OAuthToken = tw.auth.token
+	var cache: String = token._cache_path
+	var ident: String = token._identifier
+	var cache_abs: String = ProjectSettings.globalize_path(cache)
+	var cache_existed: bool = FileAccess.file_exists(cache)
+	var cache_before: PackedByteArray = FileAccess.get_file_as_bytes(cache) if cache_existed else PackedByteArray()
+	var fake_sign_in := func() -> void:
+		var cfg := ConfigFile.new()
+		cfg.load(cache)
+		cfg.set_value(ident, "access_token", "not-a-token")
+		cfg.set_value(ident, "expire_date", 1)
+		cfg.save(cache)
+	var forgotten0: int = tw.sign_ins_forgotten
+	fake_sign_in.call()
+	var faked: bool = RSTwitcher.cache_has_sign_in(cache, ident)
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
+	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET
+	wc.apply_twitch_credentials()
+	var first_cleared: bool = faked and not RSTwitcher.cache_has_sign_in(cache, ident) and tw.sign_ins_forgotten == forgotten0 + 1
+	fake_sign_in.call()
+	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET_2
+	wc.apply_twitch_credentials()
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
+	wc.apply_twitch_credentials()
+	var kept_same: bool = RSTwitcher.cache_has_sign_in(cache, ident) and tw.sign_ins_forgotten == forgotten0 + 1 \
+		and s.client_secret == SMOKE_ZERO_SECRET_2
+	# Another ID typed, then "Connect with Twitcher": cleared before the sign-in.
+	var seen_at_sign_in := [true]
+	tw.authorize_hook = func() -> bool:
+		seen_at_sign_in[0] = RSTwitcher.cache_has_sign_in(cache, ident) or tw.has_saved_sign_in()
+		return false
+	tw.is_authorized = true
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
+	await wc._on_btn_connect_twitch_pressed()
+	var switch_cleared: bool = not seen_at_sign_in[0] and tw.sign_ins_forgotten == forgotten0 + 2 \
+		and s.client_id == SMOKE_ZERO_CLIENT_ID_B and setting.client_id == SMOKE_ZERO_CLIENT_ID_B \
+		and not RSTwitcher.cache_has_sign_in(cache, ident)
+	var switch_ok: bool = first_cleared and kept_same and switch_cleared
+	if not switch_ok:
+		bad.append("client_switch: first_cleared=%s secret_only_and_same_id_keep=%s cleared_before_sign_in=%s" % [
+			first_cleared, kept_same, switch_cleared])
+	wc.clear_twitch_result()
+	if cache_existed:
+		var f := FileAccess.open(cache, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(cache_before)
+			f.close()
+	elif FileAccess.file_exists(cache):
+		DirAccess.remove_absolute(cache_abs)
+
+	# --- skip_reasons ---
+	var relay_only := RSSettings.new()
+	relay_only.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	var no_bc := RSSettings.new()
+	no_bc.client_id = SMOKE_ZERO_CLIENT_ID_A
+	no_bc.client_secret = SMOKE_ZERO_SECRET
+	var r_relay: String = RSTwitcher.start_skip_reason(relay_only, true)
+	var r_wait: String = RSTwitcher.start_skip_reason(no_bc, false)
+	var skip_ok: bool = r_relay.contains("relay-only") and not relay_only.is_twitcher_setup() \
+		and not r_wait.is_empty() and not r_wait.contains("relay-only") \
+		and RSTwitcher.start_skip_reason(no_bc, true).is_empty() \
+		and RSTwitcher.start_skip_reason(full, false).is_empty()
+	if not skip_ok:
+		bad.append("skip_reasons: relay='%s' wait='%s'" % [r_relay, r_wait])
+
+	# --- restore ---
+	tw.authorize_hook = Callable()
+	tw.current_user_hook = Callable()
+	tw.is_authorized = false
+	tw.last_connect_error = ""
+	for k: String in saved:
+		s.set(k, saved[k])
+	tw.twitch_chat.broadcaster_user = chat_broadcaster
+	tw.twitch_chat.sender_user = chat_sender
+	tw.apply_broadcaster_id(str(saved["broadcaster_id"]))
+	tw.apply_credentials()
+	RS.save_settings()
+	wc.load_twitch_credential_fields()
+	wc.clear_twitch_result()
+	wc.refresh_twitch_button()
+	wc.set_twitch_credentials_drawer_open(false)
+	await _physics_frames(3)
+	await get_tree().process_frame
+	_logger.capture_all = false
+	_logger.capture_prints = false
+	var logged := _logger.take_all()
+	logged.append_array(_logger.take_prints())
+	var leaks := 0
+	for line: String in logged:
+		for v: String in [SMOKE_ZERO_CLIENT_ID_A, SMOKE_ZERO_CLIENT_ID_B, SMOKE_ZERO_SECRET, SMOKE_ZERO_SECRET_2,
+				SMOKE_ZERO_DEVICE_TOKEN, "not-a-token"]:
+			if line.contains(v):
+				leaks += 1
+	var not_logged: bool = leaks == 0
+	var restored: bool = s.client_id == str(saved["client_id"]) and s.broadcaster_id == str(saved["broadcaster_id"]) \
+		and not wc.is_twitch_credentials_drawer_open() and not tw.started and not tw.is_connected_to_twitch
+	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
+	_report("twitch_zero_setup", shown and redirect_ok and broadcaster_ok and forget_ok and switch_ok and skip_ok \
+			and not_logged and restored and same_size,
+		"shown=%s redirect_default=%s broadcaster=%s forget_in_memory=%s client_switch=%s skip_reasons=%s not_logged=%s(%d hit(s) in %d line(s)) restored=%s same_size=%s(%s -> %s natural %d -> %d shown_resizes +%d)%s" % [
+		shown, redirect_ok, broadcaster_ok, forget_ok, switch_ok, skip_ok, not_logged, leaks, logged.size(), restored,
+		same_size, size0, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0,
+		"" if bad.is_empty() else " | " + "; ".join(bad)])
+
+
+## Relay-only launch (M3): after "Save & Start Overlay" (startup_after_start)
+## with no Twitch application in the settings, Twitch was told to start but
+## left itself off with no error (no EventSub/chat bound, not connected, no
+## connect error, no reconnect loop: nothing is ready to reconnect). Then the
+## settings of a fresh install with only a peanutbudder device token (dummy,
+## relay url set, no socket opened: RSNivekRelay.start is not called again):
+## the relay becomes the cheer source, RSTwitcher.start() again stays off for
+## the same relay-only reason, and nothing raises an error. Restored after.
+func _test_relay_only_start() -> void:
+	_begin()
+	var tw: RSTwitcher = RS.twitcher
+	var relay: RSNivekRelay = RS.nivek_relay
+	var s: RSSettings = RS.settings
+	var after_start: bool = RS.overlay_active and tw.started and not tw.is_ready and not tw.is_connected_to_twitch \
+		and tw.last_connect_error.is_empty() and not tw.eventsub.event.is_connected(tw.on_event) \
+		and not tw.twitch_chat.message_received.is_connected(tw._on_chat_message_received)
+	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
+	var saved_ws: Variant = relay._ws
+	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	var reason: String = RSTwitcher.start_skip_reason(s, s.auto_connect or tw.is_authorized)
+	var relay_source: bool = relay.is_enabled() and RS.cheer_source() == relay
+	tw.start()
+	await _physics_frames(2)
+	var stays_off: bool = reason.contains("relay-only") and not tw.is_ready and not tw.is_connected_to_twitch \
+		and not tw.eventsub.event.is_connected(tw.on_event) and relay._ws == saved_ws
+	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
+	var restored: bool = not relay.is_enabled() and RS.cheer_source() == tw
+	_report("relay_only_start", after_start and relay_source and stays_off and restored,
+		"twitch_off_after_start=%s device_token_only:relay_is_cheer_source=%s twitch_stays_off=%s(reason relay-only=%s, no socket opened=%s) restored=%s" % [
+		after_start, relay_source, stays_off, reason.contains("relay-only"), relay._ws == saved_ws, restored])
 
 
 ## settings.tres as it is on disk now (bypasses the resource cache).

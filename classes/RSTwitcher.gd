@@ -49,6 +49,16 @@ var authorize_hook: Callable
 ## saved_sign_in_hook, when valid, replaces the saved-token check in
 ## has_saved_sign_in() (returns bool), so no auth.conf is read or written.
 var saved_sign_in_hook: Callable
+## current_user_hook, when valid, replaces the Twitch API lookup of the
+## signed-in account in fetch_signed_in_user(): called with no arguments,
+## returns {"id": String, "login": String} ({} = the lookup failed), no network.
+## With authorize_hook set and this one not, no lookup is made at all (a stubbed
+## sign-in never reaches the real API; ensure_broadcaster_id is skipped).
+var current_user_hook: Callable
+## How often forget_saved_sign_in() ran (tests).
+var sign_ins_forgotten := 0
+## How often ensure_broadcaster_id() filled a blank broadcaster_id (tests).
+var broadcaster_ids_resolved := 0
 
 
 ## Starts EventSub and chat. Called once, by RSMain when the overlay starts
@@ -57,8 +67,11 @@ func start():
 	started = true
 	#---------------
 	_log.i("Starting...")
-	if !RS.settings.is_twitcher_setup():
-		_log.w("Missing twitcher setup stuff. Abort setup")
+	var skip: String = start_skip_reason(RS.settings, RS.settings.auto_connect or is_authorized)
+	if not skip.is_empty():
+		# Relay-only (only a device token) lands here: a warning, no error, and
+		# nothing connects or reconnects.
+		_log.w("Twitch not started: %s" % skip)
 		return
 	#---------------
 	#irc.received_privmsg.connect(_on_irc_received_privmsg)
@@ -70,6 +83,21 @@ func start():
 	if RS.settings.auto_connect or is_authorized:
 		await get_tree().create_timer(2.0).timeout
 		await connect_to_twitch()
+
+
+## Why start() leaves Twitch off ("" = it starts). Pure, no network:
+## - no Twitch application (client ID / secret): relay-only, nothing to sign in
+##   with (a fresh install with only a peanutbudder device token);
+## - no broadcaster_id and no connect coming (`will_connect` false: neither
+##   auto_connect nor a sign-in this session): nothing would fill it. With a
+##   connect coming, connect_to_twitch() reads it from the sign-in first.
+## Never names a credential.
+static func start_skip_reason(s: RSSettings, will_connect: bool) -> String:
+	if s == null or not s.is_twitch_app_setup():
+		return "no Twitch application in settings (relay-only)"
+	if s.broadcaster_id.is_empty() and not will_connect:
+		return "no broadcaster yet; sign in with \"Connect with Twitcher\" before Start"
+	return ""
 
 
 ## Sign-in only (OAuth), no EventSub or chat: what the config window's
@@ -86,12 +114,93 @@ func authorize() -> bool:
 		is_authorized = bool(hooked)
 	else:
 		is_authorized = await auth.authorize()
-	if is_authorized:
-		last_connect_error = ""
-		_log.i("Signed in to Twitch")
-	else:
+	if not is_authorized:
 		_fail_connect(sign_in_failure_reason())
-	return is_authorized
+		return false
+	_log.i("Signed in to Twitch")
+	# Zero hand-editing: a blank broadcaster_id is read from this sign-in.
+	if RS.settings.broadcaster_id.is_empty() and can_look_up_signed_in_user():
+		if not await ensure_broadcaster_id():
+			_fail_connect("signed in, but could not read your Twitch account")
+			return false
+	last_connect_error = ""
+	return true
+
+
+## False only for a stubbed sign-in (authorize_hook) with no current_user_hook:
+## tests that stub the sign-in never reach the real Twitch API.
+func can_look_up_signed_in_user() -> bool:
+	return current_user_hook.is_valid() or not authorize_hook.is_valid()
+
+
+## Fills a blank RS.settings.broadcaster_id (and broadcaster_name, if that is
+## blank too) from the signed-in account, saves the settings and points chat and
+## EventSub at it. A saved broadcaster_id is never replaced (returns true at
+## once). Call after a successful sign-in. Returns whether a broadcaster_id is
+## set afterwards. Logs the login only, never a token or credential.
+func ensure_broadcaster_id() -> bool:
+	var s: RSSettings = RS.settings
+	if not s.broadcaster_id.is_empty():
+		return true
+	var who: Dictionary = await fetch_signed_in_user()
+	var id: String = str(who.get("id", "")).strip_edges()
+	if id.is_empty() or not id.is_valid_int():
+		_log.w("Could not read the signed-in Twitch account; broadcaster_id stays blank")
+		return false
+	s.broadcaster_id = id
+	if s.broadcaster_name.strip_edges().is_empty():
+		s.broadcaster_name = str(who.get("login", "")).strip_edges()
+	broadcaster_ids_resolved += 1
+	RS.save_settings()
+	_log.i("Broadcaster set from the Twitch sign-in: %s" % s.broadcaster_name)
+	apply_chat_identity()
+	apply_broadcaster_id(id)
+	return true
+
+
+## The signed-in account as {"id", "login"} ({} when it can't be read). Uses
+## the Twitch API (Get Users with no filter = the token's own user) unless
+## current_user_hook is set; makes no request for a stubbed sign-in.
+func fetch_signed_in_user() -> Dictionary:
+	if current_user_hook.is_valid():
+		var hooked: Variant = await current_user_hook.call()
+		return hooked if hooked is Dictionary else {}
+	if authorize_hook.is_valid() or api == null:
+		return {}
+	var res: TwitchGetUsers.Response = await api.get_users(null)
+	if res == null or res.data.is_empty():
+		return {}
+	var user: TwitchUser = res.data[0]
+	if user == null:
+		return {}
+	return {"id": user.id, "login": user.login}
+
+
+## Drops the saved Twitch sign-in (the token section in user://auth.conf and
+## the token in memory), so the next sign-in starts fresh. RSWinConfig calls it
+## when the saved client ID changes: a token belongs to the application that
+## issued it and can't be refreshed or used with another one. A running
+## connection is not torn down; the next connect or "Reconnect with Twitcher"
+## signs in again. Never reads or logs a token value.
+func forget_saved_sign_in() -> void:
+	sign_ins_forgotten += 1
+	is_authorized = false
+	var token: OAuthToken = auth.token if auth != null else null
+	if token == null:
+		return
+	if cache_has_sign_in(token._cache_path, token._identifier):
+		token.remove_tokens()
+	token.invalidate()
+	_log.i("Cleared the saved Twitch sign-in (the Twitch application changed)")
+
+
+## The redirect URL the sign-in actually uses (rs_main.tscn's OAuthSetting,
+## RSSettings.TWITCH_REDIRECT_URL_DEFAULT), for the config window.
+func oauth_redirect_url() -> String:
+	var setting: OAuthSetting = auth.oauth_setting if auth != null else null
+	if setting != null and not setting.redirect_url.is_empty():
+		return setting.redirect_url
+	return RSSettings.TWITCH_REDIRECT_URL_DEFAULT
 
 
 ## Short reason for a failed sign-in, for the config window. The add-on's
@@ -141,6 +250,15 @@ static func cache_has_sign_in(cache_path: String, identifier: String) -> bool:
 ## Returns whether it connected. On failure emits connect_failed.
 func connect_to_twitch() -> bool:
 	apply_credentials()
+	if RS.settings.broadcaster_id.is_empty():
+		# EventSub subscribes with the broadcaster's id during service.setup(), so
+		# a blank one is read from a sign-in first (authorize() emits
+		# connect_failed itself when that fails).
+		if not await authorize():
+			return false
+		if RS.settings.broadcaster_id.is_empty():
+			_fail_connect("no broadcaster id (sign in again)")
+			return false
 	apply_chat_identity()
 	apply_broadcaster_id(RS.settings.broadcaster_id)
 	_log.i("Connecting...")
@@ -175,17 +293,29 @@ func connect_to_twitch() -> bool:
 ## Take the credentials from RSSettings instead. They live in the user data
 ## directory rather than the committed scene, so they are not published, and
 ## set_client_secret() encrypts with the local key on the way in.
+##
+## A blank saved value clears the in-memory one ("Forget saved" in the config
+## window takes effect at once, no restart): with no client ID the next sign-in
+## fails with "no Twitch client ID in settings" instead of quietly using the
+## previous application (or the scene's baked one); a blank secret is sent as
+## blank rather than the previous one.
 func apply_credentials() -> void:
+	var setting: OAuthSetting = auth.oauth_setting if auth != null else null
 	if RS.settings.client_id.is_empty():
+		if setting != null and (not setting.client_id.is_empty() or not setting.client_secret.is_empty()):
+			setting.client_id = ""
+			setting.client_secret = ""
+			_log.i("No Twitch application in settings; cleared the one in memory")
 		return
 
-	var setting: OAuthSetting = auth.oauth_setting
 	if setting == null:
 		_log.e("TwitchAuth has no OAuthSetting; cannot apply credentials")
 		return
 
 	setting.client_id = RS.settings.client_id
-	if not RS.settings.client_secret.is_empty():
+	if RS.settings.client_secret.is_empty():
+		setting.client_secret = ""
+	else:
 		setting.set_client_secret(RS.settings.client_secret)
 	# Never log the client ID or secret (config window drawer, RSWinConfig).
 	_log.i("Using the Twitch application from settings")

@@ -1199,6 +1199,15 @@ func _on_ck_shut_down_stream_reward_toggled(toggled_on: bool) -> void:
 # secret: it stays blank, its placeholder says whether one is saved. Neither
 # value is ever logged or printed. The credentials baked into rs_main.tscn are
 # never read here.
+# When a save changes the client ID (another application, or "Forget saved"),
+# the old application's saved sign-in is cleared (RSTwitcher.forget_saved_sign_in)
+# and the new credentials are applied in memory at once
+# (RSTwitcher.apply_credentials), before any sign-in: a token can't be used or
+# refreshed with another application. A secret-only change keeps the sign-in.
+# The drawer also shows, read-only, the OAuth redirect URL the sign-in uses
+# (RSSettings.TWITCH_REDIRECT_URL_DEFAULT), to register in the Twitch
+# application. No other Twitch value needs typing: the broadcaster is read from
+# the first sign-in (RSTwitcher.ensure_broadcaster_id).
 const TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT := "+ Twitch app credentials"
 const TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT := "- Twitch app credentials"
 const TWITCH_CLIENT_ID_PLACEHOLDER := "Client ID from dev.twitch.tv"
@@ -1212,6 +1221,8 @@ var gc_twitch_credentials: GridContainer
 var ln_twitch_client_id: LineEdit
 var ln_twitch_client_secret: LineEdit
 var btn_twitch_credentials_forget: Button
+## Read-only: the OAuth redirect URL to register in the Twitch application.
+var ln_twitch_redirect_url: LineEdit
 ## "Forget saved" was pressed: the next save clears both saved credentials.
 var twitch_credentials_forget_pending := false
 
@@ -1250,10 +1261,19 @@ func _build_twitch_credentials_controls() -> void:
 	btn_twitch_credentials_forget.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	btn_twitch_credentials_forget.tooltip_text = "Clears the saved client ID and secret when you save (blank fields otherwise keep them)."
 	btn_twitch_credentials_forget.pressed.connect(forget_twitch_credentials)
+	ln_twitch_redirect_url = LineEdit.new()
+	ln_twitch_redirect_url.name = &"ln_twitch_redirect_url"
+	ln_twitch_redirect_url.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ln_twitch_redirect_url.editable = false
+	ln_twitch_redirect_url.selecting_enabled = true
+	ln_twitch_redirect_url.text = twitch_redirect_url()
+	ln_twitch_redirect_url.tooltip_text = "Add this exact URL as an OAuth Redirect URL of your Twitch application (dev.twitch.tv/console). Nothing to type here."
 	gc_twitch_credentials.add_child(_thanks_caption("Client ID"))
 	gc_twitch_credentials.add_child(ln_twitch_client_id)
 	gc_twitch_credentials.add_child(_thanks_caption("Secret"))
 	gc_twitch_credentials.add_child(ln_twitch_client_secret)
+	gc_twitch_credentials.add_child(_thanks_caption("Redirect"))
+	gc_twitch_credentials.add_child(ln_twitch_redirect_url)
 	gc_twitch_credentials.add_child(Control.new())
 	gc_twitch_credentials.add_child(btn_twitch_credentials_forget)
 	load_twitch_credential_fields()
@@ -1311,6 +1331,7 @@ func load_twitch_credential_fields() -> void:
 	ln_twitch_client_id.text = RS.settings.client_id
 	ln_twitch_client_secret.text = ""
 	_refresh_twitch_credential_placeholders()
+	ln_twitch_redirect_url.text = twitch_redirect_url()
 
 
 func _refresh_twitch_credential_placeholders() -> void:
@@ -1322,6 +1343,13 @@ func _refresh_twitch_credential_placeholders() -> void:
 		if not RS.settings.client_id.is_empty() else TWITCH_CLIENT_ID_PLACEHOLDER
 	ln_twitch_client_secret.placeholder_text = TWITCH_SECRET_SAVED_PLACEHOLDER \
 		if not RS.settings.client_secret.is_empty() else TWITCH_SECRET_PLACEHOLDER
+
+
+## The OAuth redirect URL the sign-in uses (shown read-only in the drawer).
+func twitch_redirect_url() -> String:
+	if is_instance_valid(RS.twitcher):
+		return RS.twitcher.oauth_redirect_url()
+	return RSSettings.TWITCH_REDIRECT_URL_DEFAULT
 
 
 ## True when a client secret is saved (for the UI; the value is never shown).
@@ -1349,7 +1377,9 @@ func apply_twitch_credentials() -> void:
 ## Copies the credential fields into RS.settings (no save), by the rules at the
 ## top of this region: text replaces (trimmed), blank keeps, a pending "Forget
 ## saved" clears first. Afterwards the ID field shows the saved ID and the
-## secret field is blank again. True when a setting changed. Logs nothing.
+## secret field is blank again. True when a setting changed. Logs no value.
+## A changed client ID clears the old application's saved sign-in, and any
+## change is applied to Twitcher in memory at once (see the top of this region).
 func _take_twitch_credentials() -> bool:
 	if ln_twitch_client_id == null:
 		return false
@@ -1366,8 +1396,14 @@ func _take_twitch_credentials() -> bool:
 	if not secret.is_empty():
 		new_secret = secret
 	var changed: bool = new_id != s.client_id or new_secret != s.client_secret
+	var id_changed: bool = new_id != s.client_id
 	s.client_id = new_id
 	s.client_secret = new_secret
 	load_twitch_credential_fields()
+	if changed and is_instance_valid(RS.twitcher):
+		if id_changed:
+			RS.twitcher.forget_saved_sign_in()
+		RS.twitcher.apply_credentials()
+		refresh_twitch_button()
 	return changed
 #endregion
