@@ -546,6 +546,10 @@ func _on_ck_roulette_widget_toggled(toggled_on: bool) -> void:
 func _on_ck_kevin_channel_extras_toggled(toggled_on: bool) -> void:
 	RS.settings.kevin_channel_extras = toggled_on
 	RS.mark_settings_dirty()
+	# Kevin's channel-specific chat commands follow the gate without a reconnect
+	# (a no-op before the Twitch connection added the commands).
+	if is_instance_valid(RS.custom):
+		RS.custom.sync_kevin_commands()
 
 
 func _on_btn_debug_pressed() -> void:
@@ -1493,6 +1497,8 @@ var custom_media_picker_kind: String = ""
 ## Tests only: when valid, open_custom_media_picker calls it with (kind,
 ## filters) instead of showing the file dialog.
 var custom_media_picker_hook: Callable = Callable()
+## File picks dropped because the config window was already closed (smoke).
+var custom_media_picks_ignored: int = 0
 ## The last status: text and whether it was an error (for tests and tooltips).
 var custom_media_status_text: String = ""
 var custom_media_status_error := false
@@ -1708,7 +1714,14 @@ func _custom_media_dialog() -> FileDialog:
 	return fd_custom_media
 
 
+## The picker's file_selected. Ignored while this window is hidden: closing the
+## config window while the native file picker is still open must not import
+## (or save) the file picked afterwards.
 func _on_custom_media_file_selected(path: String) -> void:
+	if not visible:
+		custom_media_picks_ignored += 1
+		print("RSWinConfig: custom media pick ignored, the config window is closed")
+		return
 	import_custom_media(path)
 
 

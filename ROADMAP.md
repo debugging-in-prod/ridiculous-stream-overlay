@@ -338,14 +338,48 @@ Done so far: follow/raid/sub banners (PR #17), chat notification burst (smoke
 check `chat_notification`), Kevin-specific triggers gated off by default
 (PR #18), `!discord` link configurable in the config window (blank turns it
 off; feat/discord-url).
+M2 Task 1 (`feat/m2-gate-channel-commands`): the remaining channel-specific
+chat commands and the hardcoded OBS names are behind `kevin_channel_extras`
+(default off, unchanged for Kevin with it on). Details: docs/FEATURES.md →
+Kevin channel extras.
+- Chat commands `!c_source`, `!pandano`, `!toggle_music`, `!mika`, `!scawy`,
+  `!irad` (`RSCustom.KEVIN_CHAT_COMMANDS`): registered only while the extras
+  are on (`RSCustom.sync_kevin_commands`, at connect and when the config
+  checkbox changes, so `!help` doesn't list them elsewhere), and refused at
+  call time while off (`_kevin_refused`, counter `kevin_extras_refused`).
+- The named `!b` presets (`temptic`, `giganzo`, `jake`, `anihan`, `vex`,
+  `mrwho`; `KEVIN_BEANS_VARIANTS`), `!snow`'s Manadono line and description,
+  and the `dawdle` small-name special case.
+- Every action on Kevin's hardcoded OBS scene/source names, however it is
+  triggered: `BRB_text` in `Overlay Stream` (cig overlay, suggest-no-ads),
+  `Mic/Aux`, `Brave`, `Blur` on `main_desk` (floating-menu OBS buttons and
+  `NoOBSWS.start_connection`'s state reads), `Mozilla`, `Panda_no`,
+  `do_it_N.mp4`, `Cam-cutout` / `Cam-composite`. Turn Stream Off's
+  `StopStream` and `!discord` are not touched.
+- Still on for everyone: `!add_me`, `!discord`, `!knock`, `!whostream`, `!d`,
+  `!quack`, `!beginning`, `!yippee`, `!fart`, `!twist_it`, `!b [n]`, `!n`,
+  `!shake`, `!snow` (the snow), `!laser`, `!nuke`, `!zeroG`, `!g`, the generic
+  rewards and the Extension Bits catalog.
+- #78 lows: `RSCustomMediaPlayer` drops a video that plays but shows no
+  decoded frame within 30 frames (outside headless; `require_video_frame`) as
+  failed, like one that never starts; the config window ignores a custom media
+  file picked after it was closed.
+- Checks: `kevin_chat_commands_gated`, `kevin_extras_generic_commands`,
+  `custom_media_no_frame_fallback`, `custom_media_pick_ignored_hidden` (smoke,
+  required in `tests/verify_isolation.sh`). Not run on this machine (no Godot
+  run here); no settings key added or renamed, so the upgrade fixtures are
+  unchanged.
+- Open: the hardcoded OBS names are gated, not configurable. Making them
+  settings (scene/source fields) is still to do before the OBS module is
+  re-enabled for other streamers.
 
 Remaining work items:
 - Decide whether the chat panel (`instances/pnl_chat.gd`) should be visible by
   default, and check how it looks on a real stream.
 - Check the banners on a real stream (font size, colours, stacking). The smoke
   test checks nodes only.
-- Gate or make configurable the remaining channel-specific chat commands and
-  the hardcoded OBS names before the OBS module is re-enabled.
+- Make the hardcoded OBS scene/source names configurable (they are gated
+  behind `kevin_channel_extras` now) before the OBS module is re-enabled.
 
 ### M3: Near-zero setup
 
@@ -716,8 +750,8 @@ retries (smoke `sign_in_reset_marker_retry`).
    boot. Fix the boot size if it still overflows.
 3. Look into the Rapier warnings on 4.6.3.
 4. Do the M1.5 consistency cleanup as small PRs.
-5. Start M2's remaining items (chat panel default, gating the remaining
-   channel-specific commands).
+5. Start M2's remaining items (chat panel default, configurable OBS names;
+   the channel-specific commands are gated now).
 
 ## 8. Needs Kevin's decision
 

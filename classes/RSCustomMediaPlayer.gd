@@ -24,9 +24,13 @@
 ## jumpscare layer), inside a full-viewport AspectRatioContainer, so the video
 ## is scaled to fit the overlay with its aspect ratio kept and centered. Also
 ## on the Effects bus. One video at a time: a new one replaces the one playing.
-## Hidden and its stream dropped when it finishes, is stopped, or doesn't start
-## playing within VIDEO_START_TIMEOUT_S (a .ogv whose header is fine but whose
-## frames don't decode: RSCustomMedia only checks video headers at import).
+## Hidden and its stream dropped (video_ended reason "failed", last_error says
+## why) when it finishes, is stopped, doesn't start playing within
+## VIDEO_START_TIMEOUT_S, or starts but shows no decoded frame within
+## VIDEO_FRAME_POLL_FRAMES frames (both: a .ogv whose header is fine but whose
+## body is damaged; RSCustomMedia only checks video headers at import). The
+## no-frame check is skipped headless, where no frame texture is ever made
+## (require_video_frame).
 ## A missing, empty, unsafe or undecodable file is refused up front (play_*
 ## returns false, last_error says why, a warning line is logged); nothing is
 ## shown and no error is raised.
@@ -41,6 +45,9 @@ const VIDEO_LAYER := 100
 const MAX_AUDIO_PLAYERS := 8
 ## A video that is not playing this long after play() is dropped.
 const VIDEO_START_TIMEOUT_S := 1.5
+## Process frames a playing video gets to show its first decoded frame (a
+## texture with a size) before it is dropped as undecodable. ~0.5 s at 60 fps.
+const VIDEO_FRAME_POLL_FRAMES := 30
 ## Extra seconds past a video's length before it is hidden anyway (in case
 ## `finished` never comes).
 const VIDEO_END_GRACE_S := 2.0
@@ -67,6 +74,18 @@ var plays_refused: int = 0
 var videos_failed: int = 0
 ## Bumped on every video start and stop, so a stale watchdog does nothing.
 var _video_gen: int = 0
+## True: a playing video that shows no decoded frame within
+## VIDEO_FRAME_POLL_FRAMES is dropped as failed. Off headless (no frame
+## texture is ever produced there), on everywhere else (Windows, X11, Wayland,
+## macOS). Tests switch it on to exercise the fallback.
+var require_video_frame: bool = requires_video_frame(DisplayServer.get_name())
+## Frames the first-frame poll lasts (VIDEO_FRAME_POLL_FRAMES; tests shorten
+## it so a 1 s clip can't finish before the poll ends).
+var video_frame_poll_frames: int = VIDEO_FRAME_POLL_FRAMES
+## Tests only: when valid, called with no arguments instead of
+## video_player.get_video_texture() while polling for the first frame (lets a
+## headless test fake "no frame" or "a 64x48 frame").
+var video_texture_probe: Callable = Callable()
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSCustomMediaPlayer")
 
@@ -212,9 +231,22 @@ func _play_video(entry: Dictionary) -> bool:
 	return true
 
 
+## Whether a display server produces video frame textures to wait for: every
+## one but "headless".
+static func requires_video_frame(display_server_name: String) -> bool:
+	return display_server_name != "headless"
+
+
+## True when `tex` is a decoded frame (exists and has a size).
+static func is_video_frame(tex: Texture2D) -> bool:
+	return tex != null and tex.get_width() > 0 and tex.get_height() > 0
+
+
 ## Watchdog (not awaited by play): drops the video when it doesn't start
-## playing in time, fits the box to the video's aspect ratio once its first
-## frame is there, and hides it after its length if `finished` never came.
+## playing in time, or (require_video_frame) when it plays but no decoded frame
+## shows up within video_frame_poll_frames frames; fits the box to the video's
+## aspect ratio from that first frame; hides it after its length if `finished`
+## never came. Every drop is "failed" with last_error set and a warning logged.
 func _watch_video(gen: int) -> void:
 	var deadline: int = Time.get_ticks_msec() + int(VIDEO_START_TIMEOUT_S * 1000.0)
 	while gen == _video_gen and not video_player.is_playing() and Time.get_ticks_msec() < deadline:
@@ -227,16 +259,27 @@ func _watch_video(gen: int) -> void:
 		_log.w("Custom media: %s; hidden again" % last_error)
 		_end_video("failed")
 		return
-	# Aspect ratio from the first decoded frame (polled briefly; the default
-	# 16:9 box stays when no frame size shows up, e.g. headless).
-	for i in 30:
+	# Aspect ratio from the first decoded frame. No frame within the poll:
+	# dropped as failed (good header, damaged body), except headless, where the
+	# default 16:9 box stays and it plays on.
+	var got_frame := false
+	for i in video_frame_poll_frames:
 		if gen != _video_gen:
 			return
-		var tex: Texture2D = video_player.get_video_texture()
-		if tex != null and tex.get_width() > 0 and tex.get_height() > 0:
+		var tex: Texture2D = video_texture_probe.call() if video_texture_probe.is_valid() else video_player.get_video_texture()
+		if is_video_frame(tex):
 			video_box.ratio = float(tex.get_width()) / float(tex.get_height())
+			got_frame = true
 			break
 		await get_tree().process_frame
+	if gen != _video_gen:
+		return
+	if not got_frame and require_video_frame:
+		videos_failed += 1
+		last_error = "the video showed no picture (damaged or unusual .ogv)"
+		_log.w("Custom media: %s; hidden again" % last_error)
+		_end_video("failed")
+		return
 	var length: float = video_player.get_stream_length()
 	if length <= 0.0:
 		return

@@ -150,10 +150,14 @@ func start_connection() -> void:
 	if !is_state_open:
 		await connection_ready
 	
-	is_mic_muted = await get_input_mute("Mic/Aux")
-	is_brave_muted = await get_input_mute("Brave")
+	# "Mic/Aux", "Brave" and main_desk's "Blur" are Kevin's OBS source names:
+	# only read with kevin_channel_extras on. The stream status is generic.
+	if RSCustom.kevin_extras_on():
+		is_mic_muted = await get_input_mute("Mic/Aux")
+		is_brave_muted = await get_input_mute("Brave")
 	is_stream_on = await get_stream_status()
-	is_pixelate_on = await get_item_filter_enabled("main_desk", "Blur")
+	if RSCustom.kevin_extras_on():
+		is_pixelate_on = await get_item_filter_enabled("main_desk", "Blur")
 	
 
 func _on_event_received(event: NoOBSMessage) -> void:

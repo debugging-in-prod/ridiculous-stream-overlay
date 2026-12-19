@@ -49,13 +49,41 @@ Gated when off:
 - **Channel-specific Twitch Extension SKUs**: none today. A new one goes in
   `extension_effects` with gate `RSEffects.GATE_KEVIN` (the table's default
   gate is none, see below).
+- **Channel-specific chat commands** (M2, `RSCustom.KEVIN_CHAT_COMMANDS`):
+  `!c_source`, `!pandano`, `!toggle_music`, `!mika`, `!scawy`, `!irad`. They
+  name other streamers or drive Kevin's OBS sources. Registered with Twitch
+  only while the extras are on (`RSCustom.sync_kevin_commands`, at connect and
+  when the checkbox changes, no reconnect needed), so `!help` doesn't list them
+  for anyone else; each handler also refuses while the extras are off
+  (`RSCustom._kevin_refused`, counted in `kevin_extras_refused`).
+- **Named `!b` presets** (`RSCustom.KEVIN_BEANS_VARIANTS`): `temptic`,
+  `giganzo`, `jake`, `anihan`, `vex`, `mrwho` (other streamers' looks and
+  chat shout-outs). With the extras off, `!b vex` does what any other word
+  does: nothing. `!b <number>` is generic.
+- **`!snow`'s shout-out**: the snow is generic; the chat line naming Manadono
+  (and the command description naming him) only with the extras on.
+- **Actions on Kevin's hardcoded OBS scene/source names**, wherever they are
+  triggered: `BRB_text` in `Overlay Stream` (`toggle_cig_overlay`,
+  `suggest_no_ads`), `Mic/Aux` (`_toggle_mic_mute`, floating-menu mic),
+  `Brave` (floating-menu browser sound), `Blur` on `main_desk` (floating-menu
+  pixelate), `Mozilla` (`!toggle_music`), `Panda_no` (`!pandano`),
+  `do_it_<1-3>.mp4` (`play_doit`), `Colour Correction` on `Cam-cutout` /
+  `Cam-composite` (`change_streamer_colour`). `NoOBSWS.start_connection` reads
+  the Mic/Aux, Brave and Blur state only with the extras on (the stream status
+  is generic). The OBS module itself is still disabled; Turn Stream Off's
+  `StopStream` is not affected.
+- The `dawdle` username's small-text names in `destructibles_names`.
 
 Still on for everyone: the rewards `beans`, `Give advice`, `Get advice`,
 `Force raid a random streamer`, `Change Stream Title`, `Granades!`, `fart`,
 `Cheer!`; the Twitch Extension Bits catalog (`beans`, `test_beans`,
 `grenades`, `jumpscare_woman`, see "Twitch Extension Bits catalog" below);
-all chat commands; follows, raids, cheers, subs; the slot machine widget
-(relay `slots`); the roulette wheel widget (relay `roulette`); the floating menu.
+the generic chat commands (`!add_me`, `!discord` (link set in the config
+window, blank turns it off), `!knock`, `!whostream`, `!d`, `!quack`,
+`!beginning`, `!yippee`, `!fart`, `!twist_it`, `!b [n]`, `!n`, `!shake`,
+`!snow`, `!laser`, `!nuke`, `!zeroG`, `!g`); follows, raids, cheers, subs;
+the slot machine widget (relay `slots`); the roulette wheel widget (relay
+`roulette`); the floating menu's non-OBS buttons.
 
 Opt-in, each behind its own toggle in the config window (default off, not
 Kevin channel extras): the Turn Stream Off triggers, i.e. the `Shut down
@@ -92,10 +120,10 @@ release it slides to the nearest window edge (`calculate_anchored_pos`,
 | Physics → names (`btn_names`) | `_on_btn_names_pressed` → `RSCustom.destructibles_names("", 5, 48)` | 5 copies of a random known user's display name fall as physics text, in their chat colour (default green). Does nothing if there are no known users or "Names on screen" is off. | partial: `names_disabled_by_config` checks the toggle only. The text texture is read back from a SubViewport (`label_renderer.gd`), and the headless dummy renderer returns null ("Parameter t is null"). | same |
 | Physics → grenade (`btn_granade`) | `_on_btn_granade_pressed` → `RSPhysicsScene.spawn_grenade` | A grenade spawns (max 69 alive). After a 4 s fuse it explodes, destroys bodies in range and pushes others. | yes, `menu_grenade` | same |
 | Body count label (`lb_count`) | `update_obj_count` on `RSPhysicsScene.count_updated` | Shows the live body count. Hidden at 0. | indirectly (count used by every physics test) | same |
-| OBS → cig break (`btn_cig`) | `_on_btn_cig_pressed` → `RSCustom.suggest_no_ads` + `toggle_cig_overlay` | Toggles OBS item `BRB_text` in scene `Overlay Stream`. May post a "don't watch the ads" chat message naming a live known streamer. | no: needs OBS WebSocket and Twitch. The noOBS module is disabled in `RSMain.start_everything` (start commented out), so today it only logs `WebSocket not initialized`. | same |
-| OBS → mic (`btn_mic`) | `_on_btn_mic_pressed` → `NoOBSWS.toggle_mic_mute` | Toggles mute on OBS input `Mic/Aux`. The mic indicator turns salmon/green. | no: OBS (module disabled, see above) | same |
-| OBS → browser sound (`btn_brave_sound`) | `_on_btn_brave_sound_pressed` → `NoOBSWS.toggle_brave_mute` | Toggles mute on OBS input `Brave` | no: OBS | same |
-| OBS → pixelate (`btn_pixelate`) | `_on_btn_pixelate_pressed` | Toggles OBS filter `Blur` on source `main_desk` | no: OBS | same |
+| OBS → cig break (`btn_cig`) **[extras]** | `_on_btn_cig_pressed` → `RSCustom.suggest_no_ads` + `toggle_cig_overlay` | Toggles OBS item `BRB_text` in scene `Overlay Stream`. May post a "don't watch the ads" chat message naming a live known streamer. | no: needs OBS WebSocket and Twitch. The noOBS module is disabled in `RSMain.start_everything` (start commented out), so today it only logs `WebSocket not initialized`. | same |
+| OBS → mic (`btn_mic`) **[extras]** | `_on_btn_mic_pressed` → `NoOBSWS.toggle_mic_mute` | Toggles mute on OBS input `Mic/Aux`. The mic indicator turns salmon/green. | no: OBS (module disabled, see above) | same |
+| OBS → browser sound (`btn_brave_sound`) **[extras]** | `_on_btn_brave_sound_pressed` → `NoOBSWS.toggle_brave_mute` | Toggles mute on OBS input `Brave` | no: OBS | same |
+| OBS → pixelate (`btn_pixelate`) **[extras]** | `_on_btn_pixelate_pressed` | Toggles OBS filter `Blur` on source `main_desk` | no: OBS. With the extras off the four OBS buttons do nothing: `kevin_chat_commands_gated` (mic / browser sound / pixelate state unchanged, cig refused). | same |
 | Chat (`btn_chat`) | `_on_btn_chat_pressed` | Shows/hides the chat panel | yes, `menu_panel_toggles` | same |
 | User list (`btn_user_list`) | `_on_btn_user_list_pressed` | Opens settings panel tab 1 and toggles it | yes, `menu_panel_toggles` | same |
 | Settings (`btn_settings_v2`) | `_on_btn_settings_v2_pressed` → `RSMain.enter_config_mode` | Overlay goes away (menu hidden, full passthrough) and the config window appears | yes, `overlay_config_switch` | Wayland: see config mode in §5 |
@@ -122,7 +150,7 @@ Twitch API call.
 | `beans` | `RSCustom.beans` | Redeemer's custom beans, or cans | yes, `reward_beans` | same |
 | `open useless website` **[extras]** | `open_useless_website` | Opens https://theuselessweb.com/ in the default browser | no: opens a browser | same (`OS.shell_open`) |
 | `open browser history` **[extras]** | `open_browser_history` | Launches Brave at `brave://history` | no: external program | **Windows only**: hardcoded `C:/Program Files/BraveSoftware/...` |
-| `remove the cig break overlay` **[extras]** | `toggle_cig_overlay` | Toggles OBS `BRB_text` | no: OBS | same |
+| `remove the cig break overlay` **[extras]** | `toggle_cig_overlay` | Toggles OBS `BRB_text` | no: OBS. Gate (off silent, on reaches `RSCustom.obs_hook`): `kevin_chat_commands_gated` | same |
 | `Give advice` | `RSVetting.custom_rewards_vetting(give_advice)` | After vetting, appends to `<data_dir>/advice_collection.json` | no: the vetting UI needs a human decision. Unknown users may queue a notification. | same |
 | `Get advice` | `get_advice` | Posts a random saved advice line to chat | no: sends Twitch chat | same |
 | `Shut down stream` **[opt-in: toggle "'Shut down stream' reward"]** | `alert_on_stop_streaming` → `RSAlertOverlay.initialize_stop_streaming` | Turn Stream Off (Dario's reward): an alert bar counts down 10 s (no cancel button), then calls OBS `StopStream`. A `redeemed_at` older than 60 s is refused. While a countdown is already up it does nothing. | yes, `reward_shut_down_stream_alert` (bar shown without cancel, cancelled in code before the OBS call), `turn_stream_off_reward_stop_stream` (StopStream to a fake OBS), `turn_stream_off_off_no_obs` (toggle off: nothing), `turn_stream_off_overlap_one_countdown` | same |
@@ -130,10 +158,10 @@ Twitch API call.
 | `Force raid a random streamer` | `RSAlertOverlay.wheel_of_random_raid` | Currently only posts "Raid random wheel is broken!" to chat (early `return`) | no: sends chat | same |
 | `Impersonate iRadDev` **[extras]** | vetting → `impersonate_iRad` | Sends the message as the named known user | no: Twitch | same |
 | `Change Stream Title` | vetting → `change_stream_title` | Sets the stream title to `<input> - <user>` | no: Twitch API | same |
-| `Do it!` **[extras]** | `play_doit` | Restarts OBS media `do_it_<1-3>.mp4` | no: OBS | same |
-| `Toggle mute mic on stream` **[extras]** | inline | Toggles OBS `Mic/Aux`. Posts a teasing chat line if the redeemer is `trickylady`. | no: OBS | same |
+| `Do it!` **[extras]** | `play_doit` | Restarts OBS media `do_it_<1-3>.mp4` | no: OBS. Gate (reward and direct call): `kevin_chat_commands_gated` | same |
+| `Toggle mute mic on stream` **[extras]** | `_toggle_mic_mute` | Toggles OBS `Mic/Aux`. Posts a teasing chat line if the redeemer is `trickylady`. | no: OBS. Gate: `kevin_chat_commands_gated` | same |
 | `Granades!` | `RSPhysicsScene.spawn_grenade` | One grenade | yes, `reward_grenade` | same |
-| `Change streamer colour` **[extras]** | `change_streamer_colour` | Sets OBS filter `Colour Correction` on `Cam-cutout`/`Cam-composite` | no: OBS | same |
+| `Change streamer colour` **[extras]** | `change_streamer_colour` | Sets OBS filter `Colour Correction` on `Cam-cutout`/`Cam-composite` | no: OBS. Gate: `kevin_chat_commands_gated` | same |
 | `Beer Nye!` **[extras]** | `beer_nye_the_science_guy` | Shows and plays `res://local_res/beer-nye.ogv`, hidden again when it finishes | yes, `reward_beer_nye` | same |
 | `smoke chirp` **[extras]** | `play_smoke_chirp_sound` | Plays `local_res/smoke-detector-chirp.ogg` | yes, `sfx_commands` (`reward_smoke_chirp`) | same |
 | `fart` | `play_fart` | Plays a random file from `local_res/farts/` | yes, `sfx_commands` (`reward_fart`) | same |
@@ -155,26 +183,31 @@ Twitch API call.
 ### 2c. Chat commands: `RSCustom.add_commands` (local, via twitcher `TwitchCommand`)
 
 Registered only after Twitch connects. Every handler takes
-`(from_username, TwitchCommandInfo, args)`.
+`(from_username, TwitchCommandInfo, args)`. Rows marked **[extras]** are
+registered only while `kevin_channel_extras` is on (`RSCustom.sync_kevin_commands`)
+and refuse at call time while it is off. Gate checks: `kevin_chat_commands_gated`
+(off: silent, none registered; on: registered, chat lines reach
+`RSCustom.chat_hook` and OBS actions `RSCustom.obs_hook`) and
+`kevin_extras_generic_commands` (generic commands with the extras off).
 
 | Command (aliases) | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
 | `!add_me` | `RSUserMng._on_user_request_add` | Adds the chatter to known users | no: Twitch API lookup | same |
 | `!discord` | `RSCustom.discord` → `discord_reply` | Plays the discord sfx and posts "Join Discord: <link>", the link being `RSSettings.discord_url` ("Discord invite" in the config window; default `https://discord.gg/4YhKaHkcMb`, the link that used to be hard-coded, also for a `settings.tres` saved before the setting existed). Surrounding spaces are trimmed. Blank turns the command off: no chat reply, no sound. | yes, `discord_command` (default, configured, padded, blank; the reply goes to `RSCustom.chat_hook` instead of Twitch chat) | same |
-| `!c_source` | `c_source` | Plays `sfx_scissors.ogg` and posts a link | no: sends chat. The sfx isn't in `local_res` (loaded from the user data dir). | same |
-| `!knock` | `knock` | Plays `local_res/knock.mp3` | yes, `sfx_commands` | same |
-| `!pandano` | `pandano` | Restarts OBS media `Panda_no` | no: OBS | same |
+| `!c_source` **[extras]** | `c_source` | Plays `sfx_scissors.ogg` and posts a link | off: `kevin_chat_commands_gated`. On: no, the sfx isn't in `local_res` (loaded from the user data dir). | same |
+| `!knock` | `knock` | Plays `local_res/knock.mp3` | yes, `sfx_commands`, `kevin_extras_generic_commands` | same |
+| `!pandano` **[extras]** | `pandano` | Restarts OBS media `Panda_no` | gate only: `kevin_chat_commands_gated` (no OBS) | same |
 | `!whostream` | `whostream` | Posts which known users are live | no: Twitch API | same |
 | `!d` | `play_discord_notification` | Plays the `sfx/discord` player (Effects bus) | yes, `sfx_commands` (`d`) | same |
 | `!quack` | `RS.play_sfx.bind("quack")` | Plays `sfx_quack_01/02.ogg` | yes, `sfx_commands` (`quack`) | same |
-| `!toggle_music` | `toggle_music` | Toggles mute on OBS input `Mozilla` | no: OBS | same |
-| `!mika`, `!scawy`, `!irad` | `play_mika_system_of_a_down`, `play_scawy_dunkaccino`, `play_irad_being_irad` | Post chat. `!mika`/`!scawy` also play an sfx from the user data dir. | no: send chat, and the sfx aren't in `local_res` | same |
+| `!toggle_music` **[extras]** | `toggle_music` | Toggles mute on OBS input `Mozilla` (teasing line for `gingerc4t`) | gate only: `kevin_chat_commands_gated` (no OBS) | same |
+| `!mika`, `!scawy`, `!irad` **[extras]** | `play_mika_system_of_a_down`, `play_scawy_dunkaccino`, `play_irad_being_irad` | Post chat. `!mika`/`!scawy` also play an sfx from the user data dir. | `kevin_chat_commands_gated`: all three silent with the extras off; `!irad` (chat only) checked with them on, also through its registered command. `!mika`/`!scawy` with the extras on: no, the sfx aren't in `local_res` | same |
 | `!beginning`, `!yippee`, `!twist_it` | `play_beginning`, `play_yippee`, `play_twist_it` | Play an sfx | no: the files (`sfx_jacob_zuma_*`, `sfx_yippee.ogg`, `twist-it/dick-twist.mp3`) aren't in `local_res`. They come from `<data_dir>/sfx/`, which a clean test dir doesn't have. | same |
 | `!fart` | `play_fart` | Random fart | yes, `sfx_commands` (`fart`) | same |
-| `!b [n]` | `spawn_fake_beans` | n cans (1 by default; if n > 100, a random 50–100). Named presets: `temptic`, `giganzo`, `jake`, `anihan`, `vex`, `mrwho`. Most of these post chat; `temptic` also triggers zero-G. | yes, `cmd_fake_beans` (numeric only; the presets send chat) | same |
+| `!b [n]` | `spawn_fake_beans` | n cans (1 by default; if n > 100, a random 50–100). **[extras]** Named presets: `temptic`, `giganzo`, `jake`, `anihan`, `vex`, `mrwho`. Most of these post chat; `temptic` also triggers zero-G. With the extras off a preset does nothing. | yes, `cmd_fake_beans` and `kevin_extras_generic_commands` (numeric); presets: refused with the extras off (`kevin_chat_commands_gated`), not run with them on (the images aren't in `local_res`) | same |
 | `!n` | `add_name_to_scene` | The chatter's name as physics text | no: text rendering (see names) | same |
 | `!shake` | `shake_bodies` | 10 random impulses over 0.5 s | yes, `cmd_shake` | same |
-| `!snow` | `let_it_snow` | The `manadono_snow` shader overlay shows for 10 s | no: posts to Twitch chat before showing the snow | same |
+| `!snow` | `let_it_snow` | The `manadono_snow` shader overlay shows for 10 s. **[extras]** Posts a line naming Manadono first. | yes, `kevin_extras_generic_commands` (snow, no line with the extras off) and `kevin_chat_commands_gated` (line with them on) | same |
 | `!laser [angle]` | `laser` | See menu laser | yes, via `menu_laser` (same function) | same |
 | `!nuke` | `nuke` | See menu nuke | yes, via `menu_nuke` (same function) | same |
 | `!zeroG [secs]` (`zerog`, `0g`, `0G`) | `zero_g` | Gravity 0 for 1–180 s (default 30) | yes, `cmd_zero_g` | same |
@@ -347,7 +380,7 @@ The thanks Preview button is disabled until the overlay is started.
 | Slot machine widget toggle (`ck_slots_widget`) | `_on_ck_slots_widget_toggled` → `RSSettings.slots_widget_enabled` (default on) | Shows or hides the slots widget for relay `slots` spins. Off only hides the animation; spins are still settled by nivek, deduped and the cursor advances. | yes, `slots_disabled` | same |
 | Roulette wheel widget toggle (`ck_roulette_widget`, in the scene right under the slots toggle, so it is measured before the window is first shown) | `_on_ck_roulette_widget_toggled` → `RSSettings.roulette_widget_enabled` (default on; an older `settings.tres` without the key loads it on) → `RSRoulette.apply_settings` | Off hides a running wheel at once and skips new `roulette` spins (still deduped; the cursor advances). | yes, `roulette_disabled`; upgrade `roulette_widget_default` | same |
 | Effects volume slider (row `hb_effects_volume` built in code under the goal unlock toggles: caption "Effects volume", `sl_effects_volume` 0..100 %, readout `lb_effects_volume_value` with a fixed width) | `_on_sl_effects_volume_changed` → `RSSettings.effects_volume_percent` (default 100; an older `settings.tres` without the key loads 100) → `RSSfx.set_effects_volume`, applied at boot from `RSMain._ready` | Scales the **Effects** bus live (linear amplitude: 50 % ≈ -6 dB; 0 % mutes the bus). Every sound is on one of two buses (`default_bus_layout.tres`, also created at runtime by `RSSfx.ensure_buses`). **Notifications** (never scaled): chat message (`pnl_chat` `chat_msg`), chat notification burst (`msg_notification` `sfx`), notifications panel (`sfx_notif`), follow / raid / sub alert (`sfx/event_alert`). **Effects**: everything else (rewards, beans and names, physics / grenade / nuke, jumpscare, quack, `!d` / `!discord`, Cheer!, slots, roulette, wheel, alert overlay, Beer Nye's video, config sound previews). New players default to Effects (RSMain hooks `SceneTree.node_added`). TTS skips the buses, so `RSCustom.speak_tts` passes the slider % as the `tts_speak` volume (was 100) and speaks nothing at 0 %. Per-sound loudness (e.g. the slots' -8 dB) is unchanged. Saved by the debounced autosave like the toggles; the window keeps its size. | yes, `effects_volume_config`, `effects_volume_tts`, `audio_buses`; upgrade `effects_volume_default`, `effects_volume_saved`, `restart_effects_volume` | TTS volume scale differs per platform (Linux speech-dispatcher maps 0..100 to -100..100; Windows SAPI and macOS take it as 0..100) |
-| Custom sounds & videos drawer (`btn_custom_media_drawer` "+ Custom sounds & videos", right below the OBS drawer; body `vb_custom_media`: checkbox `ck_custom_media_agree` "I won't breach copyright" + the agreement text, name field `ln_custom_media_name`, "Add sound" / "Add video", status `lb_custom_media_status`, formats note + ffmpeg command `ln_custom_media_ffmpeg`, the reward note, item rows with Preview / Remove) | `_build_custom_media_controls`, `open_custom_media_picker` → `FileDialog` (`ACCESS_FILESYSTEM`, open one file, OS dialog where available) → `import_custom_media` → `RS.custom_media.import_file`; `remove_custom_media`; `preview_custom_media` → `RS.custom_media_player.play_entry` | Collapsed by default and on every hide; opens inside the scroll area, built before `fit_to_content`, so the window never resizes (adding / removing items too). Add buttons disabled with the gate hint until the agreement is ticked (`RSSettings.custom_media_copyright_agreed`, debounced save). Picked files are copied into `user://custom_media/` and the settings saved; the status line shows the result (green) or the reason it failed (red, e.g. the ffmpeg command or a failed save). Preview: sounds at once, videos once the overlay is started. Remove stops it and deletes the copy, never the original. See "Custom media (M5)" below. | yes, `config_custom_media_drawer` (gate, filters, dialog access, add / refuse / remove, no resize), `custom_media_persist_failure`, `custom_media_playback`; the real file dialog: no (manual) | Linux: the OS dialog needs the XDG desktop portal, else Godot's own dialog. Windows: an item is stopped before its copy is deleted (an open file can't be deleted) |
+| Custom sounds & videos drawer (`btn_custom_media_drawer` "+ Custom sounds & videos", right below the OBS drawer; body `vb_custom_media`: checkbox `ck_custom_media_agree` "I won't breach copyright" + the agreement text, name field `ln_custom_media_name`, "Add sound" / "Add video", status `lb_custom_media_status`, formats note + ffmpeg command `ln_custom_media_ffmpeg`, the reward note, item rows with Preview / Remove) | `_build_custom_media_controls`, `open_custom_media_picker` → `FileDialog` (`ACCESS_FILESYSTEM`, open one file, OS dialog where available) → `import_custom_media` → `RS.custom_media.import_file`; `remove_custom_media`; `preview_custom_media` → `RS.custom_media_player.play_entry` | Collapsed by default and on every hide; opens inside the scroll area, built before `fit_to_content`, so the window never resizes (adding / removing items too). Add buttons disabled with the gate hint until the agreement is ticked (`RSSettings.custom_media_copyright_agreed`, debounced save). Picked files are copied into `user://custom_media/` and the settings saved (a pick that arrives after the window was closed is ignored, #78 low); the status line shows the result (green) or the reason it failed (red, e.g. the ffmpeg command or a failed save). Preview: sounds at once, videos once the overlay is started. Remove stops it and deletes the copy, never the original. See "Custom media (M5)" below. | yes, `config_custom_media_drawer` (gate, filters, dialog access, add / refuse / remove, no resize), `custom_media_persist_failure`, `custom_media_playback`, `custom_media_pick_ignored_hidden`; the real file dialog: no (manual) | Linux: the OS dialog needs the XDG desktop portal, else Godot's own dialog. Windows: an item is stopped before its copy is deleted (an open file can't be deleted) |
 | Kevin channel extras toggle | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing or unreadable. | yes, `settings_autosave` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | Toggle Debug View | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
@@ -822,8 +855,17 @@ events). UI: the "Custom sounds & videos" drawer in the config window.
   or `play(id)`.
 - **Fallback.** A missing, empty, hand-edited or undecodable file is refused
   up front (Preview shows why in red; a reward does nothing and logs a
-  warning line); a video that doesn't start playing within 1.5 s is hidden and
-  freed again. No error is raised either way.
+  warning line); a video that doesn't start playing within 1.5 s, or plays but
+  shows no decoded frame within 30 frames (~0.5 s at the 60 fps cap; a good
+  header with a damaged body, #78 low), is hidden and freed again (reason
+  "failed", the warning says why). The no-frame check is skipped headless,
+  where no frame texture is ever made (`RSCustomMediaPlayer.require_video_frame`
+  / `requires_video_frame`). No error is raised either way
+  (`custom_media_playback`, `custom_media_no_frame_fallback`).
+- **Picker after close** (#78 low). A file picked in the native file dialog
+  after the config window was closed (the dialog can outlive it) is ignored:
+  nothing is imported or saved (`RSWinConfig._on_custom_media_file_selected`,
+  `custom_media_pick_ignored_hidden`).
 
 - **Local only.** Files are copied into `user://custom_media/` on the
   streamer's PC and played from there; nothing is uploaded or hosted. The
@@ -856,7 +898,8 @@ events). UI: the "Custom sounds & videos" drawer in the config window.
   decoded at import (a file Godot can't decode is removed again); video is
   only header-checked (Ogg + Theora header), because Theora frames decode only
   in a playing VideoStreamPlayer. A video with a good header and damaged
-  frames is caught by the player instead (see Fallback).
+  frames is caught by the player instead (see Fallback: not starting, or no
+  frame within the poll).
 - **Failed saves** (#77 low). When saving the settings after an import or
   remove fails (e.g. settings saves are blocked), the change is rolled back:
   the import's copy is deleted, a removed entry comes back with its file, and

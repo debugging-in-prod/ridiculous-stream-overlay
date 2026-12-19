@@ -362,14 +362,18 @@ if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 	fail_step smoke_all "SMOKE FAIL line(s) in log"
 fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
-# kevin_channel_extras off, Kevin's extras gated, the #75 marker fix, the M5
-# local custom media store, UI and playback (+ #77 save failure), the #76
-# marker retry, and the config window never resized while shown.
+# kevin_channel_extras off, Kevin's extras gated (M2: his chat commands and
+# hardcoded OBS actions too, generic commands still on), the #75 marker fix,
+# the M5 local custom media store, UI and playback (+ #77 save failure, #78
+# no-frame fallback and closed-window pick), the #76 marker retry, and the
+# config window never resized while shown.
 require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE extension_catalog_generic OK' \
 	'^SMOKE extension_sku_extras_off OK' \
 	'^SMOKE kevin_extras_gated_skus OK' \
 	'^SMOKE kevin_extras_off OK' \
+	'^SMOKE kevin_chat_commands_gated OK' \
+	'^SMOKE kevin_extras_generic_commands OK' \
 	'^SMOKE twitch_client_id_mid_stream OK' \
 	'^SMOKE custom_media_agreement_gate OK' \
 	'^SMOKE custom_media_formats_load OK' \
@@ -379,6 +383,8 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE config_custom_media_drawer OK' \
 	'^SMOKE custom_media_persist_failure OK' \
 	'^SMOKE custom_media_playback OK' \
+	'^SMOKE custom_media_no_frame_fallback OK' \
+	'^SMOKE custom_media_pick_ignored_hidden OK' \
 	'^SMOKE config_shown_once OK resized_while_shown=\[\]' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
