@@ -76,9 +76,10 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   Still needs a look by eye on Kevin's Wayland/libdecor setup and on Windows.
   Tabbed config window (`feat/win-config-tabs`): the ~27-row single page
   (about 1094 px tall at runtime) is now five tabs above the pinned "Save &
-  Start Overlay" / "Save & Return" button, at about 728 x 560 (height
-  `RSWinConfig.CONFIG_WINDOW_HEIGHT`; taller only if the tallest tab with
-  every drawer collapsed needs it, decided before the window is shown; width
+  Start Overlay" / "Save & Return" button, fitted to 728 x 568 at runtime
+  (height 568 because the tallest tab with every drawer collapsed needs it;
+  `RSWinConfig.CONFIG_WINDOW_HEIGHT` 560 is the minimum target, decided
+  before the window is shown; width
   fitted before show so the five titles fit with 8 px gaps, `TAB_GAP`; the
   600 in the scene is only a floor, the old notes' 600 x 560 was never the
   runtime width): Start
