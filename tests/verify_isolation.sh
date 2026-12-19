@@ -369,8 +369,9 @@ fi
 # no-frame fallback and closed-window pick), the #76 marker retry, the Effects
 # volume slider's release preview (before Start and mid-stream), the tabbed
 # config window (five tabs, fixed height, every tab and drawer shown with no
-# resize, one setting per tab persisted, preview timer cancelled on hide), and
-# the config window never resized while shown.
+# resize, one setting per tab persisted, preview timer cancelled on hide), the
+# config window never resized while shown, and an unreadable paid ledger
+# (user://paid_effects.json) kept as .bad instead of being overwritten.
 require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE extension_catalog_generic OK' \
 	'^SMOKE extension_sku_extras_off OK' \
@@ -412,6 +413,7 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE config_shown_once OK resized_while_shown=\[\]' \
 	'^SMOKE config_height_lock OK' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
+	'^SMOKE paid_ledger_bad_preserved OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
 
 # 4-10. User settings survive an update (renamed keys migrated), an unreadable settings.tres is never

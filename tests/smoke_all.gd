@@ -636,6 +636,7 @@ func _run() -> void:
 	# Paid ledger (RSPaidLedger): seen ids saved before the effect runs, waiting
 	# scares saved and restored across a restart.
 	await _test_paid_ledger_file()
+	await _test_paid_ledger_bad_preserved()
 	await _test_paid_ledger_restart()
 	await _test_effect_queue_watchdog()
 	await _test_watchdog_abort_jumpscare()
@@ -6762,6 +6763,8 @@ func _test_paid_ledger_file() -> void:
 	var check := func(label: String, main_text: Variant, tmp_text: Variant, want_paid: Array, want_pending: int) -> void:
 		_remove_test_file(main_p)
 		_remove_test_file(tmp_p)
+		# Corrupt cases move the main aside (paid_ledger_bad_preserved checks that).
+		_remove_paid_bad_files(main_p)
 		if main_text != null:
 			_write_test_file(main_p, str(main_text))
 		if tmp_text != null:
@@ -6784,6 +6787,7 @@ func _test_paid_ledger_file() -> void:
 
 	_remove_test_file(main_p)
 	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
 	var first: bool = RSPaidLedger.write_file(main_p, tmp_p, good) == OK and not FileAccess.file_exists(tmp_p) \
 		and RSPaidLedger.read_file(main_p, tmp_p)["seen"]["paid"] == ["power_up:a", "extension:b"]
 	var second_ledger := RSPaidLedger.empty()
@@ -6813,6 +6817,115 @@ func _test_paid_ledger_file() -> void:
 	_report("paid_ledger_file", reads_ok and first and second and event_ok and bad_ok,
 		"reads=%s write=%s rewrite_existing=%s event_round_trip=%s wrong_types_default=%s" % [
 		"ok" if reads_ok else ",".join(cases), first, second, event_ok, bad_ok])
+
+
+## RSPaidLedger.read_file keeps an unreadable main file instead of letting the
+## next save write over it (temp paths in the throwaway data dir):
+## - corrupt main, no tmp: reads empty, the main is renamed to <main>.bad with
+##   its bytes unchanged; a following write_file makes a new valid main and
+##   leaves the .bad alone;
+## - a second corrupt main: renamed to <main>.bad.1, <main>.bad not overwritten;
+## - corrupt main + truncated tmp: the main is still renamed (<main>.bad.2);
+## - corrupt main + complete tmp: the tmp is used, nothing is renamed;
+## - missing main, or a valid main: nothing is renamed;
+## - a main that exists but can't be opened (Linux/macOS only: permissions set
+##   to 0; skipped on Windows or when the open still works, e.g. as root): moved
+##   to the next free name with its bytes intact.
+func _test_paid_ledger_bad_preserved() -> void:
+	_begin()
+	var main_p := "user://smoke_paid_ledger_bad.json"
+	var tmp_p := "user://smoke_paid_ledger_bad.json.tmp"
+	var bad0 := main_p + ".bad"
+	var bad1 := main_p + ".bad.1"
+	var bad2 := main_p + ".bad.2"
+	var bad3 := main_p + ".bad.3"
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
+	var good := {"version": 1, "seen": {"paid": ["power_up:keep"], "cheer": []}, "pending": []}
+	var good_text := JSON.stringify(good)
+	var bad: Array[String] = []
+
+	# Corrupt main, no tmp: moved to .bad, bytes unchanged.
+	const CORRUPT_A := "{\"seen\": {\"paid\": [\"power_up:a\""
+	_write_test_file(main_p, CORRUPT_A)
+	var got: Dictionary = RSPaidLedger.read_file(main_p, tmp_p)
+	if not (got["seen"]["paid"] as Array).is_empty() or FileAccess.file_exists(main_p) \
+			or _read_test_file(bad0) != CORRUPT_A:
+		bad.append("first_corrupt main_left=%s bad=%s" % [FileAccess.file_exists(main_p), _read_test_file(bad0)])
+	# The later save writes a new main and leaves the .bad alone.
+	if RSPaidLedger.write_file(main_p, tmp_p, good) != OK \
+			or RSPaidLedger.read_file(main_p, tmp_p)["seen"]["paid"] != ["power_up:keep"] \
+			or _read_test_file(bad0) != CORRUPT_A or FileAccess.file_exists(bad1):
+		bad.append("save_after_keep bad=%s bad1=%s" % [_read_test_file(bad0), FileAccess.file_exists(bad1)])
+
+	# A second corrupt main: .bad exists, so .bad.1; .bad untouched.
+	const CORRUPT_B := "[1, 2]"
+	_write_test_file(main_p, CORRUPT_B)
+	RSPaidLedger.read_file(main_p, tmp_p)
+	if FileAccess.file_exists(main_p) or _read_test_file(bad1) != CORRUPT_B or _read_test_file(bad0) != CORRUPT_A:
+		bad.append("second_corrupt bad=%s bad1=%s" % [_read_test_file(bad0), _read_test_file(bad1)])
+
+	# Corrupt main + truncated tmp: the tmp isn't used, so the main is kept as .bad.2.
+	const CORRUPT_C := "not json {"
+	_write_test_file(main_p, CORRUPT_C)
+	_write_test_file(tmp_p, good_text.left(10))
+	RSPaidLedger.read_file(main_p, tmp_p)
+	if FileAccess.file_exists(main_p) or _read_test_file(bad2) != CORRUPT_C:
+		bad.append("truncated_tmp bad2=%s" % _read_test_file(bad2))
+	_remove_test_file(tmp_p)
+
+	# Corrupt main + complete tmp: the tmp wins, nothing is renamed.
+	_write_test_file(main_p, CORRUPT_C)
+	_write_test_file(tmp_p, good_text)
+	got = RSPaidLedger.read_file(main_p, tmp_p)
+	if got["seen"]["paid"] != ["power_up:keep"] or _read_test_file(main_p) != CORRUPT_C or FileAccess.file_exists(bad3):
+		bad.append("complete_tmp paid=%s main=%s bad3=%s" % [got["seen"]["paid"], _read_test_file(main_p), FileAccess.file_exists(bad3)])
+	_remove_test_file(tmp_p)
+
+	# Missing main, then a valid main: nothing is renamed or created.
+	_remove_test_file(main_p)
+	RSPaidLedger.read_file(main_p, tmp_p)
+	if FileAccess.file_exists(main_p) or FileAccess.file_exists(bad3):
+		bad.append("missing main=%s bad3=%s" % [FileAccess.file_exists(main_p), FileAccess.file_exists(bad3)])
+	_write_test_file(main_p, good_text)
+	got = RSPaidLedger.read_file(main_p, tmp_p)
+	if got["seen"]["paid"] != ["power_up:keep"] or _read_test_file(main_p) != good_text or FileAccess.file_exists(bad3):
+		bad.append("valid main=%s bad3=%s" % [_read_test_file(main_p), FileAccess.file_exists(bad3)])
+
+	# Exists but can't be opened: renamed to the next free name (.bad.3).
+	var unopenable := "skipped (Windows)"
+	if OS.get_name() != "Windows":
+		var locked_text := "{\"seen\": {\"paid\": [\"power_up:locked\"]}}"
+		_write_test_file(main_p, locked_text)
+		FileAccess.set_unix_permissions(main_p, 0)
+		if FileAccess.open(main_p, FileAccess.READ) != null:
+			unopenable = "skipped (file still opens)"
+			FileAccess.set_unix_permissions(main_p, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+		else:
+			got = RSPaidLedger.read_file(main_p, tmp_p)
+			var moved: bool = not FileAccess.file_exists(main_p) and FileAccess.file_exists(bad3)
+			if moved:
+				FileAccess.set_unix_permissions(bad3, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+			else:
+				FileAccess.set_unix_permissions(main_p, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+			var kept_ok: bool = moved and _read_test_file(bad3) == locked_text and (got["seen"]["paid"] as Array).is_empty()
+			unopenable = "ok" if kept_ok else "moved=%s bad3=%s" % [moved, _read_test_file(bad3)]
+			if not kept_ok:
+				bad.append("unopenable " + unopenable)
+
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
+	_report("paid_ledger_bad_preserved", bad.is_empty(), "%s unopenable=%s" % [
+		"cases=ok" if bad.is_empty() else "failed=[%s]" % "; ".join(bad), unopenable])
+
+
+## Removes <main>.bad and <main>.bad.1 .. .bad.9 left by RSPaidLedger.preserve_bad_file.
+func _remove_paid_bad_files(main_path: String) -> void:
+	_remove_test_file(main_path + RSPaidLedger.BAD_SUFFIX)
+	for i in range(1, 10):
+		_remove_test_file("%s%s.%d" % [main_path, RSPaidLedger.BAD_SUFFIX, i])
 
 
 ## The paid ledger across a simulated crash/restart (RS.custom pointed at temp
@@ -6940,6 +7053,7 @@ func _test_paid_ledger_restart() -> void:
 	c4.free()
 	_remove_test_file(main_p)
 	_remove_test_file(tmp_p)
+	_remove_paid_bad_files(main_p)
 
 	_report("paid_ledger_restart", idle and saved_first and redelivery_skipped and waiting_saved and cleared \
 		and restored and restored_dup and corrupt_ok,

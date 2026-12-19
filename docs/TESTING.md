@@ -266,9 +266,10 @@ What it adds on top of the wrapper:
   `settings_interactions_defaults`, `interactions_toggle_mullion_beanz`,
   `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
-  `config_twitch_channel_tooltip`, `config_height_lock`) and
-  `config_shown_once OK resized_while_shown=[]` next to the earlier required
-  ones.
+  `config_twitch_channel_tooltip`, `config_height_lock`),
+  `config_shown_once OK resized_while_shown=[]` and the paid ledger's
+  unreadable-file rename (`paid_ledger_bad_preserved`) next to the earlier
+  required ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
   `interactions_toggles_default` and `interactions_toggles_saved` in
@@ -666,6 +667,11 @@ data.
   re-send of it is still a duplicate, while `RS.custom.cheer_seen` holds
   exactly `RSEffects.PAID_SEEN_CAP` (256) with its oldest ids evicted (fields
   appended after the original ones).
+- `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
+  bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
+  without an id always count. The counted ids are saved with the summary
+  (`counted_cheer_ids`) and come back on load; an older summary without the
+  key loads with none.
 - `relay_power_up_jumpscare` / `relay_extension_jumpscare_woman` (extras on;
   the SKU doesn't need them)
   each send one frame and wait for the face to show (1 s) and hide (2.5 s).
@@ -680,9 +686,9 @@ data.
   (never overlapping), the scream is stopped at each hide, and each hide ->
   next show is at least `RSCustom.JUMPSCARE_GAP_S` (the real gap is that plus
   the 0.05 s audio lead, which absorbs the one-frame polling slack). A burst of
-  `JUMPSCARE_QUEUE_CAP` + 2 alternating kinds leaves exactly the cap waiting,
-  drops one (`jumpscare_queue.dropped` + 1), and then plays cap + 1 shows with
-  the same gap and alternation rules.
+  `JUMPSCARE_QUEUE_CAP` + 2 alternating kinds drops nothing (paid): one runs,
+  cap + 1 wait (`jumpscare_queue.over_cap` + 1, `dropped` unchanged), and all
+  cap + 2 play with the same gap and alternation rules.
 - `effect_cooldown` (extras on): every shipped entry (and Cheer!) has
   `cooldown_s` 0. A probe entry with `cooldown_s` 1 on a fresh non-paid
   `RSEffects` table (paid entries refuse a cooldown), called through
@@ -697,14 +703,41 @@ data.
   `use_queue` and set directly; it stays 0 and the expected "max_age_s
   refused" errors are consumed by the check, any other error fails it), and a
   trigger that waited 0.8 s still runs (`stale` 0).
-- `paid_drop_forget` (extras on): shows shortened to 0.2 s. A burst of
-  `JUMPSCARE_QUEUE_CAP` + 2 power-up jumpscares with distinct ids: one is
-  dropped (`jumpscare_queue.dropped` + 1, `RS.custom.paid_released` + 1); its
-  `power_up:<id>` key is not in `RS.custom.paid_seen` while the played and
-  queued ones are; `jumpscare_queue.last_dropped_desc` (the drop warning text)
-  names the buyer's display name, the event id and the seq. After the queue
-  drains, re-sending the dropped id (fresh seq) shows the face and runs once
-  more without counting a duplicate; a further re-send is a duplicate.
+- `paid_over_cap_kept` (extras on): shows shortened to 0.2 s. A burst of
+  `JUMPSCARE_QUEUE_CAP` + 2 power-up jumpscares with distinct ids: one runs and
+  cap + 1 wait; nothing is dropped (`jumpscare_queue.dropped` and
+  `RS.custom.paid_released` unchanged, `jumpscare_queue.over_cap` + 1), every
+  id stays in `RS.custom.paid_seen` and every scare plays. Re-sending the last
+  one afterwards is a duplicate (`paid_duplicates` + 1) and plays nothing.
+- `paid_ledger_file`: `RSPaidLedger.read_file` / `write_file` on temp paths in
+  the throwaway data dir. Missing, garbage, truncated or non-object main ->
+  empty (warning, no error); a valid main -> its content; a complete tmp next
+  to it wins (newest write), a truncated tmp is ignored; malformed parts are
+  dropped. A write parses back the same and leaves no tmp, also over an
+  existing file (the Windows remove-then-rename path). An event survives the
+  JSON round trip (`RSTwitchEventData.to_persist_dict` / `from_persist_dict`,
+  ints stay ints, `relay_replay` set on the way back).
+- `paid_ledger_bad_preserved` (required by `tests/verify_isolation.sh` step
+  03): an unreadable main ledger is renamed, never overwritten. Corrupt main
+  with no tmp: reads empty, the main is renamed to `<main>.bad` with its bytes
+  unchanged, and a following `write_file` makes a new valid main without
+  touching the `.bad`. A second corrupt main goes to `<main>.bad.1` (the
+  `.bad` is kept); a corrupt main next to a truncated tmp is still renamed
+  (`.bad.2`). A corrupt main next to a complete tmp (the tmp is used), a
+  missing main and a valid main rename nothing. Linux/macOS only: a main with
+  permissions 0 (can't be opened) is moved to the next free name with its bytes
+  intact; skipped on Windows or when the open still works (e.g. as root).
+- `paid_ledger_restart`: `RS.custom` pointed at temp ledger paths. A
+  power-up's id is in the ledger file when its effect starts (a probe entry
+  reads the file from inside its run) and a cheer's id right after
+  `on_cheered`; a fresh `RSCustom` loading that file skips both re-deliveries
+  as duplicates and runs nothing. With one scare showing and two waiting, the
+  file lists exactly the two waiting ones in order; once the queue drains it
+  lists none. A fresh `RSCustom` loading the saved list restores both into its
+  `jumpscare_queue` in their old order with `relay_replay` set
+  (`paid_restored` 2); the first starts at once and the file then lists only
+  the second, then none; a re-send of a restored id is a duplicate. A corrupt
+  ledger loads empty and is rewritten valid.
 - `effect_queue_watchdog`: probe queue (watchdog 0.5 s, gap 0.1 s) not wired
   to any handler. An effect that awaits a signal that never fires is abandoned
   after ~0.5 s (the next entry starts 0.5-1.5 s after it, `timeouts` 1, one
