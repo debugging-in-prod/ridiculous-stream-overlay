@@ -57,6 +57,24 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ## an open drawer scrolls inside its own tab. The Window has wrap_controls off,
 ## so nothing inside could resize it anyway (smoke checks config_tabs and
 ## config_shown_once).
+## Height lock: once fitted (fit_to_content, before the window is shown)
+## min_size.y and max_size.y are both that height, so the user can drag the
+## window wider or narrower but not taller or shorter (lock_height).
+##
+## Tab bar spacing (smoke check config_tab_spacing): the gap left of the first
+## tab, every gap between two tabs and the gap right of the last tab, all
+## measured against the tab bar background (the TabContainer's width), are the
+## same. The theme's tabbar_background has 4 px side margins and the engine
+## default side_margin is 8 with no tab separation, which put "Start" 12 px in
+## while the tabs touched each other. Now the TabContainer gets its own copy of
+## that style with no left margin, side_margin = the left gap, tab_separation =
+## the gap between tabs and the style's right margin = the right gap (so the
+## right gap counts in the minimum width too). The gaps split the width the
+## titles leave free in six (update_tab_gaps), so they follow the window width
+## as it is dragged; integer pixels can leave the outer two up to 2 px off the
+## inner ones, never less than TAB_GAP. fit_to_content makes the window at
+## least wide enough for every title uncut with TAB_GAP gaps, so at the fitted
+## width all six gaps are exactly TAB_GAP.
 const TAB_START := 0
 const TAB_WIDGETS := 1
 const TAB_MEDIA := 2
@@ -75,12 +93,151 @@ const CONFIG_WINDOW_MAX_HEIGHT := 640
 @onready var vb_media: VBoxContainer = %vb_media
 @onready var vb_interactions: VBoxContainer = %vb_interactions
 @onready var vb_advanced: VBoxContainer = %vb_advanced
+## Smallest gap around and between the tabs (see the Tabs region notes); also
+## the gap at the fitted width.
+const TAB_GAP := 8
+## Width bound used for max_size.x by lock_height: far wider than any display,
+## so it never stops a horizontal drag. Godot 4.6 treats max_size as unset
+## unless both axes are >= min_size (Window._validate_limit_size), so x = 0
+## would drop the height lock too. The engine clamps it to the renderer's
+## maximum viewport size (still far wider than any screen).
+const CONFIG_WINDOW_MAX_WIDTH := 16384
+## The TabContainer's own tabbar_background (a copy of the theme's with no
+## left margin; its right margin is the right gap). Built in _setup_tab_gaps.
+var _tabbar_bg: StyleBox
+## min_size from the scene, restored by unlock_height.
+var _base_min_size := Vector2i.ZERO
+var _updating_tab_gaps := false
 
 
 func _setup_tabs() -> void:
 	for i: int in mini(TAB_TITLES.size(), tabs.get_tab_count()):
 		tabs.set_tab_title(i, TAB_TITLES[i])
 	tabs.current_tab = TAB_START
+	_setup_tab_gaps()
+
+
+func _setup_tab_gaps() -> void:
+	tabs.tab_alignment = TabBar.ALIGNMENT_LEFT
+	var base: StyleBox = tabs.get_theme_stylebox(&"tabbar_background")
+	if base != null:
+		_tabbar_bg = base.duplicate() as StyleBox
+	else:
+		_tabbar_bg = StyleBoxEmpty.new()
+	_tabbar_bg.content_margin_left = 0.0
+	_tabbar_bg.content_margin_right = float(TAB_GAP)
+	tabs.add_theme_stylebox_override(&"tabbar_background", _tabbar_bg)
+	_apply_tab_gaps(TAB_GAP, TAB_GAP, TAB_GAP)
+	# Follow the width: the window's size (a drag, the fit before it is shown),
+	# the TabContainer's own size and the outer vertical scrollbar showing or
+	# hiding (it narrows the content on a small display).
+	size_changed.connect(update_tab_gaps)
+	tabs.resized.connect(update_tab_gaps)
+	scr_config.get_v_scroll_bar().visibility_changed.connect(update_tab_gaps)
+
+
+## Width the tab bar background gets (the TabContainer's width), derived from
+## the window size like scroll_viewport_width(), so it holds before layout,
+## while the window is hidden and right after a resize, before the containers
+## sort again.
+func tab_bar_target_width() -> float:
+	var mrg := get_node(^"pnl_config/scr/mrg") as MarginContainer
+	return scroll_viewport_width() - mrg.get_theme_constant(&"margin_left") - mrg.get_theme_constant(&"margin_right")
+
+
+## Sum of the visible tabs' widths (title + tab style padding), as the TabBar
+## lays them out. Doesn't depend on the gaps.
+func tab_titles_width() -> int:
+	var bar := tabs.get_tab_bar()
+	var w: int = 0
+	for i: int in bar.tab_count:
+		if not bar.is_tab_hidden(i):
+			w += roundi(bar.get_tab_rect(i).size.x)
+	return w
+
+
+func _visible_tab_count() -> int:
+	var bar := tabs.get_tab_bar()
+	var n: int = 0
+	for i: int in bar.tab_count:
+		if not bar.is_tab_hidden(i):
+			n += 1
+	return n
+
+
+## Splits the width the tab titles leave free into equal gaps: left of the
+## first tab, between tabs and right of the last (see the Tabs region notes).
+## Each is at least TAB_GAP; when even that doesn't fit (window dragged or
+## fitted narrower than the titles need) the outer scroll container scrolls
+## sideways, as before.
+func update_tab_gaps() -> void:
+	if _updating_tab_gaps or _tabbar_bg == null or not is_instance_valid(tabs) or scr_config == null:
+		return
+	var n: int = _visible_tab_count()
+	if n == 0:
+		return
+	_updating_tab_gaps = true
+	var free_w: int = floori(tab_bar_target_width()) - tab_titles_width()
+	var sep: int = maxi(TAB_GAP, roundi(free_w / float(n + 1)))
+	var rest: int = free_w - sep * (n - 1)
+	var left: int = maxi(TAB_GAP, floori(rest / 2.0))
+	var right: int = maxi(TAB_GAP, rest - left)
+	_apply_tab_gaps(left, sep, right)
+	_updating_tab_gaps = false
+
+
+## Sets the three gaps, touching only what changed (each change is a theme
+## change of the TabContainer).
+func _apply_tab_gaps(left: int, sep: int, right: int) -> void:
+	if not tabs.has_theme_constant_override(&"side_margin") or tabs.get_theme_constant(&"side_margin") != left:
+		tabs.add_theme_constant_override(&"side_margin", left)
+	if not tabs.has_theme_constant_override(&"tab_separation") or tabs.get_theme_constant(&"tab_separation") != sep:
+		tabs.add_theme_constant_override(&"tab_separation", sep)
+	if not is_equal_approx(_tabbar_bg.content_margin_right, float(right)):
+		_tabbar_bg.content_margin_right = float(right)
+
+
+## The gaps as laid out now, in pixels: [left of the first tab, each gap
+## between two tabs..., right of the last tab], against the tab bar background
+## (the TabContainer's rect). Used by the smoke check config_tab_spacing.
+func tab_gaps() -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	var bar := tabs.get_tab_bar()
+	var x0: float = bar.position.x
+	var prev_end: float = 0.0
+	var first := true
+	for i: int in bar.tab_count:
+		if bar.is_tab_hidden(i):
+			continue
+		var r: Rect2 = bar.get_tab_rect(i)
+		out.append(x0 + r.position.x if first else r.position.x - prev_end)
+		prev_end = r.end.x
+		first = false
+	if not first:
+		out.append(tabs.size.x - (x0 + prev_end))
+	return out
+
+
+## Locks the height to the current one (min_size.y = max_size.y = size.y) and
+## leaves the width free (min_size.x from the scene, max_size.x
+## CONFIG_WINDOW_MAX_WIDTH). Changing the limits to the current size doesn't
+## resize the window. Called by fit_to_content (before the window is shown)
+## and by RSMain after its one decorations re-fit.
+func lock_height() -> void:
+	min_size = Vector2i(_base_min_size.x, size.y)
+	max_size = Vector2i(maxi(CONFIG_WINDOW_MAX_WIDTH, _base_min_size.x), size.y)
+
+
+## Back to the scene's limits (min_size from the scene, no max_size), so a
+## fit to the screen may shrink the height again (RSMain's decorations re-fit,
+## fit_to_content).
+func unlock_height() -> void:
+	max_size = Vector2i.ZERO
+	min_size = _base_min_size
+
+
+func is_height_locked() -> bool:
+	return min_size.y == size.y and max_size.y == size.y and max_size.x > size.x
 
 
 ## The tab pages (ScrollContainers), in tab order.
@@ -152,6 +309,7 @@ func _ready() -> void:
 	# pnl_config and scr keep the theme's own "panel" styles
 	# (ui/ridiculous_stream_main.theme, inherited from the RSMain root), as at
 	# 44d70fa: don't override them.
+	_base_min_size = min_size
 	_wrap_in_scroll()
 	_setup_tabs()
 	# Closing or hiding the window (X, Save & Start, Save & Return) drops the
@@ -393,6 +551,10 @@ func refresh_twitch_button() -> void:
 	btn_connect_twitch.text = twitch_result_text if showing else twitch_button_label()
 	var tip: String = "Reconnects Twitch chat and events." if RS.overlay_active \
 		else "Signs in to Twitch. Chat and events connect when the overlay starts."
+	# The signed-in channel, so it shows on hover without opening the drawer.
+	var channel: String = twitch_channel_tooltip_line()
+	if not channel.is_empty():
+		tip += "\n" + channel
 	if RS.twitcher.sign_in_reset_pending:
 		tip += "\nThe Twitch application changed: this signs in again with the new one."
 	if RS.twitcher.sign_in_reset_marker_failed:
@@ -400,6 +562,15 @@ func refresh_twitch_button() -> void:
 	if showing and not twitch_result_ok:
 		tip = twitch_result_text + "\n" + tip
 	btn_connect_twitch.tooltip_text = tip
+
+
+## "Channel: <login>" for the Connect button's tooltip: the channel whose chat
+## and events the overlay connects to (RS.settings.broadcaster_name, filled in
+## by the first sign-in, also shown in the credentials drawer's "Channel" row).
+## Empty while no channel is known.
+func twitch_channel_tooltip_line() -> String:
+	var login: String = RS.settings.broadcaster_name.strip_edges() if RS.settings != null else ""
+	return "" if login.is_empty() else "Channel: " + login
 
 
 func is_twitch_result_showing() -> bool:
@@ -531,6 +702,8 @@ func refresh_twitch_identity() -> void:
 	var login: String = RS.settings.broadcaster_name
 	lb_twitch_login.text = TWITCH_NO_CHANNEL_TEXT if login.is_empty() else login
 	lb_twitch_login.tooltip_text = "The Twitch channel whose chat and events the overlay connects to. Filled in from your first sign-in; to change it, edit broadcaster_id / broadcaster_name in settings.tres."
+	# The Connect button's tooltip names the channel too.
+	refresh_twitch_button()
 
 
 #endregion
@@ -895,13 +1068,21 @@ func scroll_viewport_width() -> float:
 ## - Width: the scene's width, or wider if the tab bar (every title uncut) or a
 ##   row needs it (display or font scaling), so nothing is cut or scrolls.
 ## - Height: CONFIG_WINDOW_HEIGHT, or more if the tallest tab with every drawer
-##   collapsed needs it (natural_height). The same for every tab.
+##   collapsed needs it (natural_height). The same for every tab. Locked once
+##   fitted (lock_height): the user can drag the width, not the height.
+## - Tab bar: every title uncut with TAB_GAP around and between the tabs (with
+##   the bundled Rubik 20 px font that makes the window about 728 px wide).
 ## It works on the hidden window: containers don't lay out hidden children, but
 ## minimum sizes don't need a layout pass, except for the autowrapped labels,
 ## which are given here the width they get once shown.
 func fit_to_content() -> void:
 	var pnl := scr_config.get_parent() as PanelContainer
 	var mrg := get_node(^"pnl_config/scr/mrg") as MarginContainer
+	# The scene's limits while fitting (a second call must not keep an old lock).
+	unlock_height()
+	# Measure the tab bar with the smallest gaps: the window is made at least
+	# wide enough for every title uncut with TAB_GAP around and between them.
+	_apply_tab_gaps(TAB_GAP, TAB_GAP, TAB_GAP)
 	var chrome_w: float = 0.0
 	if pnl.has_theme_stylebox(&"panel"):
 		chrome_w += pnl.get_theme_stylebox(&"panel").get_minimum_size().x
@@ -930,6 +1111,12 @@ func fit_to_content() -> void:
 	natural_height = maxi(maxi(content_height(), CONFIG_WINDOW_HEIGHT), min_size.y)
 	size.y = natural_height
 	RSUtl.fit_and_center_window_to_display(self)
+	# Equal tab gaps for the final width (size_changed already did this when
+	# the width changed; also when it didn't).
+	update_tab_gaps()
+	# Fixed height from here on: only the width can be dragged. Still hidden,
+	# so this never resizes a shown window.
+	lock_height()
 
 
 ## Sets every visible autowrapped Label under `root` (its direct children only

@@ -391,7 +391,10 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE effects_volume_preview OK' \
 	'^SMOKE effects_volume_preview_mid_stream OK' \
 	'^SMOKE config_tabs OK' \
+	'^SMOKE config_tab_spacing OK' \
+	'^SMOKE config_twitch_channel_tooltip OK' \
 	'^SMOKE config_shown_once OK resized_while_shown=\[\]' \
+	'^SMOKE config_height_lock OK' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
 

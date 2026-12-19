@@ -289,8 +289,13 @@ func start_everything() -> void:
 	# Its decorations (X11/Windows title bar) are only known once shown: fit
 	# again for them, as before (same size when the screen has room). Nothing to
 	# do without decorations (Wayland reports none), so no resize there.
+	# Its height is locked (RSWinConfig.lock_height): lifted for this one fit so
+	# it can still shrink for the title bar on a small screen, then locked again
+	# at the resulting height. Changing the limits alone never resizes it.
 	if win_config.get_size_with_decorations() != win_config.size:
+		win_config.unlock_height()
 		RSUtl.fit_and_center_window_to_display(win_config)
+		win_config.lock_height()
 
 	all_started.emit()
 
