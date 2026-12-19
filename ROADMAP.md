@@ -33,9 +33,8 @@ a PR finishes an item here, remove the item. Checked against `main` @ 5eb1f90.
   change.
 - Startup, config window and overlay behaviour: see CLAUDE.md (startup rule,
   five-tab fixed-size config window, "Save & Start Overlay").
-- The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
-  code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
-  the opt-in Turn Stream Off Power-up uses `NoOBSWS` only to send
+- The OBS module (`NoOBSWS`) is disabled in code (`RSMain.start_everything`).
+  Exception: the opt-in Turn Stream Off Power-up uses `NoOBSWS` only to send
   `StopStream`. Not yet tried against a real OBS; the smoke test uses a fake
   OBS v5 server.
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel
@@ -147,7 +146,7 @@ that removes the need for users to bring their own Twitch client ID/secret.
   renamed keys go in `RSSettings.LEGACY_RENAMED_KEYS`; credential values are
   never printed or logged.
 - Open questions: the relay event shape and ordering for each Twitch event
-  and for chat, and which events (if any) stay local; how the streamer signs
+  and for chat; how the streamer signs
   in through nivek (browser consent stays with the streamer); what replaces
   "Connect with Twitcher" in the config window; what `RS.cheer_source()`
   falls back to without a relay token.
@@ -183,13 +182,6 @@ small, separate PR, covered by the smoke test, with no behaviour change unless
 stated.
 
 Candidates (pick what is cheap; skip anything that grows):
-- Commented-out code left on purpose until its feature is decided
-  (re-enabled, replaced or dropped): the disabled welcome flow
-  (`instances/welcome/*`, `instances/settings/pnl_twitch_auth_irc.gd`, the
-  `RSMain.welcome_panel_check` show path), the OBS panel (`pnl_obs_ws.gd`),
-  the wheel of random's raid call, `param_inspector.gd`'s shard
-  sub-inspector, the `!tts_*` locale map next to `RSCustom.tts()`. `lib/` is
-  third-party code; leave it.
 - Reward titles such as `Granades!` must match the Twitch reward, so leave
   those unless the reward is renamed too.
 
@@ -223,8 +215,7 @@ Done when:
 
 Work items:
 - New config menus and changed first-run flows are allowed; the current flows
-  can change. The disabled welcome flow can be dropped or replaced (its last
-  unique job, entering Twitch app credentials, is in the config window now).
+  can change. Twitch app credentials are entered in the config window.
 - Remove the need for users to bring their own Twitch client ID/secret: being
   done by "Near-term: replace Twitcher with nivek" at the top of this
   section.

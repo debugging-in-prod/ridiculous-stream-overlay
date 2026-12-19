@@ -1952,8 +1952,7 @@ func interactions_toggles() -> Dictionary:
 # The Twitch application's client ID and client secret (RSSettings client_id /
 # client_secret, dev.twitch.tv/console), which RSTwitcher.apply_credentials
 # hands to Twitcher at every sign-in/connect. Before this drawer they could only
-# be entered through the disabled first-run welcome flow, i.e. by editing
-# settings.tres by hand.
+# be entered by editing settings.tres by hand.
 # Built in code right above btn_connect_twitch, the first row of the Start tab
 # (the row under that button stays hs_twitch: no note or spacer under it),
 # before fit_to_content() measures the window (start()). Same drawer as the OBS
