@@ -7378,7 +7378,11 @@ func _test_custom_media_playback() -> void:
 	var ap: AudioStreamPlayer = p.audio_players.back() if not p.audio_players.is_empty() else null
 	var audio_ok: bool = started_a and p.audio_players.size() == n0 + 1 and ap != null and ap.bus == RSSfx.BUS \
 		and AudioServer.get_bus_index(RSSfx.BUS) != -1 and (ap.playing or ap.has_stream_playback())
-	var audio_freed: bool = await _until(func(): return p.audio_players.size() == n0 and not is_instance_valid(ap), 4.0)
+	# Capture the player's instance id, not the node: the player is freed on
+	# finish, and a lambda whose captured Object was freed raises an error on
+	# every call ("Lambda capture ... was freed").
+	var ap_id: int = ap.get_instance_id() if ap != null else 0
+	var audio_freed: bool = await _until(func(): return p.audio_players.size() == n0 and not is_instance_id_valid(ap_id), 4.0)
 
 	# Video on the overlay layer, scaled to the viewport, hidden when finished.
 	var started_v: bool = p.play(str(v.entry.id))
