@@ -58,6 +58,15 @@ var goal_unlock: RSGoalUnlock
 
 var wheel_of_random: RSWheelOfRandom
 
+## Local custom media store (M5, classes/RSCustomMedia.gd; no class_name, so
+## it is preloaded): sounds and videos the streamer adds, copied into
+## user://custom_media/ and never uploaded. Bound to RS.settings (registry and
+## copyright agreement); saves through save_settings() after every import or
+## remove (wired in _ready). Opens nothing and creates no folder until the
+## first import, so it is not a source for the startup rule.
+const CustomMediaStore := preload("res://classes/RSCustomMedia.gd")
+var custom_media: CustomMediaStore = CustomMediaStore.new()
+
 # Debounced settings save (mark_settings_dirty). Created in code in _ready().
 const SETTINGS_SAVE_DELAY_S := 0.75
 var _settings_dirty := false
@@ -146,6 +155,7 @@ func _ready() -> void:
 	_tmr_settings_save.timeout.connect(_flush_settings_save)
 	add_child(_tmr_settings_save)
 	load_settings()
+	custom_media.persist = save_settings
 	# The saved "Effects volume" (100 % for a settings.tres without the key).
 	RSSfx.set_effects_volume(settings.effects_volume_percent)
 	await welcome_panel_check()
@@ -531,8 +541,12 @@ func save_settings() -> Error:
 		return err
 	# Only now that the new client ID is on disk: a restart after a failed save
 	# still has the old ID on disk and must keep the old sign-in.
-	if is_instance_valid(twitcher):
-		twitcher.sync_sign_in_reset_marker()
+	if is_instance_valid(twitcher) and not twitcher.sync_sign_in_reset_marker():
+		# settings.tres is saved; only the sign-in reset marker is behind (#76
+		# low). Its pending state is kept, so the next save retries it; stay
+		# dirty so a close request or quit retries too. The debounce timer is
+		# not restarted here, so a marker that keeps failing never loops.
+		_settings_dirty = true
 	return OK
 
 

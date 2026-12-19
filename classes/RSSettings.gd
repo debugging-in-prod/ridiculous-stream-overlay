@@ -191,6 +191,22 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 ## Gated by this toggle only (not kevin_channel_extras).
 @export var shut_down_stream_reward_enabled := false
 
+# Custom media (M5): sounds and videos the streamer adds. They are copied into
+# user://custom_media/ on this PC and never uploaded or hosted anywhere
+# (RSCustomMedia.gd). A settings.tres written before these existed has no key
+# for them and loads them as false / empty; no migration needed. The saver
+# skips both while they hold their defaults, so an untouched install's file
+# gains no new lines.
+## The streamer confirmed they own or have permission to use what they add
+## (no copyright breach). RSCustomMedia refuses every import until it is true.
+@export var custom_media_copyright_agreed := false
+## Imported media, one Dictionary per file: {"id": String, "name": String,
+## "kind": "audio" | "video", "file": String}. "file" is a bare file name
+## inside user://custom_media/ (never a path; RSCustomMedia.is_safe_file_name).
+## Written and read only through RSCustomMedia; malformed entries are kept as
+## they are (never dropped on load) and simply refuse to play.
+@export var custom_media_entries: Array[Dictionary] = []
+
 ## Settings keys renamed in a later release: old key -> new key. An older
 ## settings.tres still holds the old key; on load _set() copies its value into
 ## the new property (no reset), unless the file also holds the new key (the new

@@ -362,13 +362,20 @@ if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 	fail_step smoke_all "SMOKE FAIL line(s) in log"
 fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
-# kevin_channel_extras off, Kevin's extras gated, and the #75 marker fix.
+# kevin_channel_extras off, Kevin's extras gated, the #75 marker fix, the M5
+# local custom media store and the #76 marker retry.
 require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE extension_catalog_generic OK' \
 	'^SMOKE extension_sku_extras_off OK' \
 	'^SMOKE kevin_extras_gated_skus OK' \
 	'^SMOKE kevin_extras_off OK' \
 	'^SMOKE twitch_client_id_mid_stream OK' \
+	'^SMOKE custom_media_agreement_gate OK' \
+	'^SMOKE custom_media_formats_load OK' \
+	'^SMOKE custom_media_unsupported_ffmpeg_hint OK' \
+	'^SMOKE custom_media_path_guard OK' \
+	'^SMOKE custom_media_persist_remove OK' \
+	'^SMOKE sign_in_reset_marker_retry OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
 
 # 4-10. User settings survive an update (renamed keys migrated), an unreadable settings.tres is never
@@ -379,6 +386,9 @@ n=4
 for s in "${UPGRADE_STEPS[@]}"; do
 	run_upgrade_step "$s" "$(printf '%02d' "$n")"
 	case "$s" in
+		upgrade_preserve|upgrade_turn_stream_off) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
+				'^UPGRADE custom_media_defaults OK' '^UPGRADE custom_media_not_written OK' \
+			|| fail_step "$s" "UPGRADE_OK or a custom_media line missing" ;;
 		upgrade_*) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 			|| fail_step "$s" "UPGRADE_OK missing" ;;
 		stale_cache_dry_run) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=\[RSGoalUnlock, RSThanks\] action=' \

@@ -16,6 +16,9 @@
 #               proof, the file must still load as RSSettings without being
 #               quarantined, the key must be gone from the script, and the
 #               saves drop it from disk.
+#               custom_media_copyright_agreed / custom_media_entries (M5),
+#               absent from the fixture, load as false / empty, and no
+#               user://custom_media/ folder is created (custom_media_defaults).
 #               effects_volume_percent, absent from the fixture, loads as 100
 #               (slider 100 %, Effects bus at 0 dB); the slider is then moved to
 #               RESTART_EFFECTS_VOLUME and saved with the other values.
@@ -238,6 +241,16 @@ func _check_preserve() -> void:
 		and RS.settings.roulette_widget_enabled == true and wc.ck_roulette_widget.button_pressed
 	_report("roulette_widget_default", roulette_default, "fixture_has_key=%s roulette_widget_enabled=%s toggle=%s" % [
 		expected.has("roulette_widget_enabled"), RS.settings.roulette_widget_enabled, wc.ck_roulette_widget.button_pressed])
+	# Custom media (M5) is newer than the fixture format and not in it: the
+	# copyright agreement loads off and the registry empty (no migration), and
+	# nothing creates the media folder at launch.
+	var cm_default: bool = not expected.has("custom_media_copyright_agreed") and not expected.has("custom_media_entries") \
+		and RS.settings.custom_media_copyright_agreed == false and RS.settings.custom_media_entries.is_empty() \
+		and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(RS.CustomMediaStore.DEFAULT_ROOT))
+	_report("custom_media_defaults", cm_default, "fixture_has_keys=%s agreed=%s entries=%d media_folder_exists=%s" % [
+		expected.has("custom_media_copyright_agreed") or expected.has("custom_media_entries"),
+		RS.settings.custom_media_copyright_agreed, RS.settings.custom_media_entries.size(),
+		DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(RS.CustomMediaStore.DEFAULT_ROOT))])
 	# effects_volume_percent is newer than the fixture format and not in it: it
 	# loads as 100 % (as loud as before), the slider shows it and the Effects bus
 	# was applied at 0 dB; the Notifications bus is at 0 dB too.
@@ -339,6 +352,11 @@ func _check_preserve() -> void:
 	var fx_kept: bool = after_discord != null and after_discord.effects_volume_percent == RESTART_EFFECTS_VOLUME
 	_report("effects_volume_kept", fx_kept, "effects_volume_percent on disk=%s" % [
 		str(after_discord.effects_volume_percent) if after_discord != null else "<no file>"])
+	# The custom media fields kept their defaults through three real saves, so
+	# the saver wrote no line for them: an old file gains nothing it didn't hold.
+	var cm_text := FileAccess.get_file_as_string(path)
+	_report("custom_media_not_written", not cm_text.is_empty() and not cm_text.contains("custom_media"),
+		"settings.tres holds a custom_media key after saving defaults")
 	if migrate:
 		# The rewritten file holds the new key (true), not the old one, and the
 		# reward toggle (true). Both are also in `expected`, so _diff above
