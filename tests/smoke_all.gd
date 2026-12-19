@@ -233,12 +233,14 @@ class FakeObsServer extends RefCounted:
 ## Stub HTTP server for the diagnostics checks (RSDiagnostics): TCPServer on
 ## 127.0.0.1, a free port picked by the OS (or a random one). Records every
 ## request (method, path, lower-case headers, body) and answers status_code
-## with "{}". Loopback only: no real network. Driven by poll(), called by the
-## test.
+## with "{}" (plus extra_headers, e.g. "Retry-After: 90\r\n"). Loopback only:
+## no real network. Driven by poll(), called by the test.
 class FakeHttpServer extends RefCounted:
 	var server := TCPServer.new()
 	var port: int = 0
 	var status_code: int = 200
+	## Extra response header lines, each ending in "\r\n".
+	var extra_headers: String = ""
 	## {method: String, path: String, headers: Dictionary, body: String}
 	var requests: Array[Dictionary] = []
 	var _conns: Array[Dictionary] = []
@@ -284,8 +286,8 @@ class FakeHttpServer extends RefCounted:
 				continue
 			c["done"] = true
 			requests.append(req)
-			var reply := "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}" % [
-				status_code, "OK" if status_code < 300 else "Error"]
+			var reply := "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n%sContent-Length: 2\r\nConnection: close\r\n\r\n{}" % [
+				status_code, "OK" if status_code < 300 else "Error", extra_headers]
 			peer.put_data(reply.to_utf8_buffer())
 
 	func _parse(buf: PackedByteArray) -> Dictionary:
@@ -652,6 +654,12 @@ func _run() -> void:
 	# Toggle on but no device token: the button and the startup report send
 	# nothing and the status asks to pair.
 	await _test_diagnostics_no_token()
+	# Known names that are path / key words ("home", "secret", ...) never undo
+	# the patterns (the CI leak), empty logs send nothing, and 401 / 413 / 429
+	# answers get their own status.
+	await _test_diagnostics_word_names()
+	await _test_diagnostics_no_logs()
+	await _test_diagnostics_http_status()
 	await _test_relay_only_start()
 	# The slider's release preview with the config reopened mid-stream.
 	await _test_effects_volume_preview_mid_stream()
@@ -11198,6 +11206,173 @@ func _test_diagnostics_no_token() -> void:
 	_report(NAME, bad.is_empty(), "problems=%s" % [bad])
 
 
+## Points RS.diagnostics at a fresh loopback stub with the scratch logs and the
+## test secrets, Share diagnostics on (the setting only; the control is synced
+## back by _diag_session_end). Returns the state _diag_session_end restores, or
+## {} when the stub or the logs could not be set up.
+func _diag_session_begin(log_dir_abs: String) -> Dictionary:
+	var diag: RSDiagnostics = RS.diagnostics
+	var fake := FakeHttpServer.new()
+	if not fake.listen() or log_dir_abs.is_empty():
+		fake.stop()
+		return {}
+	var st := {"fake": fake, "endpoint0": diag.endpoint_override, "saved": _diag_set_secrets(),
+		"toggle0": RS.settings.share_diagnostics_enabled}
+	diag.endpoint_override = fake.url()
+	diag.log_dirs_override = PackedStringArray([log_dir_abs])
+	RS.settings.share_diagnostics_enabled = true
+	return st
+
+
+func _diag_session_end(st: Dictionary) -> void:
+	var diag: RSDiagnostics = RS.diagnostics
+	RS.settings.share_diagnostics_enabled = st["toggle0"]
+	if RS.win_config != null:
+		RS.win_config.refresh_diagnostics_controls()
+	_diag_restore_secrets(st["saved"])
+	diag.endpoint_override = st["endpoint0"]
+	diag.log_dirs_override = PackedStringArray()
+	diag.extra_names = PackedStringArray()
+	(st["fake"] as FakeHttpServer).stop()
+	# Unconditional: a debounced save may already have written the test values.
+	RS.save_settings()
+
+
+## diagnostics_word_names: the CI leak, end to end. Known names that are words
+## of the sanitizer's own patterns ("home" as a HOME folder named "home" once
+## added on CI, "secret", "users", "media", "token") are collected
+## (RSDiagnostics.extra_names) and a manual report is sent to the loopback
+## stub: the body passes _diag_request_problems (no smokelinuxuser from
+## "/home/smokelinuxuser/...", no client_secret value, ...).
+func _test_diagnostics_word_names() -> void:
+	_begin()
+	const NAME := "diagnostics_word_names"
+	var diag: RSDiagnostics = RS.diagnostics
+	var st := _diag_session_begin(_diag_stage_logs())
+	if st.is_empty():
+		_diag_cleanup_logs()
+		_report(NAME, false, "stub or scratch logs not set up")
+		return
+	var fake: FakeHttpServer = st["fake"]
+	diag.extra_names = PackedStringArray(["home", "secret", "users", "media", "token"])
+	var collected: PackedStringArray = diag.collect_names()
+	var has_home: bool = collected.has("home") and collected.has("secret")
+	var started: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var arrived: bool = await _http_until(fake, func() -> bool: return fake.requests.size() >= 1 and not diag.is_busy(), 8.0)
+	var problems := PackedStringArray()
+	var linux_user_gone := false
+	if fake.requests.size() == 1:
+		problems = _diag_request_problems(fake.requests[0], RSDiagnostics.TRIGGER_MANUAL)
+		linux_user_gone = not str(fake.requests[0].get("body", "")).to_lower().contains("smokelinuxuser")
+	var sent: bool = started and arrived and fake.requests.size() == 1 and diag.status_text == RSDiagnostics.STATUS_SENT
+	_diag_session_end(st)
+	var cleaned: bool = _diag_cleanup_logs()
+	_report(NAME, has_home and sent and linux_user_gone and problems.is_empty() and cleaned,
+		"names_collected=%s sent=%s(requests=%d status '%s') home_folder_user_removed=%s problems=%s cleaned=%s" % [
+		has_home, sent, fake.requests.size(), diag.status_text, linux_user_gone, problems, cleaned])
+
+
+## diagnostics_no_logs: toggle on and paired, but the log folder holds no log
+## file, then only a blank one (whitespace, plus a settings.tres that is never
+## read): send_report refuses, the status reads "No log files to send", the
+## stub gets nothing and no attempt is counted (nivek would answer 400 to an
+## empty "logs").
+func _test_diagnostics_no_logs() -> void:
+	_begin()
+	const NAME := "diagnostics_no_logs"
+	const EMPTY_DIR := "user://smoke_diag_empty_logs"
+	var diag: RSDiagnostics = RS.diagnostics
+	var bad: PackedStringArray = []
+	var dir_abs := ProjectSettings.globalize_path(EMPTY_DIR)
+	if not _in_smoke_dir(dir_abs):
+		_report(NAME, false, "scratch folder not in the smoke data dir")
+		return
+	DirAccess.make_dir_recursive_absolute(dir_abs)
+	var st := _diag_session_begin(dir_abs)
+	if st.is_empty():
+		DirAccess.remove_absolute(dir_abs)
+		_report(NAME, false, "stub not listening")
+		return
+	var fake: FakeHttpServer = st["fake"]
+	var attempts0: int = diag.request_attempts
+	var r_none: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var status_none: String = diag.status_text
+	_write_test_file(EMPTY_DIR + "/godot.log", "  \n\n\t\n")
+	_write_test_file(EMPTY_DIR + "/settings.tres", "SMOKE_DIAG_SETTINGS_MARKER\n")
+	var r_blank: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var status_blank: String = diag.status_text
+	var payload_logs: int = (diag.build_payload(RSDiagnostics.TRIGGER_MANUAL)["logs"] as Array).size()
+	await _http_until(fake, func() -> bool: return not fake.requests.is_empty(), 0.5)
+	if r_none or status_none != RSDiagnostics.STATUS_NO_LOGS:
+		bad.append("no files: started=%s status='%s'" % [r_none, status_none])
+	if r_blank or status_blank != RSDiagnostics.STATUS_NO_LOGS or payload_logs != 0:
+		bad.append("blank file: started=%s status='%s' logs=%d" % [r_blank, status_blank, payload_logs])
+	if not fake.requests.is_empty() or diag.request_attempts != attempts0 or diag.is_busy():
+		bad.append("sent: requests=%d attempts +%d busy=%s" % [fake.requests.size(), diag.request_attempts - attempts0, diag.is_busy()])
+	if RS.win_config != null and RS.win_config.lb_diagnostics_status.text != RSDiagnostics.STATUS_NO_LOGS:
+		bad.append("config status '%s'" % RS.win_config.lb_diagnostics_status.text)
+	_diag_session_end(st)
+	_remove_test_file(EMPTY_DIR + "/godot.log")
+	_remove_test_file(EMPTY_DIR + "/settings.tres")
+	DirAccess.remove_absolute(dir_abs)
+	if DirAccess.dir_exists_absolute(dir_abs):
+		bad.append("scratch folder not removed")
+	_report(NAME, bad.is_empty(), "problems=%s" % [bad])
+
+
+## diagnostics_http_status: the loopback stub answers each report with an
+## error: 401 -> "Device token rejected, pair again", 413 -> "Report too
+## large", 429 with Retry-After: 90 -> "Try again in 2 min", 429 without it ->
+## the generic retry message, 500 -> "Failed: HTTP 500"; the config window's
+## status shows the same. Plus http_failure_text on fixed headers (Retry-After
+## any case, rounded up, at least 1 min; an HTTP date -> generic).
+func _test_diagnostics_http_status() -> void:
+	_begin()
+	const NAME := "diagnostics_http_status"
+	var diag: RSDiagnostics = RS.diagnostics
+	var bad: PackedStringArray = []
+	var st := _diag_session_begin(_diag_stage_logs())
+	if st.is_empty():
+		_diag_cleanup_logs()
+		_report(NAME, false, "stub or scratch logs not set up")
+		return
+	var fake: FakeHttpServer = st["fake"]
+	var cases: Array = [
+		[401, "", RSDiagnostics.STATUS_TOKEN_REJECTED],
+		[413, "", RSDiagnostics.STATUS_TOO_LARGE],
+		[429, "Retry-After: 90\r\n", "Try again in 2 min"],
+		[429, "", RSDiagnostics.STATUS_RETRY_LATER],
+		[500, "", "Failed: HTTP 500"],
+	]
+	for i: int in cases.size():
+		var c: Array = cases[i]
+		fake.status_code = c[0]
+		fake.extra_headers = c[1]
+		var started: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+		var arrived: bool = await _http_until(fake, func() -> bool: return fake.requests.size() >= i + 1 and not diag.is_busy(), 8.0)
+		var label: String = RS.win_config.lb_diagnostics_status.text if RS.win_config != null else str(c[2])
+		if not started or not arrived or diag.status_text != c[2] or label != c[2]:
+			bad.append("%d%s: started=%s arrived=%s status='%s' label='%s'" % [
+				c[0], " (Retry-After)" if not str(c[1]).is_empty() else "", started, arrived, diag.status_text, label])
+	var unit := {
+		"a": [429, PackedStringArray(["retry-after: 120"]), "Try again in 2 min"],
+		"b": [429, PackedStringArray(["Content-Type: application/json", "Retry-After: 1"]), "Try again in 1 min"],
+		"c": [429, PackedStringArray(["Retry-After: 0"]), "Try again in 1 min"],
+		"d": [429, PackedStringArray(["Retry-After: Wed, 21 Oct 2026 07:28:00 GMT"]), RSDiagnostics.STATUS_RETRY_LATER],
+		"e": [401, PackedStringArray(), RSDiagnostics.STATUS_TOKEN_REJECTED],
+		"f": [404, PackedStringArray(), "Failed: HTTP 404"],
+	}
+	for k: String in unit:
+		var u: Array = unit[k]
+		var got: String = RSDiagnostics.http_failure_text(u[0], u[1])
+		if got != u[2]:
+			bad.append("http_failure_text %s: '%s' (want '%s')" % [k, got, u[2]])
+	_diag_session_end(st)
+	if not _diag_cleanup_logs():
+		bad.append("scratch logs not removed")
+	_report(NAME, bad.is_empty(), "requests=%d problems=%s" % [fake.requests.size(), bad])
+
+
 ## diagnostics_endpoint: RSDiagnostics.endpoint_from_relay_url (wss -> https,
 ## ws -> http, same host and port, path /api/overlay/diagnostics, no query or
 ## user info, blank -> the default, other schemes -> none), and endpoint_url()
@@ -11300,6 +11475,52 @@ func _test_diagnostics_sanitize() -> void:
 		bad.append("3-char secret kept")
 	if RSDiagnostics.sanitize("") != "":
 		bad.append("empty text")
+	# Known names that are words of the patterns themselves ("home", "secret",
+	# "Users", "media", "token"): the patterns run first, so the home-folder
+	# user names and the client_secret values are still removed, and the names
+	# then go as whole words only (not inside "homework" or "client_secret").
+	var word_names := PackedStringArray(["home", "secret", "Users", "media", "token"])
+	var wtext := "\n".join(PackedStringArray([
+		"Data folder: /home/smokelinuxuser/.local/share/godot",
+		"Data folder: C:\\Users\\WinWordUser\\AppData",
+		"mounted /media/mediaperson/disk",
+		"POST https://id.twitch.tv/oauth2/token?client_secret=wordSecret42&grant_type=refresh_token",
+		"client_secret=wordSecret43 next",
+		"secret home media token stay home",
+		"keep homework secretly tokens",
+	]))
+	var wout: String = RSDiagnostics.sanitize(wtext, PackedStringArray(), word_names)
+	var wlower := wout.to_lower()
+	for g: String in ["smokelinuxuser", "winworduser", "mediaperson", "wordsecret42", "wordsecret43"]:
+		if wlower.contains(g):
+			bad.append("word names: still has '%s'" % g)
+	for keep: String in ["client_secret=" + RSDiagnostics.REDACTED + " next", "keep homework secretly tokens",
+			"<user> <user> <user> <user> stay <user>", "/<user>/<user>/.local/share/godot"]:
+		if not wout.contains(keep):
+			bad.append("word names: missing '%s'" % keep)
+	# Placeholders survive names "user" / "redacted"; an "<id>_<login>" word
+	# (users folder file) goes when a part is known; a longer word containing
+	# a name stays; a name with punctuation is bounded where it has word ends.
+	var ph: String = RSDiagnostics.replace_names("a <user> b <redacted> user", PackedStringArray(["user", "redacted"]))
+	if ph != "a <user> b <redacted> <user>":
+		bad.append("placeholders: '%s'" % ph)
+	var comp: String = RSDiagnostics.replace_names("users/778899001_cachedlogin_k.json", PackedStringArray(["cachedlogin_k"]))
+	if comp != "users/<user>.json":
+		bad.append("id_login file: '%s'" % comp)
+	var whole: String = RSDiagnostics.replace_names("chattyviewer2 Chattyviewer", PackedStringArray(["chattyviewer"]))
+	if whole != "chattyviewer2 <user>":
+		bad.append("whole words: '%s'" % whole)
+	var dotted: String = RSDiagnostics.replace_names("by first.last and xfirst.lastx and First.Last.", PackedStringArray(["first.last"]))
+	if dotted != "by <user> and xfirst.lastx and <user>.":
+		bad.append("punctuated name: '%s'" % dotted)
+	# The OS account names: a HOME folder only counts when it is the account
+	# name (CI: HOME=.../home, USER=runner gives no "home").
+	var ci_names: PackedStringArray = RSDiagnostics.account_names({"HOME": "/home/runner/work/_temp/rso/home", "USER": "runner"})
+	if ci_names != PackedStringArray(["runner"]):
+		bad.append("account names (CI) %s" % [ci_names])
+	var win_names: PackedStringArray = RSDiagnostics.account_names({"USERPROFILE": "C:\\Users\\Kev", "USERNAME": "kev"})
+	if not win_names.has("Kev") or not win_names.has("kev"):
+		bad.append("account names (Windows) %s" % [win_names])
 	_report("diagnostics_sanitize", bad.is_empty(), "problems=%s" % [bad])
 
 

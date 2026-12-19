@@ -264,7 +264,8 @@ What it adds on top of the wrapper:
   lines (`config_diagnostics`, `diagnostics_off_sends_nothing`,
   `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
   `diagnostics_startup_on`, `diagnostics_no_token`, `diagnostics_endpoint`,
-  `diagnostics_sanitize`, `settings_share_diagnostics_default`),
+  `diagnostics_sanitize`, `diagnostics_word_names`, `diagnostics_no_logs`,
+  `diagnostics_http_status`, `settings_share_diagnostics_default`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
   `config_twitch_channel_tooltip`, `config_height_lock`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
@@ -1721,7 +1722,8 @@ own text, and drawers scroll inside their tab.
 node is created, `_on_rs_child_entered` points its `endpoint_override` at a
 closed loopback port (`DIAG_DEAD_ENDPOINT`), and the checks below point it at
 their own `FakeHttpServer` (TCPServer on 127.0.0.1, records method, path,
-headers and body, answers 200). The logs come from a scratch folder in the
+headers and body, answers 200 or the `status_code` / `extra_headers` a check
+sets). The logs come from a scratch folder in the
 smoke data dir (`log_dirs_override`): `godot.log` and `older.log` full of
 secrets and names (configured values written bare, short enough that only
 collecting the real values removes them; generic JSON / header / IRC / URL /
@@ -1767,7 +1769,26 @@ macOS home folders), plus a `settings.tres`, a `.ogg` and a
   secret / name form is gone (including a display name differing from the
   login, a localized display name in a "from" line, `#channel`, follow / raid
   alert lines and IRC tags), ordinary text (error codes, numbers, hosts,
-  `user://` paths, colour codes) stays.
+  `user://` paths, colour codes) stays. Known names that are pattern words
+  (`home`, `secret`, `Users`, `media`, `token`) still leave the home-folder
+  user names and `client_secret` values removed and go as whole words only;
+  `<user>` / `<redacted>` survive names `user` / `redacted`; an
+  `<id>_<login>` word goes; a name with punctuation is bounded;
+  `account_names` drops a `HOME` folder name that is not the account name
+  (CI's `.../home`).
+- `diagnostics_word_names` (after `diagnostics_no_token`): the CI leak end
+  to end: `extra_names` adds `home`, `secret`, `users`, `media`, `token`, and
+  a manual report to the stub still passes the body checks (no
+  `smokelinuxuser` from `/home/smokelinuxuser/...`).
+- `diagnostics_no_logs`: toggle on and paired, the log folder empty, then
+  holding only a blank `godot.log`: `send_report` refuses with "No log files
+  to send" (config status too), the stub gets nothing, no attempt counted.
+- `diagnostics_http_status`: the stub answers 401, 413, 429 with
+  `Retry-After: 90`, 429 without it and 500; the status (and the config
+  label) reads "Device token rejected, pair again", "Report too large", "Try
+  again in 2 min", the generic retry message and "Failed: HTTP 500";
+  `http_failure_text` on fixed headers (any case, rounded up, at least 1 min,
+  an HTTP date → generic).
 - `settings_share_diagnostics_default`: default off; a `settings.tres`
   without the key loads it off with its other values kept, nothing migrated,
   and a re-save does not write the key.

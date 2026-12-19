@@ -37,8 +37,11 @@ class_name RSDiagnostics
 ##    "engine": "<Engine version>", "sent_at": "<ISO 8601 UTC>",
 ##    "trigger": "manual" | "startup",
 ##    "logs": [{"name": "<file name only>", "content": "<sanitized text>"}]}
-## Any 2xx is success. Network errors are reported in status_text only (no
-## error popups); nothing here ever logs a token, secret or the request body.
+## Any 2xx is success. 401, 413 and 429 (Retry-After in seconds) get their own
+## status (http_failure_text); other failures read "Failed: ...". Network
+## errors are reported in status_text only (no error popups); nothing here ever
+## logs a token, secret or the request body. With no log file (or only blank
+## ones) nothing is sent and the status reads STATUS_NO_LOGS.
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSDiagnostics")
 
@@ -65,16 +68,21 @@ const REQUEST_TIMEOUT_S := 20.0
 ## (replacing one or two letters everywhere would wreck the logs); the generic
 ## patterns still apply to them.
 const MIN_REPLACE_LEN := 3
-## Most names collected for verbatim replacement (known chatters).
-const MAX_NAMES := 1000
 ## Viewer IDs shorter than this are not replaced verbatim (see _add_id).
 const MIN_ID_LEN := 6
+## Environment variables read for the OS account names (account_names).
+const ACCOUNT_ENV_KEYS: PackedStringArray = ["USERNAME", "USER", "LOGNAME", "HOME", "USERPROFILE"]
 
 const STATUS_OFF := "Turn on Share diagnostics first"
 const STATUS_NO_TOKEN := "Pair this overlay with a device token to send diagnostics"
 const STATUS_SENDING := "Sending..."
 const STATUS_SENT := "Sent"
 const STATUS_BUSY := "Already sending"
+const STATUS_NO_LOGS := "No log files to send"
+const STATUS_TOKEN_REJECTED := "Device token rejected, pair again"
+const STATUS_TOO_LARGE := "Report too large"
+## 429 without a usable Retry-After (else "Try again in N min").
+const STATUS_RETRY_LATER := "Too many reports, try again later"
 
 const REDACTED := "<redacted>"
 const USER := "<user>"
@@ -96,6 +104,9 @@ var last_trigger := ""
 var endpoint_override := ""
 ## Tests only: replaces log_dirs() (a scratch folder).
 var log_dirs_override: PackedStringArray = []
+## Tests only: extra names collect_names() returns (the smoke test adds "home",
+## as a HOME folder named "home" once did on CI, and "secret").
+var extra_names: PackedStringArray = []
 
 var _http: HTTPRequest
 var _busy := false
@@ -132,7 +143,8 @@ func send_startup_report() -> void:
 
 ## Sends one report now. Refused (false, nothing collected or sent) while the
 ## toggle is off (STATUS_OFF wins), without a device token (STATUS_NO_TOKEN),
-## while a report is in flight or without an endpoint.
+## while a report is in flight or without an endpoint. Refused (false, nothing
+## sent) when no log file has any content (STATUS_NO_LOGS).
 func send_report(trigger: String) -> bool:
 	if not is_enabled():
 		refused_off += 1
@@ -152,7 +164,11 @@ func send_report(trigger: String) -> bool:
 		_finish(false, "Failed: no diagnostics address")
 		return false
 	last_trigger = trigger
-	var body: String = JSON.stringify(build_payload(trigger))
+	var payload: Dictionary = build_payload(trigger)
+	if (payload["logs"] as Array).is_empty():
+		_finish(false, STATUS_NO_LOGS)
+		return false
+	var body: String = JSON.stringify(payload)
 	var headers := PackedStringArray([
 		"Content-Type: application/json",
 		"User-Agent: RidiculousStream/%s" % _app_version(),
@@ -180,14 +196,42 @@ func _ensure_http() -> void:
 	add_child(_http)
 
 
-func _on_request_completed(result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+func _on_request_completed(result: int, code: int, headers: PackedStringArray, _body: PackedByteArray) -> void:
 	_busy = false
 	if result != HTTPRequest.RESULT_SUCCESS:
 		_finish(false, "Failed: %s" % result_text(result))
 	elif code < 200 or code > 299:
-		_finish(false, "Failed: HTTP %d" % code)
+		_finish(false, http_failure_text(code, headers))
 	else:
 		_finish(true, STATUS_SENT)
+
+
+## The status for a non-2xx answer: 401 the device token was rejected, 413 the
+## report is too large, 429 rate limited ("Try again in N min" from
+## Retry-After seconds, rounded up; STATUS_RETRY_LATER without a usable one),
+## anything else "Failed: HTTP <code>".
+static func http_failure_text(code: int, headers: PackedStringArray) -> String:
+	match code:
+		401:
+			return STATUS_TOKEN_REJECTED
+		413:
+			return STATUS_TOO_LARGE
+		429:
+			var retry: String = _header_value(headers, "retry-after")
+			if retry.is_valid_int() and int(retry) >= 0:
+				return "Try again in %d min" % maxi(1, ceili(int(retry) / 60.0))
+			return STATUS_RETRY_LATER
+	return "Failed: HTTP %d" % code
+
+
+## The value of the first header named `header` (lower case; matched
+## case-insensitively), "" if none.
+static func _header_value(headers: PackedStringArray, header: String) -> String:
+	for h: String in headers:
+		var colon: int = h.find(":")
+		if colon > 0 and h.substr(0, colon).strip_edges().to_lower() == header:
+			return h.substr(colon + 1).strip_edges()
+	return ""
 
 
 func _finish(ok: bool, text: String) -> void:
@@ -238,7 +282,8 @@ static func _app_version() -> String:
 	return str(ProjectSettings.get_setting("application/config/version", ""))
 
 
-## [{"name", "content"}], newest file first, sanitized and capped.
+## [{"name", "content"}], newest file first, sanitized and capped. Blank
+## files (nothing but whitespace) are left out; [] when there is nothing to send.
 func collect_logs() -> Array[Dictionary]:
 	var secrets: PackedStringArray = collect_secrets()
 	var names: PackedStringArray = collect_names()
@@ -247,7 +292,10 @@ func collect_logs() -> Array[Dictionary]:
 	for path: String in log_files():
 		if total >= MAX_TOTAL_CHARS:
 			break
-		var text: String = sanitize(read_tail(path, MAX_BYTES_PER_FILE), secrets, names)
+		var raw: String = read_tail(path, MAX_BYTES_PER_FILE)
+		if raw.strip_edges().is_empty():
+			continue
+		var text: String = sanitize(raw, secrets, names)
 		var room: int = mini(MAX_CHARS_PER_FILE, MAX_TOTAL_CHARS - total)
 		if text.length() > room:
 			text = text.substr(text.length() - room)
@@ -323,7 +371,7 @@ static func read_tail(path: String, max_bytes: int) -> String:
 #endregion
 
 
-#region Secrets and names (verbatim replacement)
+#region Secrets and names
 ## Every configured secret value: the nivek device token (env, nivek_relay.env
 ## and settings, whichever are set), the Twitch client secret and client ID,
 ## the Twitch OAuth access/refresh tokens in memory, the OBS password.
@@ -351,52 +399,80 @@ func collect_secrets() -> PackedStringArray:
 ## Names that identify the streamer or viewers: the broadcaster name and ID,
 ## every known or cached chatter (RSUserMng known / unknown: login, display
 ## name and user ID of MIN_ID_LEN+ digits; and the user files in the users
-## folder, named <id>_<login>.json), the OS account name.
+## folder, named <id>_<login>.json), the OS account name (account_names). No
+## cap: sanitize looks each log word up in a set, so any number is cheap.
 func collect_names() -> PackedStringArray:
-	var out := PackedStringArray()
+	var seen: Dictionary = {}
 	var s: RSSettings = RS.settings
 	if s != null:
-		_add_value(out, s.broadcaster_name)
-		_add_value(out, s.broadcaster_id)
-	for env_key: String in ["USERNAME", "USER", "LOGNAME"]:
-		_add_value(out, OS.get_environment(env_key))
-	for env_key: String in ["HOME", "USERPROFILE"]:
-		var home: String = OS.get_environment(env_key).replace("\\", "/").trim_suffix("/")
-		if not home.is_empty():
-			_add_value(out, home.get_file())
+		_add_name(seen, s.broadcaster_name)
+		_add_name(seen, s.broadcaster_id)
+	var env: Dictionary = {}
+	for env_key: String in ACCOUNT_ENV_KEYS:
+		env[env_key] = OS.get_environment(env_key)
+	for n: String in account_names(env):
+		_add_name(seen, n)
 	if is_instance_valid(RS.user_mng):
 		for n: Variant in RS.user_mng.username_to_user_id.keys():
-			_add_value(out, str(n))
+			_add_name(seen, str(n))
 		for users: Dictionary in [RS.user_mng.known, RS.user_mng.unknown]:
 			for u: Variant in users.values():
 				if u is RSUser and is_instance_valid(u):
-					_add_value(out, (u as RSUser).username)
-					_add_value(out, (u as RSUser).display_name)
-					_add_id(out, str((u as RSUser).user_id))
+					_add_name(seen, (u as RSUser).username)
+					_add_name(seen, (u as RSUser).display_name)
+					_add_id(seen, str((u as RSUser).user_id))
 	var users_path: String = RSSettings.get_users_path()
 	var users_dir: DirAccess = DirAccess.open(users_path) if DirAccess.dir_exists_absolute(users_path) else null
 	if users_dir != null:
 		for f: String in users_dir.get_files():
-			if out.size() >= MAX_NAMES:
-				break
 			var base: String = f.get_basename()
 			var us: int = base.find("_")
 			if f.get_extension().to_lower() == "json" and us > 0:
-				_add_value(out, base.substr(us + 1))
-				_add_id(out, base.substr(0, us))
+				_add_name(seen, base.substr(us + 1))
+				_add_id(seen, base.substr(0, us))
+	for n: String in extra_names:
+		_add_name(seen, n)
+	return PackedStringArray(seen.values())
+
+
+
+## The OS account names from these environment values: USERNAME, USER and
+## LOGNAME, plus the HOME / USERPROFILE folder name only when it is one of
+## those (case-insensitive). A home folder named otherwise (a CI runner's
+## ".../home") is no account name, and the home-folder patterns cover the
+## path anyway.
+static func account_names(env: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	var lowered: Array[String] = []
+	for k: String in ["USERNAME", "USER", "LOGNAME"]:
+		var v: String = str(env.get(k, "")).strip_edges()
+		if not v.is_empty() and not out.has(v):
+			out.append(v)
+			lowered.append(v.to_lower())
+	for k: String in ["HOME", "USERPROFILE"]:
+		var base: String = str(env.get(k, "")).strip_edges().replace("\\", "/").trim_suffix("/").get_file()
+		if not base.is_empty() and lowered.has(base.to_lower()) and not out.has(base):
+			out.append(base)
 	return out
 
 
 ## A viewer's numeric Twitch ID, only when it is long enough not to be mistaken
 ## for an ordinary number in the logs (error codes, sizes, volumes).
-static func _add_id(out: PackedStringArray, id: String) -> void:
+static func _add_id(seen: Dictionary, id: String) -> void:
 	if id.length() >= MIN_ID_LEN and id.is_valid_int():
-		_add_value(out, id)
+		_add_name(seen, id)
+
+
+## One name, deduplicated case-insensitively (sanitize ignores case).
+static func _add_name(seen: Dictionary, v: String) -> void:
+	var t: String = v.strip_edges()
+	if t.length() >= MIN_REPLACE_LEN and not seen.has(t.to_lower()):
+		seen[t.to_lower()] = t
 
 
 static func _add_value(out: PackedStringArray, v: String) -> void:
 	var t: String = v.strip_edges()
-	if t.length() >= MIN_REPLACE_LEN and not out.has(t) and out.size() < MAX_NAMES:
+	if t.length() >= MIN_REPLACE_LEN and not out.has(t):
 		out.append(t)
 
 
@@ -474,7 +550,8 @@ static func endpoint_from_relay_url(relay_url: String) -> String:
 
 
 #region Sanitizer
-# Generic patterns, applied after the verbatim replacements. Each is
+# Generic patterns, applied after the configured secrets and before the known
+# names (a name such as "home", "users" or "secret" must never break them). Each is
 # [pattern, replacement]; ${1} etc. are the pattern's groups. Over-redacting is
 # fine: a log that leaks nothing matters more than a readable one.
 const _SECRET_KEY := r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|pwd|oauth|authorization|auth[_-]?key|bearer|api[_-]?key|apikey|cookie|session[_-]?id|signature|salt|challenge|credential|private[_-]?key)"
@@ -493,6 +570,9 @@ static var _re_ansi: RegEx
 static var _re_long: RegEx
 static var _re_digit: RegEx
 static var _re_letter: RegEx
+## One word as names are matched: a run of _NAME_CHAR.
+static var _re_word: RegEx
+static var _re_word_only: RegEx
 
 
 static func _compile() -> void:
@@ -565,27 +645,107 @@ static func _compile() -> void:
 	_re_long = RegEx.create_from_string(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{24,}(?![A-Za-z0-9_\-])")
 	_re_digit = RegEx.create_from_string("[0-9]")
 	_re_letter = RegEx.create_from_string("[A-Za-z]")
+	_re_word = RegEx.create_from_string(_NAME_CHAR + "+")
+	_re_word_only = RegEx.create_from_string("^" + _NAME_CHAR + "+$")
 
 
-## `text` with every value in `secrets` and `names` replaced (case-insensitive,
-## longest first), then the generic patterns above, then long token-like runs
-## (24+ letters/digits/_/- with both a letter and a digit) replaced.
+## `text` sanitized, in this order (each step can't be undone by a later one):
+## 1. ANSI codes stripped; 2. every configured value in `secrets` replaced
+## verbatim (case-insensitive substrings, longest first) with REDACTED;
+## 3. the generic patterns above (secrets, chat lines, home folders, ...);
+## 4. every known name in `names` replaced with USER as a whole word only
+## (case-insensitive), so a chatter called "home" or "secret" can no longer
+## turn "/home/<name>" or "client_secret=..." into something the patterns miss;
+## 5. long token-like runs (24+ letters/digits/_/- with both a letter and a
+## digit) replaced.
 static func sanitize(text: String, secrets: PackedStringArray = [], names: PackedStringArray = []) -> String:
 	_compile()
 	var t: String = _re_ansi.sub(text, "", true)
-	var values: Array = []
+	var values: Array[String] = []
 	for v: String in secrets:
-		if v.strip_edges().length() >= MIN_REPLACE_LEN:
-			values.append([v.strip_edges(), REDACTED])
-	for v: String in names:
-		if v.strip_edges().length() >= MIN_REPLACE_LEN:
-			values.append([v.strip_edges(), USER])
-	values.sort_custom(func(a: Array, b: Array) -> bool: return (a[0] as String).length() > (b[0] as String).length())
-	for pair: Array in values:
-		t = t.replacen(pair[0], pair[1])
+		var sv: String = v.strip_edges()
+		if sv.length() >= MIN_REPLACE_LEN and not values.has(sv):
+			values.append(sv)
+	values.sort_custom(func(a: String, b: String) -> bool: return a.length() > b.length())
+	for v: String in values:
+		t = t.replacen(v, REDACTED)
 	for rule: Array in _rules:
 		t = (rule[0] as RegEx).sub(t, rule[1], true)
+	t = replace_names(t, names)
 	return _redact_long_tokens(t)
+
+
+## `text` with every name in `names` (MIN_REPLACE_LEN+ characters) replaced by
+## USER where it stands as a whole word (not next to a letter, digit, "_" or
+## non-ASCII character), ignoring case. Names made only of such characters (all
+## Twitch logins, IDs, localized display names) are looked up word by word in a
+## set, so any number of names is cheap; a word "<id>_<login>" (a users folder
+## file name) counts when either part is known. Names with other characters
+## (an OS account such as "first.last") are matched with an escaped pattern,
+## bounded on the sides that start or end with a word character. The
+## placeholders "<user>", "<redacted>" and "<host>" are never touched.
+static func replace_names(text: String, names: PackedStringArray) -> String:
+	_compile()
+	var words: Dictionary = {}
+	var others: Array[String] = []
+	for v: String in names:
+		var n: String = v.strip_edges()
+		if n.length() < MIN_REPLACE_LEN:
+			continue
+		if _re_word_only.search(n) != null:
+			words[n.to_lower()] = true
+		elif not others.has(n):
+			others.append(n)
+	var t: String = text
+	others.sort_custom(func(a: String, b: String) -> bool: return a.length() > b.length())
+	for n: String in others:
+		var re := RegEx.new()
+		if re.compile(_name_pattern(n)) == OK:
+			t = re.sub(t, USER, true)
+	if words.is_empty():
+		return t
+	var parts := PackedStringArray()
+	var last: int = 0
+	for m: RegExMatch in _re_word.search_all(t):
+		if _is_known_word(m.get_string(), words) and not _is_placeholder(t, m):
+			parts.append(t.substr(last, m.get_start() - last))
+			parts.append(USER)
+			last = m.get_end()
+	parts.append(t.substr(last))
+	return "".join(parts)
+
+
+static func _is_known_word(word: String, words: Dictionary) -> bool:
+	var w: String = word.to_lower()
+	if words.has(w):
+		return true
+	var us: int = w.find("_")
+	if us > 0 and w.substr(0, us).is_valid_int():
+		return words.has(w.substr(0, us)) or words.has(w.substr(us + 1))
+	return false
+
+
+static func _is_placeholder(t: String, m: RegExMatch) -> bool:
+	var w: String = m.get_string()
+	if w != "user" and w != "redacted" and w != "host":
+		return false
+	return m.get_start() > 0 and t[m.get_start() - 1] == "<" and m.get_end() < t.length() and t[m.get_end()] == ">"
+
+
+## A case-insensitive pattern for one name holding a non-word character: every
+## ASCII punctuation character escaped, word boundaries only on the sides where
+## the name starts or ends with a word character.
+static func _name_pattern(n: String) -> String:
+	var body: String = ""
+	for c: String in n:
+		var code: int = c.unicode_at(0)
+		if code < 128 and not ((code >= 48 and code <= 57) or (code >= 65 and code <= 90) or (code >= 97 and code <= 122)):
+			body += "\\" + c
+		else:
+			body += c
+	var head: String = "(?<!" + _NAME_CHAR + ")" if _re_word_only.search(n[0]) != null else ""
+	var tail: String = "(?!" + _NAME_CHAR + ")" if _re_word_only.search(n[n.length() - 1]) != null else ""
+	return "(?i)" + head + body + tail
 
 
 static func _redact_long_tokens(text: String) -> String:
