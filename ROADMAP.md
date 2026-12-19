@@ -89,6 +89,9 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   `POST /api/overlay/extension` verifies the signed Bits receipt and pushes an
   `extension` event through the overlay relay. A test product (`test_beans`)
   is "In Development". It has not gone through Hosted Test, Review or Release.
+  The overlay's public Bits catalog (`beans`, `test_beans`, `grenades`,
+  `jumpscare_woman`; M4 Task 1) works with `kevin_channel_extras` off; the
+  other catalog products still have to be created in the developer console.
 
 Shipped (merged to `main`):
 
@@ -213,8 +216,9 @@ viewer clicks a redeem in the Twitch Extension (panel under the stream)
 
 - Effects run on the streamer's PC. Only trigger events go over the network,
   which keeps hosting cheap.
-- Current extension redeems: jumpscare and beans (both behind
-  `kevin_channel_extras` today).
+- Current extension redeems: the generic Bits catalog (`beans` /
+  `test_beans`, `grenades`, `jumpscare_woman`), on for everyone (not behind
+  `kevin_channel_extras`). See M4.
 - Slots and roulette: a chatter's spin is decided and paid in nivek, which
   pushes a `slots` / `roulette` event through the relay; the overlay only
   shows the result.
@@ -388,9 +392,20 @@ Work items:
   the drawer tooltips say so. Before Start nothing changed (the old sign-in is
   cleared at once). Checks: `twitch_user_lookup_timeout`,
   `twitch_client_id_mid_stream` (smoke), step 11 `self_check` of
-  `tests/verify_isolation.sh`. Written without running Godot here: none of
-  these checks has run yet; `tests/self_check.ps1` has no automated run and
+  `tests/verify_isolation.sh`. `tests/self_check.ps1` has no automated run and
   was written without PowerShell available.
+  #75 lows (M4 Task 1 branch, `feat/generic-bits-skus`): the restart marker
+  `user://twitch_sign_in_reset.pending` is written (or removed after a
+  cancel) only once `RS.save_settings()` has saved the new client ID OK
+  (`RSTwitcher.sync_sign_in_reset_marker`, called from `RSMain.save_settings`;
+  `defer_sign_in_reset` is memory-only now), so a failed save can't wipe the
+  sign-in at the next launch while `settings.tres` still holds the old ID
+  (smoke: `twitch_client_id_mid_stream` step `save_failed_no_marker`).
+  `tests/self_check.ps1`: `taskkill.exe` runs with a local `Continue`
+  preference inside try/catch, its exit code is checked and `Process.Kill()`
+  is the fallback, so a timeout can't throw under `$ErrorActionPreference =
+  "Stop"`; a bare `-Godot godot` (or `$env:GODOT`) name is resolved on PATH
+  with `Get-Command`. Still not run on PowerShell.
 - Remove the need for users to bring their own Twitch client ID/secret where
   the relay can cover it.
 - Agent-friendly setup, so Grok Bot, Claude Code, Gemini and other agents can
@@ -431,8 +446,31 @@ Notes:
   developer. Twitch sets the split.
 
 Work items:
-- Define the product list and the SKU-to-effect mapping in the overlay. Move
-  the generic SKUs out from behind `kevin_channel_extras`.
+- Done in the overlay (Task 1, `feat/generic-bits-skus`): the product list and
+  SKU-to-effect mapping (`RSCustom.GENERIC_EXTENSION_SKUS`, built in
+  `_build_effects()`), with the generic SKUs out from behind
+  `kevin_channel_extras` (the extension table's default gate is none). Every
+  SKU is paid (`paid_seen` dedupe by Bits transaction id, no cooldown or age
+  skip), credited through `RSThanks` ("A viewer unleashed <label>!", no
+  buy/spend/purchase/donate wording, no Bits amount), and scares go through
+  the paid jumpscare queue. Turn Stream Off stays Power-up only (no SKU);
+  Kevin's power-ups stay behind the extras.
+
+  | SKU | Effect | Banner label | Suggested Bits |
+  |---|---|---|---|
+  | `beans` | 69 fake beans | `beans` | 30 |
+  | `test_beans` | same as `beans` (existing "In Development" product) | `beans` | 30 |
+  | `grenades` | 5 grenades (live total capped at 69) | `grenades` | 40 |
+  | `jumpscare_woman` | scary face + scream via the paid jumpscare queue | `a jumpscare` | 50 |
+
+  Left out on purpose: snow (names another channel, ignores re-triggers),
+  nuke (10 s busy lockout), zero-G and laser (a re-trigger cuts the running
+  one short). Smoke: `extension_catalog_generic`, `extension_sku_extras_off`,
+  `kevin_extras_gated_skus` (required lines in `tests/verify_isolation.sh`
+  step 3). Written without running Godot here (co1n); not run yet.
+  Still open: create `beans`, `grenades` and `jumpscare_woman` as Bits
+  products in the Twitch developer console at those prices (Kevin's call),
+  and decide whether `test_beans` is retired before Release.
 - Take the extension through Hosted Test, Review and Release.
 - Complete the pre-launch items in section 7.
 - P0.4, paid effects run exactly once:

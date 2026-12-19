@@ -509,7 +509,10 @@ func load_settings():
 		mark_settings_dirty()
 
 
-func save_settings():
+## Returns OK when settings.tres was written. Files that must match what is
+## saved on disk are only touched after that (the Twitch sign-in reset marker,
+## RSTwitcher.sync_sign_in_reset_marker).
+func save_settings() -> Error:
 	# Absorbs any pending debounced save; a failed save stays dirty so the next
 	# change, window close or quit retries it.
 	_settings_dirty = false
@@ -522,8 +525,15 @@ func save_settings():
 		RSSettings._config.set_value("RSSettings", "data_dir", RSSettings.data_dir)
 		RSSettings._config.save(RSSettings._CONFIG_PATH)
 	_log.i("Saving settings...")
-	if loader.save_settings() != OK:
+	var err: Error = loader.save_settings()
+	if err != OK:
 		_settings_dirty = true
+		return err
+	# Only now that the new client ID is on disk: a restart after a failed save
+	# still has the old ID on disk and must keep the old sign-in.
+	if is_instance_valid(twitcher):
+		twitcher.sync_sign_in_reset_marker()
+	return OK
 
 
 ## Call after a UI handler changes RS.settings. Saves settings.tres once the

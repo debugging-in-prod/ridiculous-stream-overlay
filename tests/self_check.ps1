@@ -15,6 +15,7 @@
 
   -Godot PATH    Godot 4.6 binary; prefer the *_console.exe build. Falls back to
                  $env:GODOT, then godot_console / godot4 / godot on PATH.
+                 A bare name (e.g. -Godot godot) is looked up on PATH.
   -Online        Also check that the nivek relay host and Twitch answer over
                  HTTPS. Off by default: without it nothing here uses the network.
   -NoGodot       Skip the checks that run Godot (version, class cache).
@@ -50,6 +51,7 @@ if (-not $EnvFile) { $EnvFile = Join-Path $Repo "nivek_relay.env" }
 function Resolve-FullPath([string]$P) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($P) }
 $EnvFile = Resolve-FullPath $EnvFile
 if ($UserDir) { $UserDir = Resolve-FullPath $UserDir }
+# A bare -Godot name ("godot") is resolved on PATH later (Resolve-GodotBin).
 if ($Godot -and ($Godot.Contains('\') -or $Godot.Contains('/'))) { $Godot = Resolve-FullPath $Godot }
 
 $script:NPass = 0; $script:NFail = 0; $script:NSkip = 0
@@ -172,6 +174,43 @@ function Quote-Arg([string]$a) {
     return $a
 }
 
+# Kills a timed-out Godot and its children. taskkill.exe is a native command:
+# under $ErrorActionPreference = "Stop" its stderr (redirected) can raise a
+# NativeCommandError on Windows PowerShell 5.1, and a non-zero exit (process
+# already gone) throws on PowerShell 7.3+ with
+# $PSNativeCommandUseErrorActionPreference. So it runs with a local Continue
+# preference inside try/catch, its exit code is checked, and on any failure the
+# process itself is killed (no children) as a fallback. Never throws.
+function Stop-ProcessTree([System.Diagnostics.Process]$Proc) {
+    $ErrorActionPreference = "Continue"
+    $PSNativeCommandUseErrorActionPreference = $false
+    $killed = $false
+    try {
+        $tk = Get-Command "taskkill.exe" -CommandType Application -ErrorAction SilentlyContinue
+        if ($tk) {
+            & $tk.Source /PID $Proc.Id /T /F 2>&1 | Out-Null
+            $killed = ($LASTEXITCODE -eq 0)
+        }
+    } catch { $killed = $false }
+    if (-not $killed) {
+        try { if (-not $Proc.HasExited) { $Proc.Kill() } } catch {}
+    }
+}
+
+# A -Godot / $env:GODOT value without a path separator ("godot", "godot.exe")
+# is a command name: resolve it on PATH (Get-Command, applications only), else
+# as a file in the current folder. Returns the full path, or $null if neither.
+# A value with a separator is returned as a full path unchanged.
+function Resolve-GodotBin([string]$Name) {
+    if (-not $Name) { return $null }
+    if ($Name.Contains('\') -or $Name.Contains('/')) { return (Resolve-FullPath $Name) }
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    $local = Resolve-FullPath $Name
+    if (Test-Path -LiteralPath $local -PathType Leaf) { return $local }
+    return $null
+}
+
 # Runs Godot with APPDATA pointed at a throwaway folder (user:// empty), the
 # relay env vars unset and $ExtraEnv set, under a watchdog. Returns
 # @{ Code = <exit code or 124>; Output = <stdout + stderr> }.
@@ -196,7 +235,7 @@ function Invoke-Godot([string[]]$GodotArgs, [int]$Seconds, [hashtable]$ExtraEnv)
         $null = $p.Handle # cache the handle so ExitCode is available later
         $code = 0
         if (-not $p.WaitForExit($Seconds * 1000)) {
-            & taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null
+            Stop-ProcessTree $p
             try { $p.WaitForExit(5000) | Out-Null } catch {}
             $code = 124
         } else {
@@ -229,13 +268,19 @@ try {
         Skip "godot_version" "(-NoGodot)"
     } else {
         if (-not $script:GodotBin) { $script:GodotBin = $env:GODOT }
-        if (-not $script:GodotBin) {
+        # -Godot / $env:GODOT given as a bare name ("godot"): look it up on PATH.
+        $godotGiven = $script:GodotBin
+        if ($godotGiven) { $script:GodotBin = Resolve-GodotBin $godotGiven }
+        if (-not $godotGiven) {
             foreach ($candidate in @("godot_console", "godot4", "godot")) {
-                $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+                $cmd = Get-Command $candidate -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($cmd) { $script:GodotBin = $cmd.Source; break }
             }
         }
-        if (-not $script:GodotBin) {
+        if ($godotGiven -and -not $script:GodotBin) {
+            Fail "godot_binary" "'$godotGiven' is not a file and not a command on PATH"
+            Skip "godot_version" "(no Godot)"
+        } elseif (-not $script:GodotBin) {
             Fail "godot_binary" "no Godot found: pass -Godot PATH, set `$env:GODOT, or put godot on PATH (Godot 4.6.1, see SETUP.md)"
             Skip "godot_version" "(no Godot)"
         } elseif (-not (Test-Path -LiteralPath $script:GodotBin -PathType Leaf)) {

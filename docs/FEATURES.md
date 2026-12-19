@@ -46,13 +46,14 @@ Gated when off:
 - **Custom Power-up titles** (`RSCustom.on_power_up`, table
   `power_up_effects`): `A mullion beanz`,
   `jumpscare`.
-- **Twitch Extension SKUs** (`RSCustom.on_extension_interaction`, table
-  `extension_effects`):
-  `test_beans`, `jumpscare_woman`.
+- **Channel-specific Twitch Extension SKUs**: none today. A new one goes in
+  `extension_effects` with gate `RSEffects.GATE_KEVIN` (the table's default
+  gate is none, see below).
 
 Still on for everyone: the rewards `beans`, `Give advice`, `Get advice`,
 `Force raid a random streamer`, `Change Stream Title`, `Granades!`, `fart`,
-`Cheer!`;
+`Cheer!`; the Twitch Extension Bits catalog (`beans`, `test_beans`,
+`grenades`, `jumpscare_woman`, see "Twitch Extension Bits catalog" below);
 all chat commands; follows, raids, cheers, subs; the slot machine widget
 (relay `slots`); the roulette wheel widget (relay `roulette`); the floating menu.
 
@@ -202,9 +203,10 @@ Websocket to `NIVEK_RELAY_URL` (default
 | `cheer` | `_handle_event` → `cheered` → `RSCustom.on_cheered` (only when the relay is enabled, via `RSMain.cheer_source`) | Same as the EventSub cheer, with durable replay | partial: cursor and frame parsing are covered by `relay_ready_and_cursor`. The names output isn't renderable headless. | same |
 | `power_up` `A mullion beanz` **[extras]** | `RSCustom.on_power_up` | 11 × 69 fake beans (capped at 2500 bodies) | not run: too heavy for the 60 s budget. The same spawn is covered by `cmd_fake_beans`. | same |
 | `power_up` `jumpscare` **[extras]** | `on_power_up` → `jumpscare_woman` | Scream starts, then after 0.05 s the scary face covers the screen (CanvasLayer 128). Both cut after 1 s. Paid jumpscares (this power-up and the `jumpscare_woman` SKU) share one queue (`RSCustom.jumpscare_queue`): a purchase while one is showing waits and plays after it hides, with a 0.3 s gap (`JUMPSCARE_GAP_S`), so the two never overlap. At most 5 wait (`JUMPSCARE_QUEUE_CAP`); a newer one is dropped with a warning naming the buyer, event id and seq (`jumpscare_queue.dropped`), and its id is released from `paid_seen` so a nivek resend of it still plays (a normal reconnect won't resend it: the cursor has moved on). Waiting scares are in memory only: lost on quit or crash. A scare that never returns is abandoned after 10 s (`jumpscare_queue.timeouts`); its abort hook (`RSCustom.abort_jumpscare`, warning, `jumpscare_aborts`) then stops the scream and hides the face so the next queued scare plays, and a generation counter keeps the abandoned scare's coroutine from re-showing the face or hiding a newer scare when it resumes. No age limit: a replayed purchase still plays. A direct call while showing is still ignored. | yes, `relay_power_up_jumpscare`, `paid_jumpscare_queue`, `watchdog_abort_jumpscare` | Linux: the audio device is primed at boot (`_prime_jumpscare`) to avoid a ~200 ms first-sound lag. Windows: same code. |
-| `extension` `test_beans` **[extras]** | `RSCustom.on_extension_interaction` | 69 fake beans | yes, `relay_extension_test_beans` | same |
+| `extension` `beans` / `test_beans` | `RSCustom.on_extension_interaction` | 69 fake beans (`RSCustom.EXTENSION_BEANS`, same as `!b 69`). Generic Bits catalog, works with `kevin_channel_extras` off. `test_beans` is the existing "In Development" console product. | yes, `relay_extension_test_beans`, `extension_sku_extras_off` | same |
+| `extension` `grenades` | `on_extension_interaction` → `spawn_grenade` | 5 grenades (`RSCustom.EXTENSION_GRENADES`), 4 s fuse then boom. Generic Bits catalog. The physics scene caps live grenades at 69 (`MAX_GRANADES`): grenades over that cap are not spawned, but the purchase still counts and is credited. | yes, `extension_sku_extras_off` | same |
 | `power_up` `Turn Stream Off` **[opt-in: "\"Turn Stream Off\" Power-up" toggle]** | `on_power_up` → `turn_stream_off` → `RSAlertOverlay.initialize_stop_streaming` | Turn Stream Off (see below): the 10 s countdown banner naming the redeemer (fallback "A viewer") "because they redeemed the Turn Stream Off Power-up.", no cancel, then OBS `StopStream`. Wired like the other Power-ups (`power_up_effects`); there is no Extension SKU for it. Title matched exactly (`RSCustom.TURN_STREAM_OFF_POWER_UP`, case-sensitive, untrimmed). Fresh live events only (`RSCustom.turn_stream_off_stale_reason`). The event time is the envelope `ts` (nivek's stored `created_at`, the same value live and on replay; the payload has no `created_at`). Refused when replayed with the reconnect backlog (before `ready`), flagged replay/backfill, without a usable `ts`, more than 60 s older than the newest relay event, more than 60 s old by the local clock, or more than 300 s in the future (a payload `created_at`, if nivek ever sends one, is used instead and must parse). Deduped by EventSub message id (`paid_seen`). | yes, `turn_stream_off_power_up_stop_stream`, `turn_stream_off_replay_stale_skipped`, `turn_stream_off_no_extension_sku`, `turn_stream_off_off_no_obs` | same |
-| `extension` `jumpscare_woman` **[extras]** | `on_extension_interaction` → `jumpscare_woman` | As above (same queue as the power-up) | yes, `relay_extension_jumpscare_woman`, `paid_jumpscare_queue` | same |
+| `extension` `jumpscare_woman` | `on_extension_interaction` → `jumpscare_woman` | As above (same queue as the power-up). Generic Bits catalog, works with `kevin_channel_extras` off. | yes, `relay_extension_jumpscare_woman`, `paid_jumpscare_queue`, `extension_sku_extras_off` | same |
 | `slots` | `_handle_event` → `slots_spun` → `RSSlots.on_slots_spun` → `slots_spin` | Slot machine widget in the top-right corner showing a spin nivek has already decided and paid (nivek PR #287). See "Slot machine widget" in §4. Invalid, duplicate (`spin_id`), stale (> 30 s; live spins judged by server timestamps only, replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged. The cursor always advances. | yes, `slots_win`, `slots_lose`, `slots_dedupe`, `slots_stale`, `slots_queue`, `slots_disabled`, `slots_malformed`, `slots_cursor` | same |
 | `roulette` | `_handle_event` → `roulette_spun` → `RSRoulette.on_roulette_spun` → `roulette_spin` | Roulette wheel widget on the right edge showing a spin nivek has already decided and paid. Payload `{spin_id, user, bet_type, bet_value, pocket, color, result, bet, payout, new_balance, unit_name, created_at}`. See "Roulette wheel widget" in §4. Invalid (no `spin_id`, pocket not a whole number 0..36, result not `win`/`loss`), duplicate (`spin_id`), stale (> 30 s, same rules as slots; replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged; other fields are clamped (colour from the pocket, unknown `bet_type` blank, negative amounts 0). A non-object payload is ignored. The cursor always advances. | yes, `roulette_lands`, `roulette_dedupe`, `roulette_queue`, `roulette_stale`, `roulette_disabled`, `roulette_malformed` | same |
 | `redemption`, legacy `command`, any unknown kind | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor`, `relay_unknown_kinds` (several unknown kinds and data shapes, live and replayed: no signal, no widget, no error) | same |
@@ -214,6 +216,49 @@ Websocket to `NIVEK_RELAY_URL` (default
 | Effect cooldown and queue policy (`RSEffects`) | `RSEffects.run` (rewards, power-ups, SKUs; never chat commands) | `Entry.cooldown_s` (0 on every shipped entry, refused on paid entries): a trigger within that many seconds of the last accepted one (run or queued, i.e. measured from the start) is skipped with an info log (`Entry.cooldown_skips`). `run()` returns a `RunResult` (`STARTED`, `QUEUED`, `ON_COOLDOWN`, `DROPPED`). Opt-in FIFO (`RSEffects.Queue` via `use_queue`, only the paid jumpscares use it): one run at a time, awaited to the end with a watchdog (`watchdog_s`, 10 s; abandoned runs counted in `timeouts`; an entry's optional abort hook, `Entry.abort` via `set_abort`, is called only then, with a warning, `aborts`), a cap on waiting triggers (newest dropped with a warning, `dropped`, `last_dropped_desc`), a gap between runs, and an optional `max_age_s` measured from enqueue (`stale`), refused on paid entries (power-up and SKU tables). Nothing waiting is persisted. Cheer!, slots, event alerts and nuke keep their own logic. | yes, `effect_cooldown`, `effect_fifo_policy`, `paid_drop_forget`, `effect_queue_watchdog`, `watchdog_abort_jumpscare`, `paid_cooldown_refused` | same |
 | `ready` | `_on_message` | `is_ready()` becomes true. The config window shows "Connected." when the token comes from settings. | yes, `relay_ready_and_cursor` | same |
 | Connection, replay, reconnect | `start`, `_on_open`, `_on_closed`, `restart` | hello sent, events replayed after `user://nivek_relay_cursor.txt`, auto-reconnect | no: network | same |
+
+### Twitch Extension Bits catalog (M4)
+
+The public Bits products of the Twitch Extension, by SKU
+(`RSCustom.GENERIC_EXTENSION_SKUS`, built in `RSCustom._build_effects()`,
+table `extension_effects`). All of them are generic and work out of the box:
+the table's default gate is none, so they run with `kevin_channel_extras` off
+(the default). Each one is:
+
+- paid: deduped by the relay event id (the Bits transaction id) in
+  `RSCustom.paid_seen`, so one purchase runs once; never skipped by a cooldown
+  or an age limit, also when replayed after a restart;
+- credited through `RSThanks` as `A viewer unleashed <label>!` when its effect
+  starts (labels never say buy / spend / purchase / donate, and no banner shows
+  the Bits amount);
+- a scare runs through the paid jumpscare queue (`RSCustom.jumpscare_queue`,
+  shared with the `jumpscare` Power-up), so paid scares wait their turn instead
+  of being swallowed.
+
+| SKU | Effect | Banner label | Suggested Bits |
+|---|---|---|---|
+| `beans` | 69 fake beans (`!b 69`) | `beans` | 30 |
+| `test_beans` | same as `beans` (the existing "In Development" test product, kept as an alias) | `beans` | 30 |
+| `grenades` | 5 grenades (live total capped at 69) | `grenades` | 40 |
+| `jumpscare_woman` | scary face + scream, 1 s, through the paid jumpscare queue | `a jumpscare` | 50 |
+
+- Prices are set on the products in the Twitch developer console, not in the
+  overlay; the column is the suggested 30-50 Bits product list (about
+  $0.30-$0.50). SKU strings must match the console products exactly; an
+  unknown SKU is logged as unmapped and does nothing.
+- Not in the catalog, on purpose: Turn Stream Off (Power-up only, never an
+  Extension SKU); the snow (`!snow` names another channel in chat and ignores a
+  trigger while snowing); the nuke (busy for ~10 s after each nuke, so a paid
+  one could be swallowed); zero-G and the laser (a second trigger cuts the
+  running one short); Kevin's power-ups (`A mullion beanz`, `jumpscare`) stay
+  behind `kevin_channel_extras`.
+- A channel-specific product goes in `extension_effects` with gate
+  `RSEffects.GATE_KEVIN`; anything outside the catalog without that gate fails
+  the smoke check `extension_catalog_generic`.
+- Smoke: `extension_catalog_generic`, `extension_sku_extras_off`,
+  `kevin_extras_gated_skus` (also required by `tests/verify_isolation.sh`).
+- M5 still applies: the jumpscare image and scream and the bean/grenade art
+  and sounds are part of the `local_res/` copyright audit.
 
 ## 3. Chat display (`instances/pnl_chat.gd`, `instances/entries/entry_chat_message.gd`)
 
@@ -322,7 +367,8 @@ The thanks Preview button is disabled until the overlay is started.
 
 `classes/RSThanks.gd`, created in code under Modules by
 `RSMain.start_everything` (`RS.thanks`). Generic (not behind
-`kevin_channel_extras`, although the power-ups and SKUs it credits are).
+`kevin_channel_extras`, although the power-ups it credits are; the Extension
+SKU catalog is generic too).
 
 - What: a short banner, `<name> cheered!` or `<name> unleashed <label>!`, with
   a second line `Thank you!`. Pops in (scale + fade), holds, fades out. No sound,
@@ -337,8 +383,9 @@ The thanks Preview button is disabled until the overlay is started.
     comes when that scare starts, not while the earlier one shows. Unmapped,
     gate-closed or dropped purchases never run, so they get no banner. The label
     is the entry's `Entry.label`: `mullion beanz` ("A mullion beanz"),
-    `a jumpscare` ("jumpscare" and "jumpscare_woman"), `beans` ("test_beans").
-    Extension purchases always read `A viewer`.
+    `a jumpscare` ("jumpscare" and "jumpscare_woman"), `beans` ("beans" and
+    "test_beans"), `grenades` ("grenades"). Extension purchases always read
+    `A viewer`. On-stream text never says buy / spend / purchase / donate.
   - Not channel-point redemptions, not slots.
   - Replays after a restart are credited like live events.
 - Names: `RSSlots.slots_clean_text` (control, zero-width and bidi characters

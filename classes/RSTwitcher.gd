@@ -77,7 +77,13 @@ var signed_in_user_timeouts := 0
 var sign_in_reset_pending := false
 ## Written while a sign-in reset is pending so a restart clears the old
 ## application's saved sign-in too (_ready). Holds no value, only a fixed line.
+## Written / removed only by sync_sign_in_reset_marker(), which RSMain calls
+## after settings.tres was saved OK, so the marker always matches the client ID
+## on disk (a failed save leaves both as they were).
 const SIGN_IN_RESET_MARKER := "user://twitch_sign_in_reset.pending"
+## A pending reset was cancelled (the ID changed back) and the marker may still
+## be on disk: sync_sign_in_reset_marker() removes it after the next good save.
+var _sign_in_reset_cancelled := false
 
 
 func _ready() -> void:
@@ -278,23 +284,43 @@ func forget_saved_sign_in() -> void:
 ## Twitcher") or at the next launch (SIGN_IN_RESET_MARKER, read in _ready).
 ## Changing the ID back to the live application's cancels it. Returns whether
 ## a reset is pending afterwards. Compares IDs only; never logs one.
+## Memory only: the marker file follows at the next successful RS.save_settings()
+## (sync_sign_in_reset_marker), never before, so a failed save can't leave a
+## marker that would wipe the sign-in at the next launch while settings.tres
+## still holds the old client ID.
 func defer_sign_in_reset() -> bool:
 	var setting: OAuthSetting = auth.oauth_setting if auth != null else null
 	var live_id: String = setting.client_id if setting != null else ""
 	if RS.settings.client_id == live_id:
 		if sign_in_reset_pending:
 			_log.i("Twitch application changed back; the pending sign-in reset is cancelled")
+			_sign_in_reset_cancelled = true
 		sign_in_reset_pending = false
-		_remove_sign_in_reset_marker()
 		return false
 	if not sign_in_reset_pending:
 		_log.i("Twitch application changed while the overlay runs; the current sign-in stays until the next reconnect or restart")
 	sign_in_reset_pending = true
-	var f := FileAccess.open(SIGN_IN_RESET_MARKER, FileAccess.WRITE)
-	if f != null:
-		f.store_line("Twitch client ID changed while the overlay ran; sign in again.")
-		f.close()
+	_sign_in_reset_cancelled = false
 	return true
+
+
+## Brings SIGN_IN_RESET_MARKER in line with the settings just saved. Called by
+## RSMain.save_settings() only after settings.tres was written OK: a pending
+## reset writes the marker, a cancelled one removes it. Otherwise (nothing
+## pending, nothing cancelled) it leaves the file alone, so a marker a previous
+## run left is still applied by _ready. Holds no value, only a fixed line.
+func sync_sign_in_reset_marker() -> void:
+	if sign_in_reset_pending:
+		if not FileAccess.file_exists(SIGN_IN_RESET_MARKER):
+			var f := FileAccess.open(SIGN_IN_RESET_MARKER, FileAccess.WRITE)
+			if f == null:
+				_log.w("Could not write the sign-in reset marker (error %d); sign in again after a restart" % FileAccess.get_open_error())
+				return
+			f.store_line("Twitch client ID changed while the overlay ran; sign in again.")
+			f.close()
+	elif _sign_in_reset_cancelled:
+		_sign_in_reset_cancelled = false
+		_remove_sign_in_reset_marker()
 
 
 ## Applies a deferred sign-in reset (defer_sign_in_reset, or the marker a
@@ -305,6 +331,7 @@ func apply_pending_sign_in_reset() -> bool:
 	if not sign_in_reset_pending and not FileAccess.file_exists(SIGN_IN_RESET_MARKER):
 		return false
 	sign_in_reset_pending = false
+	_sign_in_reset_cancelled = false
 	forget_saved_sign_in()
 	_remove_sign_in_reset_marker()
 	return true

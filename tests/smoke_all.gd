@@ -522,6 +522,9 @@ func _run() -> void:
 
 	# --- Kevin's channel extras: off by default, gated triggers must stay silent ---
 	await _test_kevin_extras_off()
+	# --- M4: the public Extension Bits catalog works with the extras off; Kevin's
+	# extras stay gated; Turn Stream Off has no Extension SKU ---
+	await _test_extension_catalog_extras_off()
 
 	# --- physics effects ---
 	# Generic effects run with kevin_channel_extras still off.
@@ -529,11 +532,12 @@ func _run() -> void:
 	await _test_reward_beans()
 	await _test_fake_beans()
 	await _test_reward_cheer()
-	# From here on the Kevin-specific triggers are under test (extension SKUs,
-	# power-ups, Beer Nye!, smoke chirp), so turn the extras on. ("Shut down
-	# stream" has its own toggle now, see reward_shut_down_stream_alert.)
-	RS.settings.kevin_channel_extras = true
+	# The generic Extension SKU catalog needs no extras: run test_beans with them off.
 	await _test_relay_extension_beans()
+	# From here on the Kevin-specific triggers are under test (power-ups, Beer
+	# Nye!, smoke chirp), so turn the extras on. ("Shut down stream" has its own
+	# toggle now, see reward_shut_down_stream_alert.)
+	RS.settings.kevin_channel_extras = true
 	await _test_relay_cursor()
 	await _test_paid_dedupe()
 	await _test_relay_cursor_skip()
@@ -2543,6 +2547,9 @@ const SMOKE_LIVE_REFRESH := "smoke-live-refresh-not-real"
 ##   the drawer's tooltips say so.
 ## - secret_deferred: a secret change while pending applies nothing either.
 ## - cancelled: back to A cancels the pending reset (marker gone), live kept.
+## - save_failed (#75 low): B typed + Enter while settings saves are refused:
+##   the reset is pending in memory but no marker is written (disk still holds
+##   A); the next good save writes it; back to A removes it again.
 ## - save_return: "Save & Return" with B defers the same way.
 ## - reconnect: "Reconnect with Twitcher" (stubbed sign-in, fails, no network)
 ##   clears the old sign-in and applies B before the sign-in runs; nothing
@@ -2621,6 +2628,30 @@ func _test_twitch_client_id_mid_stream() -> void:
 	wc.apply_twitch_credentials()
 	var cancelled: bool = s.client_id == SMOKE_ZERO_CLIENT_ID_A and not tw.sign_in_reset_pending \
 		and not FileAccess.file_exists(marker) and live_kept.call()
+	# --- save_failed (#75 low): a client ID change whose save fails leaves no
+	# marker (settings.tres still holds A, so a restart must keep the sign-in);
+	# the next good save writes it. The block is set on the loader directly
+	# (not block_settings_save) so no warning band enters the shown window. ---
+	var loader: RSLoader = RS.loader
+	var block_was: String = loader.settings_save_block_reason
+	# Errors raised so far in this check are kept (and fail it), not dropped below.
+	var errs_before_block: PackedStringArray = _logger.take()
+	loader.settings_save_block_reason = "smoke save_failed"
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
+	wc.apply_twitch_credentials()
+	var disk_failed := _reload_settings(path)
+	var save_failed: bool = s.client_id == SMOKE_ZERO_CLIENT_ID_B and tw.sign_in_reset_pending \
+		and not FileAccess.file_exists(marker) and disk_failed != null and disk_failed.client_id == SMOKE_ZERO_CLIENT_ID_A \
+		and live_kept.call()
+	loader.settings_save_block_reason = block_was
+	# The refused save's push_error is expected here; drop it so _report doesn't count it.
+	_logger.take()
+	var good_save_ok: bool = RS.save_settings() == OK
+	save_failed = save_failed and good_save_ok and FileAccess.file_exists(marker) and tw.sign_in_reset_pending
+	# Back to A (cancel, marker removed by the good save) so save_return starts as before.
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
+	wc.apply_twitch_credentials()
+	save_failed = save_failed and not tw.sign_in_reset_pending and not FileAccess.file_exists(marker)
 	# --- save_return ---
 	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
 	wc.btn_primary.pressed.emit()
@@ -2696,11 +2727,13 @@ func _test_twitch_client_id_mid_stream() -> void:
 	var restored: bool = s.client_id == str(saved["client_id"]) and not wc.visible and RS.overlay_active \
 		and not tw.sign_in_reset_pending and not FileAccess.file_exists(marker)
 	var same_size: bool = resized == 0
-	_report("twitch_client_id_mid_stream", active and deferred and secret_deferred and cancelled and save_return \
-			and reconnected and restart_ok and not_logged and restored and same_size,
-		"active=%s deferred=%s secret_deferred=%s cancelled=%s save_return=%s reconnect=%s restart=%s not_logged=%s(%d hit(s) in %d line(s)) restored=%s same_size=%s(%s, reopened %s, shown_resizes +%d)" % [
-		active, deferred, secret_deferred, cancelled, save_return, reconnected, restart_ok, not_logged, leaks,
-		logged.size(), restored, same_size, size0, size1, resized])
+	var no_early_errs: bool = errs_before_block.is_empty()
+	_report("twitch_client_id_mid_stream", active and deferred and secret_deferred and cancelled and save_failed and save_return \
+			and reconnected and restart_ok and not_logged and restored and same_size and no_early_errs,
+		"active=%s deferred=%s secret_deferred=%s cancelled=%s save_failed_no_marker=%s save_return=%s reconnect=%s restart=%s not_logged=%s(%d hit(s) in %d line(s)) restored=%s same_size=%s(%s, reopened %s, shown_resizes +%d)%s" % [
+		active, deferred, secret_deferred, cancelled, save_failed, save_return, reconnected, restart_ok, not_logged, leaks,
+		logged.size(), restored, same_size, size0, size1, resized,
+		"" if no_early_errs else " | error before the save block: %s" % errs_before_block[0]])
 
 
 ## Relay-only launch (M3): after "Save & Start Overlay" (startup_after_start)
@@ -3373,10 +3406,9 @@ func _test_kevin_extras_off() -> void:
 	# Not a Kevin extra any more: off here through its own toggle
 	# (shut_down_stream_reward_enabled, default false). Still must stay silent.
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Shut down stream", "smoke test"))
-	# Power-up titles and extension SKUs.
+	# Power-up titles. (Extension SKUs are the generic Bits catalog now, on with
+	# the extras off: see extension_sku_extras_off.)
 	_relay_frame("power_up", {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER})
-	_relay_frame("extension", {"product_sku": "test_beans", "bits": 1, "user_login": SMOKE_USER})
-	_relay_frame("extension", {"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER})
 	await _wait(1.0)
 
 	var no_beans: bool = _bodies() == bodies_before
@@ -3396,6 +3428,185 @@ func _test_kevin_extras_off() -> void:
 	_report("kevin_extras_off", default_off and silent and generic_ok,
 		"default_off=%s no_beans=%s (%d -> %d) no_jumpscare=%s no_beer_nye=%s no_alert=%s no_smoke_chirp=%s generic_fart_plays=%s" % [
 		default_off, no_beans, bodies_before, _bodies(), no_jumpscare, no_video, no_alert, no_sfx, generic_ok])
+
+
+## True if on-stream text talks about paying for Bits (never allowed on stream:
+## no buy / spend / purchase / donate, any form).
+static func _has_paid_verb(text: String) -> bool:
+	var t := text.to_lower()
+	for w: String in ["buy", "bought", "spend", "spent", "purchas", "donat"]:
+		if t.contains(w):
+			return true
+	return false
+
+
+## M4 Task 1: the public Twitch Extension Bits catalog
+## (RSCustom.GENERIC_EXTENSION_SKUS) works with kevin_channel_extras OFF (the
+## default), while Kevin's channel-specific triggers stay gated. Reports:
+## - extension_catalog_generic: every catalog SKU has a paid, ungated
+##   (GATE_NONE) entry in extension_effects with no cooldown / age limit, its
+##   label from the catalog, clean on-stream text (label and banner without
+##   buy/spend/purchase/donate) and a suggested price of 30-50 Bits;
+##   jumpscare_woman runs through RSCustom.jumpscare_queue with the abort hook;
+##   any SKU outside the catalog is gated by GATE_KEVIN; the table's default
+##   gate is NONE.
+## - extension_sku_extras_off: with the extras off, beans and test_beans spawn
+##   bodies, grenades spawns grenades, and two jumpscare_woman purchases (two
+##   ids) both play, one after the other, through jumpscare_queue. Each run
+##   credits exactly one "A viewer unleashed <label>!" banner (RSThanks), none
+##   naming Bits or a paying verb. A duplicate relay event id (beans, and a
+##   jumpscare) runs nothing and credits nothing (paid_seen, paid_duplicates).
+## - kevin_extras_gated_skus: with the extras off, Kevin's power-ups
+##   ("jumpscare", "A mullion beanz") and channel-point titles keep gate KEVIN
+##   and do nothing (no scare, no banner); Turn Stream Off has no Extension SKU
+##   (no key mentions it, and SKU events named after it start no countdown and
+##   credit nothing).
+func _test_extension_catalog_extras_off() -> void:
+	await _settle()
+	_begin()
+	var c: RSCustom = RS.custom
+	var t: RSThanks = RS.thanks
+	var x: RSEffects = c.extension_effects
+	var q: RSEffects.Queue = c.jumpscare_queue
+	var saved := _thanks_save()
+	var extras_default_off: bool = RS.settings.kevin_channel_extras == false
+	RS.settings.kevin_channel_extras = false
+	RS.settings.thanks_enabled = true
+	t.seconds_override = 0.1
+	var thanks_idle_before: bool = await _thanks_idle()
+
+	# --- extension_catalog_generic ---
+	var problems: PackedStringArray = []
+	if x.default_gate != RSEffects.GATE_NONE:
+		problems.append("default_gate=%s" % x.default_gate)
+	for sku: String in RSCustom.GENERIC_EXTENSION_SKUS:
+		var row: Array = RSCustom.GENERIC_EXTENSION_SKUS[sku]
+		var e: RSEffects.Entry = x.find(sku)
+		if e == null:
+			problems.append("%s: no entry" % sku)
+			continue
+		if e.gate != RSEffects.GATE_NONE or not RSEffects.gate_open(x.gate_for(sku)):
+			problems.append("%s: gated by %s" % [sku, e.gate])
+		if not e.paid or e.cooldown_s != 0.0 or e.max_age_s != 0.0 or e.vetted:
+			problems.append("%s: paid=%s cooldown=%.1f max_age=%.1f vetted=%s" % [sku, e.paid, e.cooldown_s, e.max_age_s, e.vetted])
+		var banner: String = RSThanks.banner_text(RSThanks.KIND_EXTENSION, "", e.label)
+		if e.label != str(row[0]) or e.label.is_empty() or _has_paid_verb(e.label) or _has_paid_verb(banner) \
+				or banner != "%s unleashed %s!" % [RSThanks.NO_NAME, e.label]:
+			problems.append("%s: label '%s' banner '%s'" % [sku, e.label, banner])
+		var bits: int = int(row[1])
+		if bits < 30 or bits > 50:
+			problems.append("%s: suggested %d Bits" % [sku, bits])
+	var js_e: RSEffects.Entry = x.find("jumpscare_woman")
+	if js_e == null or js_e.queue != q or not js_e.abort.is_valid():
+		problems.append("jumpscare_woman: not on jumpscare_queue with its abort hook")
+	for key: String in x.keys():
+		if not RSCustom.GENERIC_EXTENSION_SKUS.has(key) and x.gate_for(key) != RSEffects.GATE_KEVIN:
+			problems.append("%s: outside the catalog but not gated KEVIN" % key)
+	_report("extension_catalog_generic", extras_default_off and problems.is_empty(),
+		"extras_default_off=%s skus=%s problems=%s" % [extras_default_off, RSCustom.GENERIC_EXTENSION_SKUS.keys(), problems])
+
+	# --- extension_sku_extras_off ---
+	_begin()
+	var seen: Array[String] = []
+	var grab := func(text: String) -> void: seen.append(text)
+	t.banner_shown.connect(grab)
+	var dup0: int = c.paid_duplicates
+	var n0: int = t.credited
+	var steps: PackedStringArray = []
+	var body := func(sku: String) -> Dictionary:
+		return {"product_sku": sku, "bits": int(RSCustom.GENERIC_EXTENSION_SKUS[sku][1]), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
+
+	# beans: 69 fake beans, then the same id again does nothing.
+	var b0 := _bodies()
+	_relay_frame("extension", body.call("beans"), "", "smoke-catalog-beans")
+	var beans_ran: bool = await _until(func(): return _bodies() >= b0 + 10, 4.0)
+	var beans_ok: bool = beans_ran and t.credited - n0 == 1
+	await _settle()
+	var b1 := _bodies()
+	_relay_frame("extension", body.call("beans"), "", "smoke-catalog-beans")
+	await _physics_frames(10)
+	var beans_dup: bool = c.paid_duplicates - dup0 == 1 and t.credited - n0 == 1 and _bodies() <= b1
+	steps.append("beans=%s beans_dup_skipped=%s" % [beans_ok, beans_dup])
+
+	# test_beans: the existing in-development product, same effect.
+	var b2 := _bodies()
+	_relay_frame("extension", body.call("test_beans"), "", "smoke-catalog-test-beans")
+	var test_beans_ran: bool = await _until(func(): return _bodies() >= b2 + 10, 4.0)
+	var test_beans_ok: bool = test_beans_ran and t.credited - n0 == 2
+	await _settle()
+	steps.append("test_beans=%s" % test_beans_ok)
+
+	# grenades: a handful (the physics scene caps live grenades at MAX_GRANADES).
+	var g0: int = RS.physic_scene.current_granades.size()
+	var g_want: int = mini(g0 + RSCustom.EXTENSION_GRENADES, RS.physic_scene.MAX_GRANADES)
+	_relay_frame("extension", body.call("grenades"), "", "smoke-catalog-grenades")
+	var grenades_ran: bool = await _until(func(): return RS.physic_scene.current_granades.size() >= g_want, 2.0)
+	var grenades_ok: bool = grenades_ran and t.credited - n0 == 3
+	steps.append("grenades=%s(%d -> %d)" % [grenades_ok, g0, RS.physic_scene.current_granades.size()])
+
+	# jumpscare_woman twice (two ids) plus a duplicate of the first: two scares,
+	# in turn, through the paid jumpscare queue; the duplicate is skipped.
+	var js_idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 5.0)
+	c.jumpscare_seconds_override = 0.2
+	var runs0: int = q.runs
+	_relay_frame("extension", body.call("jumpscare_woman"), "", "smoke-catalog-js-1")
+	_relay_frame("extension", body.call("jumpscare_woman"), "", "smoke-catalog-js-2")
+	_relay_frame("extension", body.call("jumpscare_woman"), "", "smoke-catalog-js-1")
+	var queued_behind: bool = q.waiting_count() == 1 or q.runs - runs0 >= 1
+	var tl: Dictionary = await _jumpscare_timeline(q, 5.0)
+	c.jumpscare_seconds_override = 0.0
+	var js_ok: bool = js_idle and queued_behind and q.runs - runs0 == 2 and int(tl["shows"]) == 2 and bool(tl["alternating"]) \
+		and c.paid_duplicates - dup0 == 2 and t.credited - n0 == 5
+	steps.append("jumpscare_queue=%s(runs +%d shows %d alternating %s)" % [js_ok, q.runs - runs0, tl["shows"], tl["alternating"]])
+
+	var thanks_idle_after: bool = await _thanks_idle()
+	t.banner_shown.disconnect(grab)
+	var want: Array[String] = ["A viewer unleashed beans!", "A viewer unleashed beans!", "A viewer unleashed grenades!",
+		"A viewer unleashed a jumpscare!", "A viewer unleashed a jumpscare!"]
+	var texts_ok: bool = seen == want
+	var clean := true
+	for s: String in seen:
+		if _has_paid_verb(s) or s.to_lower().contains("bits") or s.contains("30") or s.contains("40") or s.contains("50"):
+			clean = false
+	_report("extension_sku_extras_off", thanks_idle_before and beans_ok and beans_dup and test_beans_ok and grenades_ok \
+			and js_ok and texts_ok and clean and thanks_idle_after,
+		"%s texts=%s clean_on_stream=%s duplicates=+%d thanks_idle=%s/%s" % [" ".join(steps), seen, clean,
+		c.paid_duplicates - dup0, thanks_idle_before, thanks_idle_after])
+
+	# --- kevin_extras_gated_skus ---
+	_begin()
+	var gate_problems: PackedStringArray = []
+	if c.power_up_effects.default_gate != RSEffects.GATE_KEVIN or c.kevin_reward_effects.default_gate != RSEffects.GATE_KEVIN:
+		gate_problems.append("default gates power_up=%s kevin_reward=%s" % [c.power_up_effects.default_gate, c.kevin_reward_effects.default_gate])
+	for title: String in ["jumpscare", "A mullion beanz"]:
+		if c.power_up_effects.gate_for(title) != RSEffects.GATE_KEVIN or RSEffects.gate_open(c.power_up_effects.gate_for(title)):
+			gate_problems.append("power-up '%s' open" % title)
+	for title: String in ["Beer Nye!", "smoke chirp", "open browser history", "Impersonate iRadDev"]:
+		if c.kevin_reward_effects.gate_for(title) != RSEffects.GATE_KEVIN or RSEffects.gate_open(c.kevin_reward_effects.gate_for(title)):
+			gate_problems.append("reward '%s' open" % title)
+	var n1: int = t.credited
+	var runs1: int = q.runs
+	_relay_frame("power_up", {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER}, "", "smoke-catalog-pu-js")
+	_relay_frame("power_up", {"power_up_id": "smoke", "power_up_title": "A mullion beanz", "bits": 1, "user_login": SMOKE_USER}, "", "smoke-catalog-pu-mullion")
+	await _physics_frames(10)
+	var pu_silent: bool = t.credited == n1 and q.runs == runs1 and not _jumpscare_visible() and not RS.custom.jumpscare_sfx.playing
+	# Turn Stream Off: Power-up only, never an Extension SKU.
+	var tso_no_key := true
+	for key: String in x.keys():
+		var k := key.to_lower()
+		if k.contains("stream") or k.contains("turn") or k.contains("shut"):
+			tso_no_key = false
+	var tso0: int = c.turn_stream_off_started
+	for sku: String in ["turn_stream_off", RSCustom.TURN_STREAM_OFF_POWER_UP, RSCustom.SHUT_DOWN_STREAM_REWARD]:
+		if x.find(sku) != null:
+			tso_no_key = false
+		_relay_frame("extension", {"product_sku": sku, "bits": 50, "user_login": SMOKE_USER}, "", "smoke-catalog-tso-%s" % sku.to_lower().replace(" ", "-"))
+	await _physics_frames(5)
+	var tso_silent: bool = c.turn_stream_off_started == tso0 and t.credited == n1
+	_thanks_restore(saved)
+	_report("kevin_extras_gated_skus", gate_problems.is_empty() and pu_silent and tso_no_key and tso_silent,
+		"gates=%s power_ups_silent=%s turn_stream_off_no_extension_sku=%s turn_stream_off_sku_events_silent=%s" % [
+		gate_problems, pu_silent, tso_no_key, tso_silent])
 
 
 func _test_menu_beans() -> void:

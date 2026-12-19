@@ -1211,7 +1211,9 @@ func _on_ck_shut_down_stream_reward_toggled(toggled_on: bool) -> void:
 # not applied: EventSub and chat stay up on the current sign-in, whose token is
 # not wiped, until the next "Reconnect with Twitcher" or restart, which clear
 # it and sign in with the new application (RSTwitcher.defer_sign_in_reset; the
-# client ID tooltip says so). Changing it back cancels that.
+# client ID tooltip says so). Changing it back cancels that. The restart marker
+# (user://twitch_sign_in_reset.pending) is written or removed only once
+# RS.save_settings() has saved the new ID OK (RSTwitcher.sync_sign_in_reset_marker).
 # The drawer also shows, read-only, the OAuth redirect URL the sign-in uses
 # (RSSettings.TWITCH_REDIRECT_URL_DEFAULT), to register in the Twitch
 # application. No other Twitch value needs typing: the broadcaster is read from
