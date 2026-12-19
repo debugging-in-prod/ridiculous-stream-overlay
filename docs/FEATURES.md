@@ -456,7 +456,7 @@ settings warning, when there is one, sits above the tabs.
 | Kevin channel extras toggle (Interactions tab, "Channel Extras" section) | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing or unreadable. | yes, `settings_autosave` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | Toggle Debug View (Advanced tab) | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
-| Share diagnostics toggle + Send diagnostics (Advanced tab, below Toggle Debug View, built in code by `_build_diagnostics_controls`: caption `lb_diagnostics_header`, `ck_share_diagnostics`, muted note `lb_diagnostics_note`, row `hb_diagnostics` = `btn_send_diagnostics` + status `lb_diagnostics_status`) | `_on_ck_share_diagnostics_toggled` → `RSSettings.share_diagnostics_enabled` (default off; debounced save); `send_diagnostics` → `RS.diagnostics.send_report("manual")` | Opt-in log upload, see "Diagnostics upload (opt-in)" below. Off: the button is disabled, the status reads "Turn on Share diagnostics first" and nothing is sent (the handler refuses too). On: the button sends one sanitized report, also before Start; the status shows "Sending...", "Sent" or "Failed: ...". The status label clips its text next to the taller button, so the window never resizes. | yes, `config_diagnostics`, `diagnostics_off_sends_nothing`, `diagnostics_manual_sanitized`; upgrade `share_diagnostics_default`, `share_diagnostics_saved_off` | same |
+| Share diagnostics toggle + Send diagnostics (Advanced tab, below Toggle Debug View, built in code by `_build_diagnostics_controls`: caption `lb_diagnostics_header`, `ck_share_diagnostics`, muted note `lb_diagnostics_note`, row `hb_diagnostics` = `btn_send_diagnostics` + status `lb_diagnostics_status`) | `_on_ck_share_diagnostics_toggled` → `RSSettings.share_diagnostics_enabled` (default off; debounced save); `send_diagnostics` → `RS.diagnostics.send_report("manual")` | Opt-in log upload, see "Diagnostics upload (opt-in)" below. Off: the button is disabled, the status reads "Turn on Share diagnostics first" and nothing is sent (the handler refuses too). On without a device token: the button is disabled and the status reads "Pair this overlay with a device token to send diagnostics" (nothing is sent, the startup report neither). On and paired: the button sends one sanitized report, also before Start; the status shows "Sending...", "Sent" or "Failed: ...". The status label clips its text next to the taller button, so the window never resizes. | yes, `config_diagnostics`, `diagnostics_off_sends_nothing`, `diagnostics_manual_sanitized`, `diagnostics_no_token`; upgrade `share_diagnostics_default`, `share_diagnostics_saved_off` | same |
 | Startup rule | `RSMain._activate_overlay` → `_start_sources` (from `enter_overlay_mode`, first time) | Only the config window shows at launch and nothing is connected or consuming events; Save & Start Overlay starts everything once; the relay backlog from before Start plays once after it | yes, `startup_before_start` / `startup_x_quits` / `startup_after_start` / `startup_reopen` / `main_window_hold_policy` (headless checks the hold state and policy, not the real window; `tests/config_capture.tscn` on a real display) | Render gate needs a native config window (`embed_subwindows=false`); embedded (headless) skips the cull. Main window before Start: minimized (Windows, X11, macOS), mapped but no input (Wayland layer shell), unchanged (stock Wayland, headless) |
 | Config ↔ overlay mode | `RSMain.enter_config_mode` / `enter_overlay_mode`, `RSDisplay.start` / `exit_overlay` | Config: fully click-through, floating menu hidden, config window visible (at boot the overlay draws nothing and nothing is started; on reopen it keeps running). Overlay: transparent, always-on-top, click-through except UI. | state switch yes, `overlay_config_switch`. The visual result is manual (checklist below). | Wayland (patched engine): layer-shell surface, input regions. Wayland (stock engine): ordinary window for OBS capture (`RSDisplay.set_capture_window`). Windows: `always_on_top` plus the `rs_clickthrough` DLL (`WS_EX_TRANSPARENT`). |
 
@@ -1008,6 +1008,14 @@ Diagnostics rows on the config window's Advanced tab (§5).
   from a direct `send_report` call (refused, `refused_off` counted). An older
   `settings.tres` has no key for it and loads it off; the default is never
   written, so the file gains no line. No migration.
+- **Pairing.** The endpoint requires the device token (it answers 401
+  without one). With the toggle on but no device token configured (env
+  `NIVEK_DEVICE_TOKEN`, `nivek_relay.env` or the Start tab's field) nothing
+  is collected or sent, neither from the button nor at startup
+  (`send_report` refuses, `refused_no_token` counted); the status reads
+  "Pair this overlay with a device token to send diagnostics" and the button
+  is disabled. The toggle being off wins: then the status is "Turn on Share
+  diagnostics first". Saving a token in the Start tab re-enables the button.
 - **When.** Only two triggers: once per session right after "Save & Start
   Overlay" (`RSMain._start_sources` → `send_startup_report`, trigger
   `startup`), and the "Send diagnostics" button (trigger `manual`, allowed
@@ -1025,7 +1033,8 @@ Diagnostics rows on the config window's Advanced tab (§5).
      `NIVEK_DEVICE_TOKEN`, `nivek_relay.env`), the Twitch client secret and
      client ID, Twitcher's in-memory access and refresh tokens, the OBS
      password → `<redacted>`; the broadcaster name and ID, every known chatter
-     (`RSUserMng` names and display names, and the `<id>_<login>.json` files
+     and viewer cached this session (`RSUserMng` known and unknown: logins,
+     display names and 6+ digit user IDs, and the `<id>_<login>.json` files
      in the users folder), the OS account name → `<user>`.
   3. Generic patterns: `Authorization:` header values, `oauth:...`, IRC
      `PASS`, `Bearer` / `Basic` credentials, URL user info and secret query
@@ -1033,12 +1042,20 @@ Diagnostics rows on the config window's Advanced tab (§5).
      JSON and `key=value` / `key: value` values whose key mentions a token,
      secret, password, OAuth, authorization, API key, cookie, signature, salt
      or challenge; JSON / `key=value` values whose key names a user, login,
-     name, broadcaster, channel, message or text; IRC lines after the verb
-     (`PRIVMSG`, `JOIN`, ...) and `nick!user@host`; e-mail addresses; JWTs;
-     RSVetting chat lines; this app's own name-carrying lines
+     name, display name, broadcaster, channel, raider, gifter, recipient,
+     sender, moderator, room ID, message or text (anywhere in the key, so IRC
+     tags such as `display-name=`, `user-id=`, `msg-param-login=` too) and
+     numeric user IDs in JSON; IRC lines after the verb (`PRIVMSG`, `JOIN`,
+     `USERNOTICE`, `CLEARCHAT`, ...), IRC numeric replies carrying nicks
+     (`353` NAMES list, welcome), `nick!user@host` and `<login>.tmi.twitch.tv`;
+     channels written as `#name`; e-mail addresses; JWTs; RSVetting chat and
+     Impersonate lines; this app's and Twitcher's own name-carrying lines
      ("Channel points redeemed. X", "Chat identity -> X", "Chat of X",
-     "from X", "by X", `@mentions`); home folders (`C:\Users\<user>`,
-     `/home/<user>`, `/Users/<user>`).
+     "Twitch sign-in: X", "X joined", "Adding user X", "destructibles_names(X)",
+     shoutout lines, "from X" / "by X" in follow, sub, raid, cheer and Power-up
+     lines, localized display names included, `@mentions`); home folders
+     (`C:\Users\<user>`, `/home/<user>`, `/Users/<user>`) and drives mounted
+     under the account name (`/media/<user>`, `/run/media/<user>`).
   4. Any 24+ character run of letters, digits, `_` or `-` with both a letter
      and a digit (token-like) → `<redacted>`.
 - **Endpoint** (nivek adds the receiving side):
@@ -1049,10 +1066,9 @@ Diagnostics rows on the config window's Advanced tab (§5).
   info dropped, so a self-hosted relay host is used; a blank relay URL gives
   the default; another scheme sends nothing. `NIVEK_DIAGNOSTICS_URL` (env or
   `nivek_relay.env`) overrides it. Headers: `Content-Type: application/json`,
-  `User-Agent: RidiculousStream/<version>` and, when a device token is
-  configured (same lookup as the relay), `Authorization: Bearer <token>`;
-  the token is never in the body or URL, and a report without one is still
-  sent (the server decides). Body:
+  `User-Agent: RidiculousStream/<version>` and `Authorization: Bearer
+  <device token>` (same lookup as the relay; required, see Pairing); the
+  token is never in the body or URL. Body:
   `{"schema": 1, "app_version", "platform" (OS.get_name()), "engine",
   "sent_at" (ISO 8601 UTC), "trigger": "manual" | "startup",
   "logs": [{"name": <file name only>, "content": <sanitized text>}]}`.
@@ -1063,6 +1079,6 @@ Diagnostics rows on the config window's Advanced tab (§5).
   `ProjectSettings.globalize_path`).
 - **Tests**: smoke `config_diagnostics`, `diagnostics_off_sends_nothing`,
   `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
-  `diagnostics_startup_on`, `diagnostics_endpoint`, `diagnostics_sanitize`,
-  `settings_share_diagnostics_default` (loopback stub server, no real
+  `diagnostics_startup_on`, `diagnostics_no_token`, `diagnostics_endpoint`,
+  `diagnostics_sanitize`, `settings_share_diagnostics_default` (loopback stub server, no real
   network); upgrade `share_diagnostics_default`, `share_diagnostics_saved_off`.

@@ -649,6 +649,9 @@ func _run() -> void:
 	# Right after Start: the startup report was skipped (toggle off), then sent
 	# once with it on.
 	await _test_diagnostics_startup()
+	# Toggle on but no device token: the button and the startup report send
+	# nothing and the status asks to pair.
+	await _test_diagnostics_no_token()
 	await _test_relay_only_start()
 	# The slider's release preview with the config reopened mid-stream.
 	await _test_effects_volume_preview_mid_stream()
@@ -10700,6 +10703,13 @@ const DIAG_REFRESH_TOKEN := "smkRef5Tk1Zq"
 const DIAG_BROADCASTER := "SmokeCasterJo"
 const DIAG_BROADCASTER_ID := "887766554"
 const DIAG_KEEP := "SMOKE_DIAG_KEEP error 4003 Effects volume 80"
+# A viewer RSUserMng has cached this session (not saved): a login, a display
+# name that differs from it and an ID, written bare into the logs so only
+# collect_names (RSUserMng.unknown) can remove them.
+const DIAG_CACHED_LOGIN := "cachedlogin_k"
+const DIAG_CACHED_DISPLAY := "ZappyDisplayQ"
+const DIAG_CACHED_ID := 778899001
+const DIAG_CACHED_ID_TEXT := "778899001"
 const DIAG_OLDER_KEEP := "SMOKE_DIAG_OLDER_KEEP"
 ## Must never appear in a request body (compared case-insensitively).
 const DIAG_FORBIDDEN: Array[String] = [
@@ -10709,6 +10719,10 @@ const DIAG_FORBIDDEN: Array[String] = [
 	"smkBearerTok123", "smkQuery55secret", "hunter2smoke", "smkAuthCode77", "smkState88", "q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5",
 	"SmokeWinUser", "smokelinuxuser", "smokemacuser", "eyJsmokeJwtPart1.eyJsmokeJwtPart2.sig3smoke",
 	"SMOKE_DIAG_SETTINGS_MARKER", "SMOKE_DIAG_MEDIA_MARKER", "SMOKE_DIAG_CFG_MARKER", "smoke.mail@example.test",
+	DIAG_CACHED_LOGIN, DIAG_CACHED_DISPLAY, DIAG_CACHED_ID_TEXT, "raiderperson8", "subperson4", "gifterperson6",
+	"hashchan_six", "TagDisplay9", "55443322", "tagchatter", "tag message text", "raidlogin7", "RaidDisp7",
+	"impertarget3", "impersonator3", "vettingmsgwords", "destructname5", "hashchannel5", "ShoutPerson2", "adduser8",
+	"7766554433",
 ]
 ## attempts / refusals recorded by config_diagnostics, compared after Start.
 var _diag_attempts_before_start: int = -1
@@ -10755,6 +10769,23 @@ func _diag_log_text() -> String:
 		"35 D[TwitchAPI] id_token eyJsmokeJwtPart1.eyJsmokeJwtPart2.sig3smoke",
 		"36 I[RSTwitcher] contact smoke.mail@example.test",
 		"37 " + DIAG_KEEP,
+		# Known names that only verbatim replacement can catch (cached viewer).
+		"38 I[RSCustom] seen " + DIAG_CACHED_DISPLAY + " / " + DIAG_CACHED_LOGIN + " (" + DIAG_CACHED_ID_TEXT + ") in chat",
+		# Unknown usernames in follow / sub / raid alert lines.
+		"39 I[RSEventAlerts] Raid alert: 12 viewers from raiderperson8",
+		"40 I[RSEventAlerts] New sub by subperson4 (tier 1000)",
+		"41 I[RSEventAlerts] Gift sub: channel.subscription.gift gifter_user_login=gifterperson6",
+		# A channel as #name, IRC tags (display name differing from the login), raid USERNOTICE.
+		"42 I[RSCustom] Joined channel #hashchan_six for chat",
+		"43 D[IRC] @badge-info=;display-name=TagDisplay9;user-id=55443322;room-id=" + DIAG_BROADCASTER_ID \
+			+ " :tagchatter!tagchatter@tagchatter.tmi.twitch.tv PRIVMSG #" + DIAG_BROADCASTER.to_lower() + " :tag message text",
+		"44 D[IRC] @login=raidlogin7;msg-param-displayName=RaidDisp7;msg-id=raid :tmi.twitch.tv USERNOTICE #hashchan_six",
+		# This app's and Twitcher's own lines that name someone.
+		"45 W[RSVetting] Impersonate blocked (unknown broadcaster impertarget3). impersonator3: vettingmsgwords",
+		"46 I[RSCustom] on_followed: destructibles_names(destructname5) called",
+		"47 I[TwitchIrc] hashchannel5 joined",
+		"48 RSShoutoutMng: ShoutPerson2 is not a streamer according to your list!",
+		"49 E[RSUserMng] Adding user adduser8 with user_id 7766554433 error. User not found",
 	])) + "\n"
 
 
@@ -10780,8 +10811,9 @@ func _diag_cleanup_logs() -> bool:
 	return not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DIAG_LOG_DIR))
 
 
-## Puts the configured secrets and names in place (RS.settings and Twitcher's
-## in-memory refresh token); returns what to restore.
+## Puts the configured secrets and names in place (RS.settings, Twitcher's
+## in-memory refresh token and a cached viewer in RSUserMng.unknown); returns
+## what to restore.
 func _diag_set_secrets() -> Dictionary:
 	var s: RSSettings = RS.settings
 	var saved := {
@@ -10798,6 +10830,11 @@ func _diag_set_secrets() -> Dictionary:
 	if token != null:
 		saved["_refresh_token"] = token.get(&"_refresh_token")
 		token.set(&"_refresh_token", DIAG_REFRESH_TOKEN)
+	var cached := RSUser.new()
+	cached.user_id = DIAG_CACHED_ID
+	cached.username = DIAG_CACHED_LOGIN
+	cached.display_name = DIAG_CACHED_DISPLAY
+	RS.user_mng.unknown[DIAG_CACHED_ID] = cached
 	return saved
 
 
@@ -10808,6 +10845,7 @@ func _diag_restore_secrets(saved: Dictionary) -> void:
 	var token: Object = _diag_twitch_token()
 	if token != null and saved.has("_refresh_token"):
 		token.set(&"_refresh_token", saved["_refresh_token"])
+	RS.user_mng.unknown.erase(DIAG_CACHED_ID)
 
 
 func _diag_twitch_token() -> Object:
@@ -11045,6 +11083,107 @@ func _test_diagnostics_startup() -> void:
 		listening, sent_ok, diag.status_text, problems, once, fake.requests.size(), cleaned])
 
 
+## diagnostics_no_token: Share diagnostics on but no device token configured
+## (the settings field blank; the smoke run unsets NIVEK_DEVICE_TOKEN and pins
+## nivek_relay.env empty). The endpoint needs the token, so: the Send
+## diagnostics button is disabled and the status reads
+## RSDiagnostics.STATUS_NO_TOKEN (on one clipped line); the button handler,
+## the button's pressed signal, send_report and the startup report all refuse,
+## no request reaches the loopback stub and no attempt is counted. With the
+## toggle off again STATUS_OFF wins; a token in settings re-enables the button
+## and clears the message. The window is never resized.
+func _test_diagnostics_no_token() -> void:
+	_begin()
+	const NAME := "diagnostics_no_token"
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var diag: RSDiagnostics = RS.diagnostics
+	var bad: PackedStringArray = []
+	var size0: Vector2i = wc.size
+	var dir_abs := _diag_stage_logs()
+	var fake := FakeHttpServer.new()
+	var listening: bool = fake.listen()
+	var endpoint0: String = diag.endpoint_override
+	diag.endpoint_override = fake.url()
+	diag.log_dirs_override = PackedStringArray([dir_abs]) if not dir_abs.is_empty() else PackedStringArray()
+	var token0: String = s.nivek_device_token
+	s.nivek_device_token = ""
+	if not listening or dir_abs.is_empty():
+		bad.append("stub=%s logs_staged=%s" % [listening, not dir_abs.is_empty()])
+	if diag.has_device_token():
+		bad.append("a device token is still configured (environment or nivek_relay.env)")
+	var attempts0: int = diag.request_attempts
+	var no_token0: int = diag.refused_no_token
+	var off0: int = diag.refused_off
+
+	# Toggle on through the control: button disabled, pairing message shown.
+	wc.ck_share_diagnostics.button_pressed = true
+	if not s.share_diagnostics_enabled or not wc.btn_send_diagnostics.disabled \
+			or wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_NO_TOKEN:
+		bad.append("on without token: toggle=%s button_disabled=%s status='%s'" % [
+			s.share_diagnostics_enabled, wc.btn_send_diagnostics.disabled, wc.lb_diagnostics_status.text])
+	if not wc.lb_diagnostics_status.clip_text or wc.lb_diagnostics_status.autowrap_mode != TextServer.AUTOWRAP_OFF:
+		bad.append("status label no longer clips on one line")
+	# The button (handler and signal), a direct call and the startup report.
+	var r1: bool = wc.send_diagnostics()
+	wc.btn_send_diagnostics.pressed.emit()
+	var r2: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var startup_done0: bool = diag._startup_done
+	var startup_sent0: bool = diag.startup_sent
+	diag._startup_done = false
+	diag.startup_sent = false
+	diag.send_startup_report()
+	var startup_sent: bool = diag.startup_sent
+	diag._startup_done = startup_done0
+	diag.startup_sent = startup_sent0
+	await _http_until(fake, func() -> bool: return not fake.requests.is_empty(), 0.5)
+	if r1 or r2 or startup_sent:
+		bad.append("reported started: handler=%s direct=%s startup=%s" % [r1, r2, startup_sent])
+	if not fake.requests.is_empty() or diag.request_attempts != attempts0 or diag.is_busy():
+		bad.append("sent: requests=%d attempts +%d busy=%s" % [fake.requests.size(), diag.request_attempts - attempts0, diag.is_busy()])
+	if diag.refused_no_token != no_token0 + 4:
+		bad.append("refused_no_token +%d, want +4" % (diag.refused_no_token - no_token0))
+	if diag.status_text != RSDiagnostics.STATUS_NO_TOKEN or wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_NO_TOKEN \
+			or not wc.btn_send_diagnostics.disabled:
+		bad.append("after refusals: status='%s' label='%s' button_disabled=%s" % [
+			diag.status_text, wc.lb_diagnostics_status.text, wc.btn_send_diagnostics.disabled])
+
+	# Off wins: toggle off (still no token) shows STATUS_OFF and refuses as off.
+	wc.ck_share_diagnostics.button_pressed = false
+	var r3: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	if r3 or wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_OFF or diag.status_text != RSDiagnostics.STATUS_OFF \
+			or diag.refused_off != off0 + 1 or diag.refused_no_token != no_token0 + 4:
+		bad.append("off with no token: label='%s' status='%s' refused_off +%d refused_no_token +%d" % [
+			wc.lb_diagnostics_status.text, diag.status_text, diag.refused_off - off0, diag.refused_no_token - no_token0])
+
+	# Paired again (settings token; the relay is not restarted here): the
+	# button is enabled and the message is gone. Nothing is pressed.
+	wc.ck_share_diagnostics.button_pressed = true
+	s.nivek_device_token = DIAG_DEVICE_TOKEN
+	wc.refresh_diagnostics_controls()
+	if wc.btn_send_diagnostics.disabled or wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_NO_TOKEN \
+			or wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_OFF:
+		bad.append("paired: button_disabled=%s label='%s'" % [wc.btn_send_diagnostics.disabled, wc.lb_diagnostics_status.text])
+
+	# Restore.
+	wc.ck_share_diagnostics.button_pressed = false
+	s.nivek_device_token = token0
+	wc.refresh_diagnostics_controls()
+	await _http_until(fake, func() -> bool: return not fake.requests.is_empty(), 0.2)
+	if not fake.requests.is_empty() or diag.request_attempts != attempts0:
+		bad.append("a request reached the stub (%d)" % fake.requests.size())
+	diag.endpoint_override = endpoint0
+	diag.log_dirs_override = PackedStringArray()
+	fake.stop()
+	if not _diag_cleanup_logs():
+		bad.append("scratch logs not removed")
+	# Unconditional: a debounced save may already have written the test values.
+	RS.save_settings()
+	if wc.size != size0:
+		bad.append("window %s -> %s" % [size0, wc.size])
+	_report(NAME, bad.is_empty(), "problems=%s" % [bad])
+
+
 ## diagnostics_endpoint: RSDiagnostics.endpoint_from_relay_url (wss -> https,
 ## ws -> http, same host and port, path /api/overlay/diagnostics, no query or
 ## user info, blank -> the default, other schemes -> none), and endpoint_url()
@@ -11099,12 +11238,14 @@ func _test_diagnostics_endpoint() -> void:
 ## diagnostics_sanitize: RSDiagnostics.sanitize on fixed text with explicit
 ## secrets and names: configured values (any case), JSON / key=value / header /
 ## IRC / URL secrets, long token-like runs, chatter names in this app's log
-## lines, home folder user names are all gone; ordinary text (error codes,
-## numbers, messages) stays.
+## lines and alert lines (follow / raid, localized display names), a display
+## name differing from the login, #channel names, IRC tag names, home folder
+## user names are all gone; ordinary text (error codes, numbers, messages,
+## user:// paths, colour codes) stays.
 func _test_diagnostics_sanitize() -> void:
 	_begin()
 	var secrets := PackedStringArray(["cfgSecretAbc", "smoke-client-id-xyz", "pw!"])
-	var names := PackedStringArray(["StreamerPerson", "chattyviewer"])
+	var names := PackedStringArray(["StreamerPerson", "chattyviewer", "ChattyDisplayX"])
 	var text := "\n".join(PackedStringArray([
 		"token CFGSECRETABC and smoke-client-id-xyz",
 		"broadcaster streamerperson went live; Chattyviewer said hi",
@@ -11117,17 +11258,27 @@ func _test_diagnostics_sanitize() -> void:
 		"C:\\\\Users\\\\WinPerson\\\\AppData and C:/Users/WinPerson2/x and /home/linuxperson/x",
 		"raw 0123456789abcdef0123456789abcdef here",
 		"\u001b[1mbold\u001b[0m KEEP_ME error 4003 volume 80",
+		# Display name differing from the login (both known), a localized
+		# display name, a #channel, alert lines, IRC tags.
+		"ChattyDisplayX cheered 100",
+		"Cheer: 100 bits from \u5c0f\u660e\u3061\u3083\u3093 (anon=false)",
+		"Joined #chanform_q now; log at user://logs/godot.log [color=#00ff00]ok[/color]",
+		"Follow alert: followed by followerz5",
+		"Raid alert: 3 viewers from raidfriend4",
+		"@badge-info=;display-name=IrcDisp2;login=irclogin2;user-id=4455667 :tmi.twitch.tv USERNOTICE #chanform_q",
 	]))
 	var out: String = RSDiagnostics.sanitize(text, secrets, names)
 	var gone := ["cfgsecretabc", "smoke-client-id-xyz", "streamerperson", "chattyviewer", "r3fr3sht0k3nvalue", "somedisplay",
 		"abcsecret99", "devtok77", "k3yk3y", "oauthtok55", "irctok123", "hunter2", "bob:", "bitsgiver9", "winperson",
-		"winperson2", "linuxperson", "0123456789abcdef0123456789abcdef", "\u001b["]
+		"winperson2", "linuxperson", "0123456789abcdef0123456789abcdef", "\u001b[", "chattydisplayx",
+		"\u5c0f\u660e\u3061\u3083\u3093", "chanform_q", "followerz5", "raidfriend4", "ircdisp2", "irclogin2", "4455667"]
 	var bad: PackedStringArray = []
 	var lower := out.to_lower()
 	for g: String in gone:
 		if lower.contains(g):
 			bad.append("still has #%d" % gone.find(g))
-	for keep: String in ["KEEP_ME error 4003 volume 80", "4003", "relay.example.test/api/overlay/connect", "bold"]:
+	for keep: String in ["KEEP_ME error 4003 volume 80", "4003", "relay.example.test/api/overlay/connect", "bold",
+			"user://logs/godot.log", "[color=#00ff00]"]:
 		if not out.contains(keep):
 			bad.append("lost '%s'" % keep)
 	# A 3-character secret (MIN_REPLACE_LEN) is still replaced verbatim.

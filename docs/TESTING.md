@@ -263,8 +263,8 @@ What it adds on top of the wrapper:
   `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`), the diagnostics
   lines (`config_diagnostics`, `diagnostics_off_sends_nothing`,
   `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
-  `diagnostics_startup_on`, `diagnostics_endpoint`, `diagnostics_sanitize`,
-  `settings_share_diagnostics_default`),
+  `diagnostics_startup_on`, `diagnostics_no_token`, `diagnostics_endpoint`,
+  `diagnostics_sanitize`, `settings_share_diagnostics_default`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
   `config_twitch_channel_tooltip`, `config_height_lock`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
@@ -1725,8 +1725,11 @@ headers and body, answers 200). The logs come from a scratch folder in the
 smoke data dir (`log_dirs_override`): `godot.log` and `older.log` full of
 secrets and names (configured values written bare, short enough that only
 collecting the real values removes them; generic JSON / header / IRC / URL /
-JWT / e-mail / long-token forms; chatter names in this app's own log lines;
-Windows, Linux and macOS home folders), plus a `settings.tres`, a `.ogg` and a
+JWT / e-mail / long-token forms; chatter names in this app's and Twitcher's
+own log lines and in follow / sub / raid alert lines; a cached viewer whose
+display name differs from the login; `#channel` names; IRC tags
+(`display-name=`, `user-id=`, `room-id=`, `msg-param-*`); Windows, Linux and
+macOS home folders), plus a `settings.tres`, a `.ogg` and a
 `.cfg` that must never be read.
 
 - `config_diagnostics` (config mode, before `config_shown_once`): caption,
@@ -1748,13 +1751,23 @@ Windows, Linux and macOS home folders), plus a `settings.tres`, a `.ogg` and a
   startup hook once with the toggle off; nothing sent.
 - `diagnostics_startup_on`: toggle on, the startup report is sent once
   (trigger `startup`, same body checks); a second call sends nothing more.
+- `diagnostics_no_token` (after `diagnostics_startup_on`): toggle on but no
+  device token (settings field blank, env unset, `nivek_relay.env` pinned
+  empty): button disabled, status "Pair this overlay with a device token to
+  send diagnostics" on the clipped status line; the button handler, its
+  `pressed` signal, `send_report` and the startup report all refuse, the stub
+  gets nothing, no attempt is counted. Toggled off, "Turn on Share
+  diagnostics first" wins; a token in settings re-enables the button. No
+  window resize.
 - `diagnostics_endpoint`: `endpoint_from_relay_url` cases (wss/ws/https/http,
   port, query and user info dropped, no scheme, blank → default, other scheme
   or no host → none) and `endpoint_url()` from `RS.settings.nivek_relay_url`,
   overridden by `NIVEK_DIAGNOSTICS_URL`. Nothing is sent.
 - `diagnostics_sanitize`: `RSDiagnostics.sanitize` on fixed text; every
-  secret / name form is gone, ordinary text (error codes, numbers, hosts)
-  stays.
+  secret / name form is gone (including a display name differing from the
+  login, a localized display name in a "from" line, `#channel`, follow / raid
+  alert lines and IRC tags), ordinary text (error codes, numbers, hosts,
+  `user://` paths, colour codes) stays.
 - `settings_share_diagnostics_default`: default off; a `settings.tres`
   without the key loads it off with its other values kept, nothing migrated,
   and a re-save does not write the key.

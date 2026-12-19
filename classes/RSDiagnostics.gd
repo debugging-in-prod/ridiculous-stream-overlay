@@ -28,9 +28,10 @@ class_name RSDiagnostics
 ## ws -> http, the path replaced by DIAGNOSTICS_PATH, query and user info
 ## dropped (endpoint_from_relay_url), so a self-hosted relay host is respected.
 ## NIVEK_DIAGNOSTICS_URL (OS env or nivek_relay.env) overrides it.
-##   Authorization: Bearer <nivek device token>   (only when one is configured,
-##     same lookup as the relay; never in the body or URL. Without a token the
-##     report is still sent and the server decides.)
+##   Authorization: Bearer <nivek device token>   (required: same lookup as the
+##     relay, never in the body or URL. The endpoint answers 401 without it, so
+##     with no device token configured nothing is collected or sent and the
+##     status reads STATUS_NO_TOKEN.)
 ##   Content-Type: application/json
 ##   {"schema": 1, "app_version": "...", "platform": "<OS.get_name()>",
 ##    "engine": "<Engine version>", "sent_at": "<ISO 8601 UTC>",
@@ -66,8 +67,11 @@ const REQUEST_TIMEOUT_S := 20.0
 const MIN_REPLACE_LEN := 3
 ## Most names collected for verbatim replacement (known chatters).
 const MAX_NAMES := 1000
+## Viewer IDs shorter than this are not replaced verbatim (see _add_id).
+const MIN_ID_LEN := 6
 
 const STATUS_OFF := "Turn on Share diagnostics first"
+const STATUS_NO_TOKEN := "Pair this overlay with a device token to send diagnostics"
 const STATUS_SENDING := "Sending..."
 const STATUS_SENT := "Sent"
 const STATUS_BUSY := "Already sending"
@@ -81,6 +85,8 @@ var status_text := ""
 var request_attempts := 0
 ## send_report calls refused because the toggle was off.
 var refused_off := 0
+## send_report calls refused because no device token is configured.
+var refused_no_token := 0
 ## Times the startup hook ran, and whether it sent.
 var startup_runs := 0
 var startup_sent := false
@@ -104,8 +110,16 @@ func is_busy() -> bool:
 	return _busy
 
 
+## True when a device token is configured (env NIVEK_DEVICE_TOKEN,
+## nivek_relay.env or settings). Without one nothing is sent (the endpoint
+## requires it). The value itself is never logged.
+func has_device_token() -> bool:
+	return not _device_token().is_empty()
+
+
 ## Called once by RSMain._start_sources when the overlay starts: sends one
-## "startup" report only if the toggle is on. Never again this session.
+## "startup" report only if the toggle is on and a device token is configured
+## (send_report refuses otherwise). Never again this session.
 func send_startup_report() -> void:
 	startup_runs += 1
 	if _startup_done:
@@ -117,11 +131,18 @@ func send_startup_report() -> void:
 
 
 ## Sends one report now. Refused (false, nothing collected or sent) while the
-## toggle is off, while a report is in flight or without an endpoint.
+## toggle is off (STATUS_OFF wins), without a device token (STATUS_NO_TOKEN),
+## while a report is in flight or without an endpoint.
 func send_report(trigger: String) -> bool:
 	if not is_enabled():
 		refused_off += 1
 		_finish(false, STATUS_OFF)
+		return false
+	var token: String = _device_token()
+	if token.is_empty():
+		refused_no_token += 1
+		last_trigger = trigger
+		_finish(false, STATUS_NO_TOKEN)
 		return false
 	if _busy:
 		_finish(false, STATUS_BUSY)
@@ -136,9 +157,7 @@ func send_report(trigger: String) -> bool:
 		"Content-Type: application/json",
 		"User-Agent: RidiculousStream/%s" % _app_version(),
 	])
-	var token: String = _device_token()
-	if not token.is_empty():
-		headers.append("Authorization: Bearer %s" % token)
+	headers.append("Authorization: Bearer %s" % token)
 	_ensure_http()
 	request_attempts += 1
 	var err: Error = _http.request(url, headers, HTTPClient.METHOD_POST, body)
@@ -330,8 +349,9 @@ func collect_secrets() -> PackedStringArray:
 
 
 ## Names that identify the streamer or viewers: the broadcaster name and ID,
-## every known chatter (RSUserMng, and the user files in the users folder,
-## named <id>_<login>.json), the OS account name.
+## every known or cached chatter (RSUserMng known / unknown: login, display
+## name and user ID of MIN_ID_LEN+ digits; and the user files in the users
+## folder, named <id>_<login>.json), the OS account name.
 func collect_names() -> PackedStringArray:
 	var out := PackedStringArray()
 	var s: RSSettings = RS.settings
@@ -347,10 +367,12 @@ func collect_names() -> PackedStringArray:
 	if is_instance_valid(RS.user_mng):
 		for n: Variant in RS.user_mng.username_to_user_id.keys():
 			_add_value(out, str(n))
-		for u: Variant in RS.user_mng.known.values():
-			if u is RSUser and is_instance_valid(u):
-				_add_value(out, (u as RSUser).username)
-				_add_value(out, (u as RSUser).display_name)
+		for users: Dictionary in [RS.user_mng.known, RS.user_mng.unknown]:
+			for u: Variant in users.values():
+				if u is RSUser and is_instance_valid(u):
+					_add_value(out, (u as RSUser).username)
+					_add_value(out, (u as RSUser).display_name)
+					_add_id(out, str((u as RSUser).user_id))
 	var users_path: String = RSSettings.get_users_path()
 	var users_dir: DirAccess = DirAccess.open(users_path) if DirAccess.dir_exists_absolute(users_path) else null
 	if users_dir != null:
@@ -361,7 +383,15 @@ func collect_names() -> PackedStringArray:
 			var us: int = base.find("_")
 			if f.get_extension().to_lower() == "json" and us > 0:
 				_add_value(out, base.substr(us + 1))
+				_add_id(out, base.substr(0, us))
 	return out
+
+
+## A viewer's numeric Twitch ID, only when it is long enough not to be mistaken
+## for an ordinary number in the logs (error codes, sizes, volumes).
+static func _add_id(out: PackedStringArray, id: String) -> void:
+	if id.length() >= MIN_ID_LEN and id.is_valid_int():
+		_add_value(out, id)
 
 
 static func _add_value(out: PackedStringArray, v: String) -> void:
@@ -448,8 +478,16 @@ static func endpoint_from_relay_url(relay_url: String) -> String:
 # [pattern, replacement]; ${1} etc. are the pattern's groups. Over-redacting is
 # fine: a log that leaks nothing matters more than a readable one.
 const _SECRET_KEY := r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|pwd|oauth|authorization|auth[_-]?key|bearer|api[_-]?key|apikey|cookie|session[_-]?id|signature|salt|challenge|credential|private[_-]?key)"
-const _NAME_KEY := r"(?:user|login|name|broadcaster|chatter|channel|nick|viewer|display|message|text|input|email|from_|to_)"
+const _NAME_KEY := r"(?:user|login|name|broadcaster|chatter|channel|nick|viewer|display|raider|gifter|recipient|sender|moderator|message|text|input|email|from_|to_)"
+# key=value / key: value keys holding a name or user ID, matched anywhere in the
+# key: user_name, display-name (IRC tags), msg-param-login, room-id, ...
+const _NAME_KV_KEY := r"(?:user|login|name|display|broadcaster|chatter|channel|nick|viewer|raider|gifter|recipient|sender|moderator|room[_-]?id)"
+# One name: ASCII letters, digits, _ or any non-ASCII character (localized
+# Twitch display names).
+const _NAME_CHAR := r"(?:[A-Za-z0-9_]|[^\x00-\x7F])"
 const _VALUE := r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"',;&}\]]+)"
+# A name value: as _VALUE, but a bare one also stops at ")" ("(x=name)").
+const _NAME_VALUE := r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"',;&}\])]+)"
 static var _rules: Array = []
 static var _re_ansi: RegEx
 static var _re_long: RegEx
@@ -473,28 +511,49 @@ static func _compile() -> void:
 		# JSON / Godot dictionary string values: "key": "value".
 		[r"(?i)(\"[^\"\\\r\n]*" + _SECRET_KEY + r"[^\"\\\r\n]*\"\s*:\s*)\"(?:[^\"\\\r\n]|\\.)*\"", "${1}\"" + REDACTED + "\""],
 		[r"(?i)(\"[^\"\\\r\n]*" + _NAME_KEY + r"[^\"\\\r\n]*\"\s*:\s*)\"(?:[^\"\\\r\n]|\\.)*\"", "${1}\"" + USER + "\""],
+		# Numeric user IDs in JSON / dictionaries: "broadcaster_user_id": 123.
+		[r"(?i)(\"[^\"\\\r\n]*(?:user|broadcaster|chatter|channel|viewer|raider|gifter|recipient|sender|moderator|from_|to_)[^\"\\\r\n]*id\"\s*:\s*)-?\d+", "${1}\"" + USER + "\""],
 		# key=value / key: value.
 		[r"(?i)\b([\w.\-]*" + _SECRET_KEY + r"[\w.\-]*)(\s*[=:]\s*)" + _VALUE, "${1}${2}" + REDACTED],
-		[r"(?i)\b((?:user(?:name|_name|_login|_id)?|login|display_name|broadcaster\w*|chatter\w*|channel|nick|viewer|from_broadcaster\w*|to_broadcaster\w*))(\s*[=:]\s*)" + _VALUE, "${1}${2}" + USER],
-		# Chat and IRC lines: keep the verb, drop who and what.
+		# (Not "user://" paths: the separator is never followed by "//".)
+		[r"(?i)\b([\w.\-]*" + _NAME_KV_KEY + r"[\w.\-]*)(\s*[=:](?!//)\s*)" + _NAME_VALUE, "${1}${2}" + USER],
+		# Chat and IRC lines: keep the verb, drop who and what (the tags before
+		# the verb, display-name=... etc., went with key=value above).
 		# IRC verbs are upper case (case-sensitive, so ordinary words survive).
-		[r"(?m)^(.*?\b(?:PRIVMSG|WHISPER|JOIN|PART|NOTICE|USERNOTICE)\b).*$", "${1} " + REDACTED],
+		[r"(?m)^(.*?\b(?:PRIVMSG|WHISPER|JOIN|PART|NOTICE|USERNOTICE|CLEARCHAT|CLEARMSG|ROOMSTATE|USERSTATE|GLOBALUSERSTATE|HOSTTARGET)\b).*$", "${1} " + REDACTED],
+		# IRC numeric replies that carry nicks (welcome, NAMES list, MOTD).
+		[r"(?m):\S+\s(00[1-4]|353|366|372|375|376)\s.*$", ":<host> ${1} " + REDACTED],
 		[r":[^\s!:]+![^\s@]+@\S+", ":" + USER],
+		[r"(?i)\b[A-Za-z0-9_]+(\.tmi\.twitch\.tv)\b", USER + "${1}"],
+		# Channels written as #name (not a URL fragment or a [color=#f00] code).
+		[r"(?<![\w&/=#\\])#[A-Za-z0-9_]{2,25}\b", "#" + USER],
 		# E-mail addresses and JSON Web Tokens.
 		[r"[\w.+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+", REDACTED],
 		[r"\beyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*", REDACTED],
-		# RSVetting lines name the chatter and quote their message.
-		[r"(?im)^(.*?RSVetting.*?\b(?:autoaccepted\.?|blocked|impersonate (?:allowed|blocked)[^.\r\n]*\.))\s.*$", "${1} " + REDACTED],
-		# Names in this app's own log lines.
+		# RSVetting lines name the chatter (and, for Impersonate, the target
+		# broadcaster) and quote their message: keep only the verb.
+		[r"(?im)^(.*?RSVetting.*?\b(?:autoaccepted\.?|blocked|impersonate (?:allowed|blocked)))(?:\s.*)?$", "${1} " + REDACTED],
+		[r"\S+(\s+---\s+THIS THING)", USER + "${1}"],
+		[r"(?i)(received response \([^)\r\n]*\):\s*)\S+", "${1}" + USER],
+		# Names in this app's (and Twitcher's) own log lines.
 		[r"(?i)(channel points redeemed\.?\s+)\S+", "${1}" + USER],
 		[r"(?i)(identity\s*->\s*)[^\r\n(]+", "${1}" + USER + " "],
 		[r"(?i)(\bchat of\s+)[^\r\n(]+", "${1}" + USER + " "],
-		[r"(?i)\b(from|by)\s+@?[A-Za-z0-9_]{3,25}\b", "${1} " + USER],
+		[r"(?i)(\b(?:twitch sign-in:|adding user|username was not found:|can't leave|channel updated)\s+)\S+", "${1}" + USER],
+		[r"(?i)(\buser_id\s+)\d+", "${1}" + USER],
+		[r"(?i)(\b(?:channel|destructibles_names)\()[^)\r\n]*", "${1}" + USER],
+		[r"(RSShoutoutMng:\s+)\S+(\s+is\s+(?:not a streamer|already in the queue))", "${1}" + USER + "${2}"],
+		[r"\S+(\s+joined\b)", USER + "${1}"],
+		# Alerts: "... from <name>", "... by <name>" (follow, sub, raid, cheer,
+		# Power-up; localized display names too).
+		[r"(?i)\b(from|by)\s+@?" + _NAME_CHAR + r"{2,25}(?!" + _NAME_CHAR + r")", "${1} " + USER],
 		# @mentions (not the "@host" of a URL or address).
 		[r"(?<![^\s(\[,;:'\"])@[A-Za-z0-9_]{3,25}\b(?![.\-])", "@" + USER],
 		# Home folders: C:\Users\<name>, /home/<name>, /Users/<name>.
 		[r"(?i)\b([A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)[^\\/\r\n\"'<>|:*?]+", "${1}" + USER],
 		[r"(/(?:home|Users)/)[^/\s\"':]+", "${1}" + USER],
+		# Removable drives mounted under the account name (/media/<name>, /run/media/<name>).
+		[r"(?<![\w:/.])(/(?:run/)?media/)[^/\s\"':]+", "${1}" + USER],
 	]
 	for spec: Array in specs:
 		var re := RegEx.new()

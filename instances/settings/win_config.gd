@@ -765,6 +765,8 @@ func apply_device_token() -> void:
 			RS.nivek_relay.restart()
 		RS.rebind_cheer_source()
 	refresh_relay_status()
+	# Pairing (or unpairing) changes whether Send diagnostics can send.
+	refresh_diagnostics_controls()
 
 
 ## The relay status is the device token field's tooltip (no label under the
@@ -874,10 +876,14 @@ func _on_btn_debug_pressed() -> void:
 # - "Send diagnostics" + a status label on one row. The button is disabled
 #   while the toggle is off and the label then reads RSDiagnostics.STATUS_OFF;
 #   send_diagnostics() also refuses on its own while off (nothing is sent).
-#   While on, it sends one "manual" report (RSDiagnostics.send_report), from
-#   config mode too. The status ("Sending...", "Sent", "Failed: ...") shows in
-#   the label, which clips its text and sits next to the taller button, so a
-#   new status never changes the window's or the row's size.
+#   While on but with no device token configured (env, nivek_relay.env or the
+#   Start tab's field, RSDiagnostics.has_device_token), the button is disabled
+#   too and the label reads RSDiagnostics.STATUS_NO_TOKEN (the endpoint needs
+#   the token; send_report refuses on its own as well). Otherwise it sends one
+#   "manual" report (RSDiagnostics.send_report), from config mode too. The
+#   status ("Sending...", "Sent", "Failed: ...") shows in the label, which clips
+#   its text (full text in its tooltip) and sits next to the taller button, so
+#   a new status never changes the window's or the row's size.
 # The startup report (toggle on, once after Start) is RSMain._start_sources.
 const DIAGNOSTICS_TITLE := "Diagnostics"
 const DIAGNOSTICS_TOGGLE_TEXT := "Share diagnostics"
@@ -916,7 +922,7 @@ func _build_diagnostics_controls() -> void:
 	btn_send_diagnostics = Button.new()
 	btn_send_diagnostics.name = &"btn_send_diagnostics"
 	btn_send_diagnostics.text = DIAGNOSTICS_SEND_TEXT
-	btn_send_diagnostics.tooltip_text = "Sends one sanitized log report now (needs Share diagnostics on)."
+	btn_send_diagnostics.tooltip_text = "Sends one sanitized log report now (needs Share diagnostics on and a device token)."
 	btn_send_diagnostics.pressed.connect(send_diagnostics)
 	lb_diagnostics_status = Label.new()
 	lb_diagnostics_status.name = &"lb_diagnostics_status"
@@ -925,6 +931,8 @@ func _build_diagnostics_controls() -> void:
 	lb_diagnostics_status.clip_text = true
 	lb_diagnostics_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	lb_diagnostics_status.theme_type_variation = &"RSConfigMuted"
+	# Hover shows the full status when it is clipped.
+	lb_diagnostics_status.mouse_filter = Control.MOUSE_FILTER_PASS
 	hb_diagnostics.add_child(btn_send_diagnostics)
 	hb_diagnostics.add_child(lb_diagnostics_status)
 
@@ -936,18 +944,29 @@ func _build_diagnostics_controls() -> void:
 
 
 ## Toggle and button from RS.settings; the status label shows STATUS_OFF while
-## the toggle is off, else the last report's status.
+## the toggle is off (that wins), STATUS_NO_TOKEN while on without a device
+## token, else the last report's status. The button is enabled only while on,
+## paired and not sending.
 func refresh_diagnostics_controls() -> void:
 	if ck_share_diagnostics == null:
 		return
 	var on: bool = RS.settings.share_diagnostics_enabled
 	ck_share_diagnostics.set_pressed_no_signal(on)
 	var busy: bool = RS.diagnostics != null and RS.diagnostics.is_busy()
-	btn_send_diagnostics.disabled = not on or busy
+	var paired: bool = RS.diagnostics != null and RS.diagnostics.has_device_token()
+	btn_send_diagnostics.disabled = not on or not paired or busy
 	if not on:
-		lb_diagnostics_status.text = RSDiagnostics.STATUS_OFF
-	elif lb_diagnostics_status.text == RSDiagnostics.STATUS_OFF:
-		lb_diagnostics_status.text = ""
+		_set_diagnostics_status(RSDiagnostics.STATUS_OFF)
+	elif not paired and not busy:
+		_set_diagnostics_status(RSDiagnostics.STATUS_NO_TOKEN)
+	elif lb_diagnostics_status.text == RSDiagnostics.STATUS_OFF or lb_diagnostics_status.text == RSDiagnostics.STATUS_NO_TOKEN:
+		_set_diagnostics_status("")
+
+
+## The status label's text (clipped in place, never resizes) and its tooltip.
+func _set_diagnostics_status(text: String) -> void:
+	lb_diagnostics_status.text = text
+	lb_diagnostics_status.tooltip_text = text
 
 
 func _on_ck_share_diagnostics_toggled(toggled_on: bool) -> void:
@@ -957,16 +976,17 @@ func _on_ck_share_diagnostics_toggled(toggled_on: bool) -> void:
 
 
 ## "Send diagnostics": one manual report, only while Share diagnostics is on
-## (otherwise nothing is collected or sent and the status says so). True when
-## a request was started.
+## and a device token is configured (otherwise nothing is collected or sent
+## and the status says so; RSDiagnostics.send_report checks both itself). True
+## when a request was started.
 func send_diagnostics() -> bool:
 	if not RS.settings.share_diagnostics_enabled or RS.diagnostics == null:
-		lb_diagnostics_status.text = RSDiagnostics.STATUS_OFF
+		_set_diagnostics_status(RSDiagnostics.STATUS_OFF)
 		refresh_diagnostics_controls()
 		return false
 	var started: bool = RS.diagnostics.send_report(RSDiagnostics.TRIGGER_MANUAL)
 	if started:
-		lb_diagnostics_status.text = RSDiagnostics.STATUS_SENDING
+		_set_diagnostics_status(RSDiagnostics.STATUS_SENDING)
 	refresh_diagnostics_controls()
 	return started
 
@@ -974,7 +994,7 @@ func send_diagnostics() -> bool:
 func _on_diagnostics_report_finished(_ok: bool, status: String) -> void:
 	if lb_diagnostics_status == null:
 		return
-	lb_diagnostics_status.text = status
+	_set_diagnostics_status(status)
 	refresh_diagnostics_controls()
 #endregion
 

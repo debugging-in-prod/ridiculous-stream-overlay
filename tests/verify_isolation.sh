@@ -366,7 +366,8 @@ fi
 # hardcoded OBS actions too, generic commands still on), the Interactions tab
 # toggles (sections, defaults, each of the six gating its triggers), the opt-in
 # diagnostics upload (off sends nothing, on sends one sanitized report to a
-# loopback stub, startup once, endpoint derivation, default off), the #75 marker fix,
+# loopback stub, startup once, no device token sends nothing, endpoint
+# derivation, default off), the #75 marker fix,
 # the M5 local custom media store, UI and playback (+ #77 save failure, #78
 # no-frame fallback and closed-window pick), the #76 marker retry, the Effects
 # volume slider's release preview (before Start and mid-stream), the tabbed
@@ -393,6 +394,7 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE diagnostics_manual_sanitized OK' \
 	'^SMOKE diagnostics_startup_off OK' \
 	'^SMOKE diagnostics_startup_on OK' \
+	'^SMOKE diagnostics_no_token OK' \
 	'^SMOKE diagnostics_endpoint OK' \
 	'^SMOKE diagnostics_sanitize OK' \
 	'^SMOKE settings_share_diagnostics_default OK' \
