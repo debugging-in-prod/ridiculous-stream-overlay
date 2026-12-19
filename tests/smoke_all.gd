@@ -505,9 +505,17 @@ func _run() -> void:
 	# window, one setting per tab persisted, the preview timer cancelled on
 	# hide; before config_shown_once, which then covers all of it.
 	await _test_config_tabs()
+	# Equal tab bar gaps on the shown window (no resize: config_shown_once
+	# covers it).
+	await _test_config_tab_spacing()
+	# The Connect button's tooltip names the signed-in channel.
+	_test_config_twitch_channel_tooltip()
 	# After the Twitch button and Discord field checks, so it also covers their
 	# connect results and edits: the shown window must not have been resized at all.
 	_test_config_shown_once()
+	# After config_shown_once (it resizes the shown window on purpose, as a
+	# user's drag would, and restores it): the height is locked, the width is not.
+	await _test_config_height_lock()
 	await _test_settings_autosave()
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
@@ -3400,6 +3408,190 @@ func _test_config_shown_once() -> void:
 	_report("config_shown_once", never_resized and wc.visible and size_ok,
 		"resized_while_shown=%s visible=%s size=%s natural=%d expect_h=%d" % [
 		_config_resized_shown, wc.visible, wc.size, natural, expect_h])
+
+
+## config_tab_spacing: the five tabs sit evenly on the tab bar: the gap left
+## of "Start" (from the tab bar background's left edge, i.e. the
+## TabContainer's), every gap between two adjacent tabs and the gap right of
+## "Advanced" (to the TabContainer's right edge), measured from the TabBar's
+## laid-out tab rects (RSWinConfig.tab_gaps), are all equal within 2 px (integer
+## pixels can leave the outer two up to 2 px off), every inner gap is exactly
+## the same, none is below RSWinConfig.TAB_GAP, and tabs + gaps span the
+## TabContainer exactly. Measured with Start, Advanced and Widgets & Banners
+## selected (the selected tab has its own style), Start shown again after. The
+## mechanism is the TabContainer's own overrides (tabbar_background copy with
+## no left margin, side_margin = left gap, tab_separation = inner gap, style
+## right margin = right gap); the window is not resized (config_shown_once).
+func _test_config_tab_spacing() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var tabs: TabContainer = wc.tabs
+	var size0: Vector2i = wc.size
+	var bad: PackedStringArray = []
+	var all_gaps: PackedStringArray = []
+	var spread_max: float = 0.0
+	for t: int in [RSWinConfig.TAB_START, RSWinConfig.TAB_ADVANCED, RSWinConfig.TAB_WIDGETS, RSWinConfig.TAB_START]:
+		wc.select_tab(t)
+		await _physics_frames(2)
+		await get_tree().process_frame
+		var gaps: PackedFloat32Array = wc.tab_gaps()
+		var problem := _tab_gaps_problem(wc, gaps)
+		spread_max = maxf(spread_max, _gaps_spread(gaps))
+		all_gaps.append("tab%d=%s" % [t, Array(gaps)])
+		if not problem.is_empty():
+			bad.append("tab %d selected: %s" % [t, problem])
+	var bg: StyleBox = tabs.get_theme_stylebox(&"tabbar_background")
+	var gaps_now: PackedFloat32Array = wc.tab_gaps()
+	var mech_ok: bool = tabs.has_theme_stylebox_override(&"tabbar_background") and bg != null \
+		and is_zero_approx(bg.content_margin_left) and gaps_now.size() >= 3 \
+		and tabs.tab_alignment == TabBar.ALIGNMENT_LEFT \
+		and absf(gaps_now[0] - tabs.get_theme_constant(&"side_margin")) <= 0.5 \
+		and absf(gaps_now[1] - tabs.get_theme_constant(&"tab_separation")) <= 0.5 \
+		and absf(gaps_now[gaps_now.size() - 1] - bg.content_margin_right) <= 0.5
+	if not mech_ok:
+		bad.append("overrides: bg_override=%s bg_left=%s side_margin=%d tab_separation=%d bg_right=%s alignment=%d" % [
+			tabs.has_theme_stylebox_override(&"tabbar_background"), bg.content_margin_left if bg != null else -1.0,
+			tabs.get_theme_constant(&"side_margin"), tabs.get_theme_constant(&"tab_separation"),
+			bg.content_margin_right if bg != null else -1.0, tabs.tab_alignment])
+	if wc.size != size0:
+		bad.append("window %s -> %s" % [size0, wc.size])
+	var tabs_x: float = tabs.get_global_rect().position.x
+	_report("config_tab_spacing", bad.is_empty(),
+		"gaps(left,inner...,right)=[%s] spread_max=%.1f tab_gap_min=%d tabs_w=%.0f titles_w=%d tab_bar_left_in_window=%.0f window=%s%s" % [
+		"; ".join(all_gaps), spread_max, RSWinConfig.TAB_GAP, tabs.size.x, wc.tab_titles_width(), tabs_x, wc.size,
+		"" if bad.is_empty() else " | " + "; ".join(bad)])
+
+
+## Largest minus smallest gap.
+func _gaps_spread(gaps: PackedFloat32Array) -> float:
+	if gaps.is_empty():
+		return INF
+	var lo: float = INF
+	var hi: float = -INF
+	for g: float in gaps:
+		lo = minf(lo, g)
+		hi = maxf(hi, g)
+	return hi - lo
+
+
+## Why the laid-out tab gaps are not even ("" when they are): see
+## config_tab_spacing.
+func _tab_gaps_problem(wc: RSWinConfig, gaps: PackedFloat32Array) -> String:
+	var tabs: TabContainer = wc.tabs
+	var n: int = tabs.get_tab_count()
+	if gaps.size() != n + 1:
+		return "%d gaps for %d tabs" % [gaps.size(), n]
+	var out: PackedStringArray = []
+	if _gaps_spread(gaps) > 2.0:
+		out.append("uneven %s (spread %.1f > 2)" % [Array(gaps), _gaps_spread(gaps)])
+	for i: int in range(1, gaps.size() - 1):
+		if absf(gaps[i] - gaps[1]) > 0.5:
+			out.append("inner gaps differ %s" % [Array(gaps)])
+			break
+	for g: float in gaps:
+		if g < RSWinConfig.TAB_GAP - 0.5:
+			out.append("gap %.1f < %d" % [g, RSWinConfig.TAB_GAP])
+			break
+	var sum_g: float = 0.0
+	for g: float in gaps:
+		sum_g += g
+	if absf(wc.tab_titles_width() + sum_g - tabs.size.x) > 1.0:
+		out.append("tabs %d + gaps %.1f != tab bar %.1f" % [wc.tab_titles_width(), sum_g, tabs.size.x])
+	if absf(wc.tab_bar_target_width() - tabs.size.x) > 1.0:
+		out.append("tab bar %.1f, expected %.1f from the window width" % [tabs.size.x, wc.tab_bar_target_width()])
+	if wc.scr_config.get_h_scroll_bar().visible:
+		out.append("horizontal scrollbar shown")
+	return "; ".join(out)
+
+
+## config_twitch_channel_tooltip: with a channel known
+## (RS.settings.broadcaster_name) the Connect with Twitcher button's tooltip
+## names it ("Channel: <login>"), so it shows on hover without opening the
+## credentials drawer; with none it has no channel line; refreshed through
+## refresh_twitch_identity (what a sign-in calls). The channel is restored
+## (in memory only, nothing saved) and the window size is unchanged.
+func _test_config_twitch_channel_tooltip() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var saved: String = s.broadcaster_name
+	var size0: Vector2i = wc.size
+	const LOGIN := "rso_smoke_tip_channel"
+	s.broadcaster_name = LOGIN
+	wc.refresh_twitch_identity()
+	var tip_named: String = wc.btn_connect_twitch.tooltip_text
+	var named: bool = tip_named.contains("Channel: " + LOGIN) and wc.lb_twitch_login.text == LOGIN
+	s.broadcaster_name = ""
+	wc.refresh_twitch_identity()
+	var tip_none: String = wc.btn_connect_twitch.tooltip_text
+	var none: bool = not tip_none.contains("Channel:") and not tip_none.is_empty()
+	s.broadcaster_name = saved
+	wc.refresh_twitch_identity()
+	var tip_back: String = wc.btn_connect_twitch.tooltip_text
+	var restored: bool = s.broadcaster_name == saved and (tip_back.contains("Channel: " + saved.strip_edges())
+		if not saved.strip_edges().is_empty() else not tip_back.contains("Channel:"))
+	var same_size: bool = wc.size == size0
+	_report("config_twitch_channel_tooltip", named and none and restored and same_size,
+		"named=%s none=%s restored=%s same_size=%s tip_named='%s'" % [
+		named, none, restored, same_size, tip_named.c_escape()])
+
+
+## config_height_lock: the config window's height is locked to its fitted
+## height (min_size.y == max_size.y == size.y, set before it was shown) while
+## the width stays free (max_size.x far beyond the window, min_size.x the
+## scene's): set wider (as a user's drag does) it takes the new width with the
+## same height and the tab gaps follow (still even, wider than before, no
+## horizontal scrollbar); a taller or shorter size is clamped back to the
+## locked height; set back to the original size it lays out as before. Runs
+## after config_shown_once, which found no shown resize up to there
+## (resized_while_shown=[] is re-checked here).
+func _test_config_height_lock() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	await _physics_frames(2)
+	var bad: PackedStringArray = []
+	var size0: Vector2i = wc.size
+	var never_resized: bool = _config_resized_shown.is_empty()
+	if not never_resized:
+		bad.append("resized_while_shown=%s" % [_config_resized_shown])
+	var lock_ok: bool = wc.visible and wc.min_size.y == size0.y and wc.max_size.y == size0.y \
+		and wc.max_size.x > size0.x * 2 and wc.min_size.x <= size0.x and wc.is_height_locked()
+	if not lock_ok:
+		bad.append("limits min %s max %s size %s" % [wc.min_size, wc.max_size, size0])
+	var gaps0: PackedFloat32Array = wc.tab_gaps()
+	# Wider, as a drag does.
+	var wide := Vector2i(size0.x + 120, size0.y)
+	wc.size = wide
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var size_wide: Vector2i = wc.size
+	var gaps_wide: PackedFloat32Array = wc.tab_gaps()
+	var gaps_problem := _tab_gaps_problem(wc, gaps_wide)
+	var wider_ok: bool = size_wide == wide and gaps_problem.is_empty() and gaps_wide.size() == gaps0.size() \
+		and gaps_wide.size() > 1 and gaps0.size() > 1 and gaps_wide[1] > gaps0[1]
+	if not wider_ok:
+		bad.append("wider: asked %s got %s gaps %s -> %s %s" % [wide, size_wide, Array(gaps0), Array(gaps_wide), gaps_problem])
+	# Taller / shorter: clamped to the locked height.
+	wc.size = Vector2i(wide.x, size0.y + 80)
+	var taller: Vector2i = wc.size
+	wc.size = Vector2i(wide.x, size0.y - 80)
+	var shorter: Vector2i = wc.size
+	await _physics_frames(2)
+	var clamp_ok: bool = taller.y == size0.y and shorter.y == size0.y and wc.size.y == size0.y
+	if not clamp_ok:
+		bad.append("height not locked: taller -> %s shorter -> %s now %s" % [taller, shorter, wc.size])
+	# Back to the fitted size.
+	wc.size = size0
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var gaps_back: PackedFloat32Array = wc.tab_gaps()
+	var back_ok: bool = wc.size == size0 and gaps_back == gaps0 and wc.is_height_locked()
+	if not back_ok:
+		bad.append("back: size %s (want %s) gaps %s (were %s)" % [wc.size, size0, Array(gaps_back), Array(gaps0)])
+	_report("config_height_lock", bad.is_empty(),
+		"size=%s min=%s max=%s wider=%s gaps %s -> %s taller->%s shorter->%s resized_while_shown=%s%s" % [
+		size0, wc.min_size, wc.max_size, size_wide, Array(gaps0), Array(gaps_wide), taller, shorter,
+		_config_resized_shown, "" if bad.is_empty() else " | " + "; ".join(bad)])
 
 
 ## The parts of a style that draw at or above its top edge, for the logs (also

@@ -76,9 +76,12 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   Still needs a look by eye on Kevin's Wayland/libdecor setup and on Windows.
   Tabbed config window (`feat/win-config-tabs`): the ~27-row single page
   (about 1094 px tall at runtime) is now five tabs above the pinned "Save &
-  Start Overlay" / "Save & Return" button, at a fixed 600 x 560
-  (`RSWinConfig.CONFIG_WINDOW_HEIGHT`; taller only if the tallest tab with
-  every drawer collapsed needs it, decided before the window is shown): Start
+  Start Overlay" / "Save & Return" button, at about 728 x 560 (height
+  `RSWinConfig.CONFIG_WINDOW_HEIGHT`; taller only if the tallest tab with
+  every drawer collapsed needs it, decided before the window is shown; width
+  fitted before show so the five titles fit with 8 px gaps, `TAB_GAP`; the
+  600 in the scene is only a floor, the old notes' 600 x 560 was never the
+  runtime width): Start
   (Twitch app credentials & channel drawer, Connect, device token, chat /
   names / alerts toggles, Effects volume), Widgets & Banners (slots, roulette,
   thanks banner, goal bar, goal unlock), Media & Chat (Discord invite, custom
@@ -91,6 +94,22 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   slider's pending 0.35 s keyboard preview. Smoke `config_tabs`. Still needs a
   look by eye on Wayland and on Windows (the tab bar width depends on the
   theme's font).
+  Tab bar margins and height lock (`fix/config-tab-margins`): "Start" sat
+  12 px in (theme `tabbar_background` 4 px margin + engine `side_margin` 8)
+  while the tabs touched (no `tab_separation`). Now the gap left of the first
+  tab, every gap between tabs and the gap right of the last are equal (the
+  TabContainer's own copy of the style with no left margin, `side_margin`,
+  `tab_separation` and the style's right margin set by
+  `RSWinConfig.update_tab_gaps`, following the width; outer gaps at most 2 px
+  off the inner ones, exactly `TAB_GAP` 8 px at the fitted width). The height
+  is locked once fitted (`lock_height`: `min_size.y == max_size.y ==
+  size.y`, `max_size.x` 16384 because Godot 4.6 ignores a `max_size` whose x
+  is below `min_size.x`), so the window can be dragged wider or narrower but
+  not taller; RSMain lifts the lock only for its one decorations re-fit. The
+  Connect with Twitcher tooltip names the channel ("Channel: <login>") once
+  one is known. Smoke `config_tab_spacing`, `config_height_lock`,
+  `config_twitch_channel_tooltip`. Not run here (no Godot); width and the
+  look of the gaps still need a check by eye on Windows and Wayland.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
   Turn Stream Off (opt-in `Turn Stream Off` Power-up only, a premium Bits

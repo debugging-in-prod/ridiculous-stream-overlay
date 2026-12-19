@@ -258,7 +258,8 @@ What it adds on top of the wrapper:
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
-  the tabbed config window (`config_tabs`) and
+  the tabbed config window (`config_tabs`, `config_tab_spacing`,
+  `config_twitch_channel_tooltip`, `config_height_lock`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
   ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`
@@ -1190,6 +1191,30 @@ the event consumers are not bound there yet.
   (`is_effects_volume_preview_pending`) and no preview plays after the settle
   time. The detail prints the window size, `natural_height`, the tallest tab
   and every tab's needed height.
+- `config_tab_spacing` (right after `config_tabs`, before
+  `config_shown_once`, on the shown window): the gap left of "Start" (from
+  the tab bar background's left edge, i.e. the TabContainer's), every gap
+  between adjacent tabs and the gap right of "Advanced", measured from the
+  TabBar's laid-out tab rects (`RSWinConfig.tab_gaps`), are equal within
+  2 px, the inner gaps exactly, none below `RSWinConfig.TAB_GAP` (8), tabs
+  plus gaps span the TabContainer exactly, the TabContainer is as wide as the
+  window width predicts and no horizontal scrollbar shows; measured with
+  Start, Advanced and Widgets & Banners selected. The gaps come from the
+  TabContainer's own overrides (`tabbar_background` copy with no left margin,
+  `side_margin` = left gap, `tab_separation` = inner gap, the style's right
+  margin = right gap). The detail prints every gap list and the window size.
+- `config_twitch_channel_tooltip` (before `config_shown_once`): with
+  `RS.settings.broadcaster_name` set, `refresh_twitch_identity` puts
+  "Channel: <login>" in the Connect with Twitcher tooltip; with none there is
+  no channel line; the saved name is put back (memory only) and the window
+  size is unchanged.
+- `config_height_lock` (right after `config_shown_once`, which has already
+  found `resized_while_shown=[]`; re-checked here): `min_size.y == max_size.y
+  == size.y`, `max_size.x` more than twice the width, `min_size.x` the
+  scene's. Set 120 px wider (as a drag does) the window takes that width at
+  the same height and the tab gaps follow (still even, wider); a taller and a
+  shorter size are clamped to the locked height; set back, size and gaps are
+  as before.
 - `config_shown_once` (runs right after `config_twitch_button`): regression
   check for the see-through strip under the config window's title bar on
   Wayland. From launch on (the smoke scene connects `win_config.size_changed`
@@ -1205,7 +1230,10 @@ the event consumers are not bound there yet.
   (`RSWinConfig._init`), sized by `fit_to_content()`, then shown
   once. It is visible and its height is `natural_height` (capped to the usable
   screen when there is one). It runs after `config_tabs`, so switching across
-  all five tabs and opening / closing every drawer is covered too. On 4dc6453 (before the fix) it fails: the shown
+  all five tabs and opening / closing every drawer is covered too (and
+  `config_tab_spacing`, whose gap changes are theme changes, not resizes).
+  `config_height_lock` runs right after it and is the only check that resizes
+  the shown window, on purpose, as a user's drag would. On 4dc6453 (before the fix) it fails: the shown
   window grew by the per-row estimates in `start()` and was resized again by
   the late height fit. Headless the window is embedded, so this proves what
   the scripts do; what a compositor draws next to a native title bar needs a
@@ -1627,8 +1655,10 @@ unchanged).
 
 The config window lost the Twitch status label and the relay status label
 (one to two lines each) and has no spacer or note under the Twitch button.
-It is now five tabs with a fixed height (600 x 560, `CONFIG_WINDOW_HEIGHT`;
-the old single page was about 1094 px tall), checked by `config_tabs`. Its
+It is now five tabs at about 728 x 560 (height `CONFIG_WINDOW_HEIGHT`, locked
+by `lock_height`; width fitted to the tab titles with 8 px gaps; the old
+single page was about 1094 px tall), checked by `config_tabs`,
+`config_tab_spacing` and `config_height_lock`. Its
 height never changes after it is shown: the connect result is the button's
 own text, and drawers scroll inside their tab.
 
