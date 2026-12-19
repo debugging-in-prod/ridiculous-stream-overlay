@@ -76,8 +76,8 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   Still needs a look by eye on Kevin's Wayland/libdecor setup and on Windows.
   Tabbed config window (`feat/win-config-tabs`): the ~27-row single page
   (about 1094 px tall at runtime) is now five tabs above the pinned "Save &
-  Start Overlay" / "Save & Return" button, fitted to 728 x 568 at runtime
-  (height 568 because the tallest tab with every drawer collapsed needs it;
+  Start Overlay" / "Save & Return" button, fitted to 728 x 573 at runtime
+  (height 573 because the tallest tab with every drawer collapsed needs it;
   `RSWinConfig.CONFIG_WINDOW_HEIGHT` 560 is the minimum target, decided
   before the window is shown; width
   fitted before show so the five titles fit with 8 px gaps, `TAB_GAP`; the
@@ -121,9 +121,9 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   (`instances/settings/win_config_theme.tres`: slate panel, inset cards,
   purple active tab and primary button; content margins kept, so only the
   tab bar's +5 px changes the size; `ui/ridiculous_stream_main.theme` and
-  the overlay untouched). Expected 728 x 573 at runtime, not measured yet:
-  the size notes still say 728 x 568 until someone measures. Needs a look by
-  eye on Windows and Wayland.
+  the overlay untouched). Measured at runtime on official Godot 4.6.1:
+  728 x 573 (height locked at 573, `min_size.x` the fitted 728). Needs a look
+  by eye on Windows and Wayland.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
   Turn Stream Off (opt-in `Turn Stream Off` Power-up only, a premium Bits

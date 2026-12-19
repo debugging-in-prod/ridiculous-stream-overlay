@@ -374,8 +374,8 @@ the pinned primary button, which shows on every tab:
 | Advanced | "+ OBS WebSocket v5 connection" drawer (Host, Port, Password), Toggle Debug View |
 
 The window gets its size once, before it is first shown (`fit_to_content`):
-728 x 568 at runtime, fitted (height: `CONFIG_WINDOW_HEIGHT` 560 is the
-minimum target, and it is 568 because the tallest tab with every drawer
+728 x 573 at runtime, fitted (height: `CONFIG_WINDOW_HEIGHT` 560 is the
+minimum target, and it is 573 because the tallest tab with every drawer
 collapsed needs it; width from the tab titles: the scene's 600 or wider, and
 with the bundled Rubik 20 px font the five tab titles with 8 px gaps
 (`TAB_GAP`) need 728). Its height is then locked

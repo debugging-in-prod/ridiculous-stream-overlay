@@ -1659,8 +1659,8 @@ unchanged).
 
 The config window lost the Twitch status label and the relay status label
 (one to two lines each) and has no spacer or note under the Twitch button.
-It is now five tabs, fitted to 728 x 568 at runtime (width fitted to the tab
-titles with 8 px gaps; height 568 because the tallest tab needs it,
+It is now five tabs, fitted to 728 x 573 at runtime (width fitted to the tab
+titles with 8 px gaps; height 573 because the tallest tab needs it,
 `CONFIG_WINDOW_HEIGHT` 560 is the minimum target; locked by `lock_height`; the old
 single page was about 1094 px tall), checked by `config_tabs`,
 `config_tab_spacing` and `config_height_lock`. Its
