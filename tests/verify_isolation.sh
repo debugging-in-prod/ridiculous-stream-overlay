@@ -398,6 +398,7 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE diagnostics_no_token OK' \
 	'^SMOKE diagnostics_endpoint OK' \
 	'^SMOKE diagnostics_sanitize OK' \
+	'^SMOKE diagnostics_name_boundaries OK' \
 	'^SMOKE settings_share_diagnostics_default OK' \
 	'^SMOKE twitch_client_id_mid_stream OK' \
 	'^SMOKE custom_media_agreement_gate OK' \

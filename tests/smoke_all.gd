@@ -629,6 +629,7 @@ func _run() -> void:
 	_test_settings_share_diagnostics_default()
 	_test_diagnostics_endpoint()
 	_test_diagnostics_sanitize()
+	_test_diagnostics_name_boundaries()
 	_test_thanks_position_spelling()
 	_test_settings_obs_port_invalid()
 	# M5 Task 1: local custom media store (scratch settings and folders; the
@@ -12384,6 +12385,44 @@ func _test_diagnostics_sanitize() -> void:
 	if not win_names.has("Kev") or not win_names.has("kev"):
 		bad.append("account names (Windows) %s" % [win_names])
 	_report("diagnostics_sanitize", bad.is_empty(), "problems=%s" % [bad])
+
+
+## diagnostics_name_boundaries: a known pure-ASCII name next to a non-ASCII
+## character (emoji, curly apostrophe, "…", CJK text, before or after it, any
+## case) is still replaced, in RSDiagnostics.replace_names and sanitize; the
+## name inside a longer ASCII word ("kevins", "xkevin", "kevin_x") stays; a
+## non-ASCII display name and a punctuated ASCII name next to an emoji still go.
+func _test_diagnostics_name_boundaries() -> void:
+	_begin()
+	var wave: String = char(0x1F44B)
+	var apos := "’"
+	var ellipsis := "…"
+	var san := "さん"
+	var cjk_name := "小明ちゃん"
+	var names := PackedStringArray(["kevin", cjk_name, "first.last"])
+	var bad: PackedStringArray = []
+	var cases: Array = [
+		["kevin" + wave, "<user>" + wave],
+		[wave + "kevin", wave + "<user>"],
+		["Kevin" + apos + "s stream", "<user>" + apos + "s stream"],
+		[apos + "KEVIN" + apos, apos + "<user>" + apos],
+		["kevin" + ellipsis, "<user>" + ellipsis],
+		[ellipsis + "kevin", ellipsis + "<user>"],
+		["kevin" + san, "<user>" + san],
+		[san + "kevin", san + "<user>"],
+		["users/778899001_kevin" + ellipsis, "users/<user>" + ellipsis],
+		["first.last" + wave, "<user>" + wave],
+		["kevins xkevin kevin_x kevin2", "kevins xkevin kevin_x kevin2"],
+		["hi " + cjk_name + "!", "hi <user>!"],
+	]
+	for c: Array in cases:
+		var got: String = RSDiagnostics.replace_names(c[0], names)
+		if got != c[1]:
+			bad.append("case #%d: '%s'" % [cases.find(c), got])
+	var out: String = RSDiagnostics.sanitize("hello kevin" + wave + " and kevin" + apos + "s pal kevins", PackedStringArray(), names)
+	if out != "hello <user>" + wave + " and <user>" + apos + "s pal kevins":
+		bad.append("sanitize: '%s'" % out)
+	_report("diagnostics_name_boundaries", bad.is_empty(), "cases=%d problems=%s" % [cases.size(), bad])
 
 
 ## settings_share_diagnostics_default: RSSettings.share_diagnostics_enabled is

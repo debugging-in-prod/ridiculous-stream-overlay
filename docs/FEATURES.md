@@ -1120,6 +1120,6 @@ Diagnostics rows on the config window's Advanced tab (§5).
 - **Tests**: smoke `config_diagnostics`, `diagnostics_off_sends_nothing`,
   `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
   `diagnostics_startup_on`, `diagnostics_no_token`, `diagnostics_endpoint`,
-  `diagnostics_sanitize`, `diagnostics_word_names`, `diagnostics_no_logs`,
-  `diagnostics_http_status`, `settings_share_diagnostics_default` (loopback stub server, no real
+  `diagnostics_sanitize`, `diagnostics_name_boundaries`, `diagnostics_word_names`,
+  `diagnostics_no_logs`, `diagnostics_http_status`, `settings_share_diagnostics_default` (loopback stub server, no real
   network); upgrade `share_diagnostics_default`, `share_diagnostics_saved_off`.

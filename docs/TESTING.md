@@ -268,8 +268,9 @@ What it adds on top of the wrapper:
   lines (`config_diagnostics`, `diagnostics_off_sends_nothing`,
   `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
   `diagnostics_startup_on`, `diagnostics_no_token`, `diagnostics_endpoint`,
-  `diagnostics_sanitize`, `diagnostics_word_names`, `diagnostics_no_logs`,
-  `diagnostics_http_status`, `settings_share_diagnostics_default`),
+  `diagnostics_sanitize`, `diagnostics_name_boundaries`, `diagnostics_word_names`,
+  `diagnostics_no_logs`, `diagnostics_http_status`,
+  `settings_share_diagnostics_default`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
   `config_twitch_channel_tooltip`, `config_height_lock`),
   `config_shown_once OK resized_while_shown=[]` and the paid ledger's
@@ -1876,6 +1877,11 @@ macOS home folders), plus a `settings.tres`, a `.ogg` and a
   `<id>_<login>` word goes; a name with punctuation is bounded;
   `account_names` drops a `HOME` folder name that is not the account name
   (CI's `.../home`).
+- `diagnostics_name_boundaries`: a known pure-ASCII name next to an emoji, a
+  curly apostrophe, "…" or CJK text (before or after, any case) is replaced
+  (non-ASCII characters are word boundaries for ASCII names); inside a longer
+  ASCII word (`kevins`, `xkevin`, `kevin_x`) it stays; a non-ASCII display name
+  and a punctuated name next to an emoji still go.
 - `diagnostics_word_names` (after `diagnostics_no_token`): the CI leak end
   to end: `extra_names` adds `home`, `secret`, `users`, `media`, `token`, and
   a manual report to the stub still passes the body checks (no
