@@ -1726,8 +1726,8 @@ the minimum alpha over the whole captured viewport, the button's text, font
 colour and fade, and the plain fresh height, window and button rect it is
 compared with. The image is the
 config window's own viewport, so a strip the compositor shows outside it
-(ROADMAP.md, band under the title bar; a stale surface region after a resize)
-is not in it.
+(CLAUDE.md startup rule, see-through strip under the title bar; a stale
+surface region after a resize) is not in it.
 It saves the config window's image to the `--capture=<path>` user argument and
 ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise, also when the
 minimum alpha of the top rows or of the whole viewport is below 1, the image
