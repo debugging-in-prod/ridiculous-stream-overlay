@@ -43,9 +43,11 @@ Gated when off:
   `Raid kani_dev`, `Impersonate iRadDev`, `Do it!`,
   `Toggle mute mic on stream`, `Change streamer colour`, `Beer Nye!`,
   `smoke chirp`.
-- **Custom Power-up titles** (`RSCustom.on_power_up`, table
-  `power_up_effects`): `A mullion beanz`,
-  `jumpscare`.
+- **Custom Power-up titles**: none any more. `A mullion beanz` and
+  `jumpscare` moved out of the extras into their own toggles (config window,
+  Interactions tab, "Power-ups"; see "Interactions toggles" below). An
+  unmapped Power-up title is still ignored while the extras are off (the
+  `power_up_effects` table's default gate is `GATE_KEVIN`).
 - **Channel-specific Twitch Extension SKUs**: none today. A new one goes in
   `extension_effects` with gate `RSEffects.GATE_KEVIN` (the table's default
   gate is none, see below).
@@ -74,21 +76,50 @@ Gated when off:
   `StopStream` is not affected.
 - The `dawdle` username's small-text names in `destructibles_names`.
 
-Still on for everyone: the rewards `beans`, `Give advice`, `Get advice`,
-`Force raid a random streamer`, `Change Stream Title`, `Granades!`, `fart`,
-`Cheer!`; the Twitch Extension Bits catalog (`beans`, `test_beans`,
-`grenades`, `jumpscare_woman`, see "Twitch Extension Bits catalog" below);
-the generic chat commands (`!add_me`, `!discord` (link set in the config
-window, blank turns it off), `!knock`, `!whostream`, `!d`, `!quack`,
-`!beginning`, `!yippee`, `!fart`, `!twist_it`, `!b [n]`, `!n`, `!shake`,
-`!snow`, `!laser`, `!nuke`, `!zeroG`, `!g`); follows, raids, cheers, subs;
-the slot machine widget (relay `slots`); the roulette wheel widget (relay
-`roulette`); the floating menu's non-OBS buttons.
+Still on for everyone (not behind the extras): the rewards `Give advice`,
+`Get advice`, `Force raid a random streamer`, `Change Stream Title`; the
+rewards `beans`, `Granades!`, `fart`, `Cheer!`, the Twitch Extension Bits
+catalog (`beans`, `test_beans`, `grenades`, `jumpscare_woman`, see "Twitch
+Extension Bits catalog" below) and `!b [n]` / `!fart`, each behind its own
+Interactions toggle (below); the generic chat commands (`!add_me`,
+`!discord` (link set in the config window, blank turns it off), `!knock`,
+`!whostream`, `!d`, `!quack`, `!beginning`, `!yippee`, `!twist_it`, `!n`,
+`!shake`, `!snow`, `!laser`, `!nuke`, `!zeroG`, `!g`); follows, raids,
+cheers, subs; the slot machine widget (relay `slots`); the roulette wheel
+widget (relay `roulette`); the floating menu's non-OBS buttons (its beans and
+grenade buttons are the streamer's own and not gated).
 
-Opt-in, behind its own toggle in the config window (default off, not Kevin
-channel extras): Turn Stream Off, triggered only by the custom Power-up `Turn
-Stream Off` (`RSSettings.turn_stream_off_power_up_enabled`). See "Turn Stream
-Off" below.
+### Interactions toggles (config window, Interactions tab)
+
+The Interactions tab has three sections. Each toggle is an `RSSettings` bool
+and the gate of the triggers listed (an `RSEffects` entry gate for rewards,
+Power-ups and SKUs, checked by `on_channel_points_redeemed` /
+`on_power_up` / `on_extension_interaction`; a call-time check for `!b` and
+`!fart`, `RSCustom.chat_beans` / `chat_fart` → `_effect_refused`, counted in
+`effect_toggle_refused`). A `settings.tres` from before these keys loads the
+defaults below (no migration; the Power-up toggles start off even when
+`kevin_channel_extras` is on).
+
+| Section | Toggle | `RSSettings` key (default) | Gates |
+|---|---|---|---|
+| Power-ups | "Turn Stream Off" Power-up | `turn_stream_off_power_up_enabled` (off) | the `Turn Stream Off` Power-up (see "Turn Stream Off" below) |
+| Power-ups | "A mullion beanz" | `mullion_beanz_power_up_enabled` (off) | the `A mullion beanz` Power-up (`RSCustom.MULLION_BEANZ_POWER_UP`) |
+| Power-ups | Jumpscare | `jumpscare_enabled` (off) | the `jumpscare` Power-up (`RSCustom.JUMPSCARE_POWER_UP`) **and** the `jumpscare_woman` Extension Bits SKU, together |
+| Effects | Beans | `beans_effect_enabled` (on) | the `beans` channel-point reward, the `beans` / `test_beans` SKUs, `!b [n]` (named presets also need the extras) |
+| Effects | Grenades | `grenades_effect_enabled` (on) | the `Granades!` channel-point reward, the `grenades` SKU (`!g` is not gated) |
+| Effects | Fart | `fart_effect_enabled` (on) | the `fart` channel-point reward, `!fart` |
+| Effects | Cheer | `cheer_effect_enabled` (on) | the Cheer! channel-point reward (title `cheer_reward_title`) |
+| Channel Extras | Kevin channel extras | `kevin_channel_extras` (off) | everything listed under "Kevin channel extras" above |
+
+None of the Power-ups is a Kevin extra. A Power-up or SKU refused by its
+toggle keeps its relay event id in `paid_seen` (a resend is refused the same
+way), as before for gate-closed triggers. Smoke: `config_interactions_sections`,
+`settings_interactions_defaults`, `interactions_toggle_mullion_beanz`,
+`interactions_toggle_jumpscare` (the `jumpscare` Power-up and the
+`jumpscare_woman` SKU, real scares, toggle off with the extras on / on with
+the extras off), `interactions_toggle_beans`, `interactions_toggle_grenades`,
+`interactions_toggle_fart`, `interactions_toggle_cheer`; upgrade
+`interactions_toggles_default`, `interactions_toggles_saved`.
 
 **How Kevin turns it back on** (either way works; the value is stored in
 `settings.tres` in the user data dir and persists):
@@ -146,7 +177,7 @@ Twitch API call.
 
 | Reward title | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
-| `beans` | `RSCustom.beans` | Redeemer's custom beans, or cans | yes, `reward_beans` | same |
+| `beans` **[Beans toggle]** | `RSCustom.beans` | Redeemer's custom beans, or cans | yes, `reward_beans`, `interactions_toggle_beans` | same |
 | `open useless website` **[extras]** | `open_useless_website` | Opens https://theuselessweb.com/ in the default browser | no: opens a browser | same (`OS.shell_open`) |
 | `open browser history` **[extras]** | `open_browser_history` | Launches Brave at `brave://history` | no: external program | **Windows only**: hardcoded `C:/Program Files/BraveSoftware/...` |
 | `remove the cig break overlay` **[extras]** | `toggle_cig_overlay` | Toggles OBS `BRB_text` | no: OBS. Gate (off silent, on reaches `RSCustom.obs_hook`): `kevin_chat_commands_gated` | same |
@@ -158,12 +189,12 @@ Twitch API call.
 | `Change Stream Title` | vetting → `change_stream_title` | Sets the stream title to `<input> - <user>` | no: Twitch API | same |
 | `Do it!` **[extras]** | `play_doit` | Restarts OBS media `do_it_<1-3>.mp4` | no: OBS. Gate (reward and direct call): `kevin_chat_commands_gated` | same |
 | `Toggle mute mic on stream` **[extras]** | `_toggle_mic_mute` | Toggles OBS `Mic/Aux`. Posts a teasing chat line if the redeemer is `trickylady`. | no: OBS. Gate: `kevin_chat_commands_gated` | same |
-| `Granades!` | `RSPhysicsScene.spawn_grenade` | One grenade | yes, `reward_grenade` | same |
+| `Granades!` **[Grenades toggle]** | `RSPhysicsScene.spawn_grenade` | One grenade | yes, `reward_grenade`, `interactions_toggle_grenades` | same |
 | `Change streamer colour` **[extras]** | `change_streamer_colour` | Sets OBS filter `Colour Correction` on `Cam-cutout`/`Cam-composite` | no: OBS. Gate: `kevin_chat_commands_gated` | same |
 | `Beer Nye!` **[extras]** | `beer_nye_the_science_guy` | Shows and plays `res://local_res/beer-nye.ogv`, hidden again when it finishes | yes, `reward_beer_nye` | same |
 | `smoke chirp` **[extras]** | `play_smoke_chirp_sound` | Plays `local_res/smoke-detector-chirp.ogg` | yes, `sfx_commands` (`reward_smoke_chirp`) | same |
-| `fart` | `play_fart` | Plays a random file from `local_res/farts/` | yes, `sfx_commands` (`reward_fart`) | same |
-| `Cheer!` (configurable: `cheer_reward_title` in `settings.tres`; empty or unset means the default `Cheer!`, `RSCustom.CHEER_REWARD_TITLE`) | `RSCheer.cheer` (forwarded by `RSCustom.cheer`) | Plays `local_res/cheer/applause.mp3` (player `sfx_cheer`, Effects bus via `RSSfx`, 0 dB) and shows five cheerleaders (`local_res/cheer/cheer_girl_*.png`, x from `layout.json`) on CanvasLayer 101 at the bottom of the screen. They rise from below the edge, bounce independently (random height, period, phase) and drop away when the applause ends (~5 s, from the stream length). The group is centered and scaled down to fit narrow screens. Click-through. A redemption during a run is queued (one at most) and plays afterwards; further ones are dropped and logged. | yes, `reward_cheer` | same |
+| `fart` **[Fart toggle]** | `play_fart` | Plays a random file from `local_res/farts/` | yes, `sfx_commands` (`reward_fart`), `interactions_toggle_fart` | same |
+| `Cheer!` **[Cheer toggle]** (configurable: `cheer_reward_title` in `settings.tres`; empty or unset means the default `Cheer!`, `RSCustom.CHEER_REWARD_TITLE`) | `RSCheer.cheer` (forwarded by `RSCustom.cheer`) | Plays `local_res/cheer/applause.mp3` (player `sfx_cheer`, Effects bus via `RSSfx`, 0 dB) and shows five cheerleaders (`local_res/cheer/cheer_girl_*.png`, x from `layout.json`) on CanvasLayer 101 at the bottom of the screen. They rise from below the edge, bounce independently (random height, period, phase) and drop away when the applause ends (~5 s, from the stream length). The group is centered and scaled down to fit narrow screens. Click-through. A redemption during a run is queued (one at most) and plays afterwards; further ones are dropped and logged. | yes, `reward_cheer` | same |
 | exactly the name of a custom media item (M5; config window "Custom sounds & videos") | `RSCustomMediaPlayer.play_reward` (only when no built-in, Cheer! or open Kevin title matched) | Plays the streamer's own sound (Effects bus) or `.ogv` video (overlay layer, aspect-fit) from `user://custom_media/`; a missing or damaged file plays nothing (warning line) | yes, `custom_media_playback` | same |
 | any other title | none | Ignored silently | n/a | |
 
@@ -201,8 +232,8 @@ and refuse at call time while it is off. Gate checks: `kevin_chat_commands_gated
 | `!toggle_music` **[extras]** | `toggle_music` | Toggles mute on OBS input `Mozilla` (teasing line for `gingerc4t`) | gate only: `kevin_chat_commands_gated` (no OBS) | same |
 | `!mika`, `!scawy`, `!irad` **[extras]** | `play_mika_system_of_a_down`, `play_scawy_dunkaccino`, `play_irad_being_irad` | Post chat. `!mika`/`!scawy` also play an sfx from the user data dir. | `kevin_chat_commands_gated`: all three silent with the extras off; `!irad` (chat only) checked with them on, also through its registered command. `!mika`/`!scawy` with the extras on: no, the sfx aren't in `local_res` | same |
 | `!beginning`, `!yippee`, `!twist_it` | `play_beginning`, `play_yippee`, `play_twist_it` | Play an sfx | no: the files (`sfx_jacob_zuma_*`, `sfx_yippee.ogg`, `twist-it/dick-twist.mp3`) aren't in `local_res`. They come from `<data_dir>/sfx/`, which a clean test dir doesn't have. | same |
-| `!fart` | `play_fart` | Random fart | yes, `sfx_commands` (`fart`) | same |
-| `!b [n]` | `spawn_fake_beans` | n cans (1 by default; if n > 100, a random 50–100). **[extras]** Named presets: `temptic`, `giganzo`, `jake`, `anihan`, `vex`, `mrwho`. Most of these post chat; `temptic` also triggers zero-G. With the extras off a preset does nothing. | yes, `cmd_fake_beans` and `kevin_extras_generic_commands` (numeric); presets: refused with the extras off (`kevin_chat_commands_gated`), not run with them on (the images aren't in `local_res`) | same |
+| `!fart` **[Fart toggle]** | `chat_fart` → `play_fart` | Random fart; refused while the Fart toggle is off | yes, `sfx_commands` (`fart`), `interactions_toggle_fart` | same |
+| `!b [n]` **[Beans toggle]** | `chat_beans` → `spawn_fake_beans` | Refused while the Beans toggle is off. n cans (1 by default; if n > 100, a random 50–100). **[extras]** Named presets: `temptic`, `giganzo`, `jake`, `anihan`, `vex`, `mrwho`. Most of these post chat; `temptic` also triggers zero-G. With the extras off a preset does nothing. | yes, `cmd_fake_beans` and `kevin_extras_generic_commands` (numeric); presets: refused with the extras off (`kevin_chat_commands_gated`), not run with them on (the images aren't in `local_res`) | same |
 | `!n` | `add_name_to_scene` | The chatter's name as physics text | no: text rendering (see names) | same |
 | `!shake` | `shake_bodies` | 10 random impulses over 0.5 s | yes, `cmd_shake` | same |
 | `!snow` | `let_it_snow` | The `manadono_snow` shader overlay shows for 10 s. **[extras]** Posts a line naming Manadono first. | yes, `kevin_extras_generic_commands` (snow, no line with the extras off) and `kevin_chat_commands_gated` (line with them on) | same |
@@ -233,12 +264,12 @@ Websocket to `NIVEK_RELAY_URL` (default
 | Event kind | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
 | `cheer` | `_handle_event` → `cheered` → `RSCustom.on_cheered` (only when the relay is enabled, via `RSMain.cheer_source`) | Same as the EventSub cheer, with durable replay | partial: cursor and frame parsing are covered by `relay_ready_and_cursor`. The names output isn't renderable headless. | same |
-| `power_up` `A mullion beanz` **[extras]** | `RSCustom.on_power_up` | 11 × 69 fake beans (capped at 2500 bodies) | not run: too heavy for the 60 s budget. The same spawn is covered by `cmd_fake_beans`. | same |
-| `power_up` `jumpscare` **[extras]** | `on_power_up` → `jumpscare_woman` | Scream starts, then after 0.05 s the scary face covers the screen (CanvasLayer 128). Both cut after 1 s. Paid jumpscares (this power-up and the `jumpscare_woman` SKU) share one queue (`RSCustom.jumpscare_queue`): a purchase while one is showing waits and plays after it hides, with a 0.3 s gap (`JUMPSCARE_GAP_S`), so the two never overlap. At most 5 wait (`JUMPSCARE_QUEUE_CAP`); a newer one is dropped with a warning naming the buyer, event id and seq (`jumpscare_queue.dropped`), and its id is released from `paid_seen` so a nivek resend of it still plays (a normal reconnect won't resend it: the cursor has moved on). Waiting scares are in memory only: lost on quit or crash. A scare that never returns is abandoned after 10 s (`jumpscare_queue.timeouts`); its abort hook (`RSCustom.abort_jumpscare`, warning, `jumpscare_aborts`) then stops the scream and hides the face so the next queued scare plays, and a generation counter keeps the abandoned scare's coroutine from re-showing the face or hiding a newer scare when it resumes. No age limit: a replayed purchase still plays. A direct call while showing is still ignored. | yes, `relay_power_up_jumpscare`, `paid_jumpscare_queue`, `watchdog_abort_jumpscare` | Linux: the audio device is primed at boot (`_prime_jumpscare`) to avoid a ~200 ms first-sound lag. Windows: same code. |
-| `extension` `beans` / `test_beans` | `RSCustom.on_extension_interaction` | 69 fake beans (`RSCustom.EXTENSION_BEANS`, same as `!b 69`). Generic Bits catalog, works with `kevin_channel_extras` off. `test_beans` is the existing "In Development" console product. | yes, `relay_extension_test_beans`, `extension_sku_extras_off` | same |
+| `power_up` `A mullion beanz` **[opt-in: "A mullion beanz" toggle]** | `RSCustom.on_power_up` | 11 × 69 fake beans (capped at 2500 bodies). Own toggle (`mullion_beanz_power_up_enabled`, default off), not a Kevin extra. | gate only: `interactions_toggle_mullion_beanz` (entry probed); the spawn itself is too heavy for the 60 s budget and is covered by `cmd_fake_beans`. | same |
+| `power_up` `jumpscare` **[opt-in: Jumpscare toggle]** | `on_power_up` → `jumpscare_woman` | Behind the Jumpscare toggle (`jumpscare_enabled`, default off, shared with the `jumpscare_woman` SKU), not a Kevin extra. Scream starts, then after 0.05 s the scary face covers the screen (CanvasLayer 128). Both cut after 1 s. Paid jumpscares (this power-up and the `jumpscare_woman` SKU) share one queue (`RSCustom.jumpscare_queue`): a purchase while one is showing waits and plays after it hides, with a 0.3 s gap (`JUMPSCARE_GAP_S`), so the two never overlap. At most 5 wait (`JUMPSCARE_QUEUE_CAP`); a newer one is dropped with a warning naming the buyer, event id and seq (`jumpscare_queue.dropped`), and its id is released from `paid_seen` so a nivek resend of it still plays (a normal reconnect won't resend it: the cursor has moved on). Waiting scares are in memory only: lost on quit or crash. A scare that never returns is abandoned after 10 s (`jumpscare_queue.timeouts`); its abort hook (`RSCustom.abort_jumpscare`, warning, `jumpscare_aborts`) then stops the scream and hides the face so the next queued scare plays, and a generation counter keeps the abandoned scare's coroutine from re-showing the face or hiding a newer scare when it resumes. No age limit: a replayed purchase still plays. A direct call while showing is still ignored. | yes, `relay_power_up_jumpscare`, `paid_jumpscare_queue`, `watchdog_abort_jumpscare`, `interactions_toggle_jumpscare` | Linux: the audio device is primed at boot (`_prime_jumpscare`) to avoid a ~200 ms first-sound lag. Windows: same code. |
+| `extension` `beans` / `test_beans` | `RSCustom.on_extension_interaction` | 69 fake beans (`RSCustom.EXTENSION_BEANS`, same as `!b 69`). Generic Bits catalog, works with `kevin_channel_extras` off; behind the Beans toggle (default on). `test_beans` is the existing "In Development" console product. | yes, `relay_extension_test_beans`, `extension_sku_extras_off`, `interactions_toggle_beans` | same |
 | `extension` `grenades` | `on_extension_interaction` → `spawn_grenade` | 5 grenades (`RSCustom.EXTENSION_GRENADES`), 4 s fuse then boom. Generic Bits catalog. The physics scene caps live grenades at 69 (`MAX_GRANADES`): grenades over that cap are not spawned, but the purchase still counts and is credited. | yes, `extension_sku_extras_off` | same |
 | `power_up` `Turn Stream Off` **[opt-in: "\"Turn Stream Off\" Power-up" toggle]** | `on_power_up` → `turn_stream_off` → `RSAlertOverlay.initialize_stop_streaming` | Turn Stream Off (see below): the 10 s countdown banner naming the redeemer (fallback "A viewer") "because they redeemed the Turn Stream Off Power-up.", no cancel, then OBS `StopStream`. Wired like the other Power-ups (`power_up_effects`); there is no Extension SKU for it. Title matched exactly (`RSCustom.TURN_STREAM_OFF_POWER_UP`, case-sensitive, untrimmed). Fresh live events only (`RSCustom.turn_stream_off_stale_reason`). The event time is the envelope `ts` (nivek's stored `created_at`, the same value live and on replay; the payload has no `created_at`). Refused when replayed with the reconnect backlog (before `ready`), flagged replay/backfill, without a usable `ts`, more than 60 s older than the newest relay event, more than 60 s old by the local clock, or more than 300 s in the future (a payload `created_at`, if nivek ever sends one, is used instead and must parse). Deduped by EventSub message id (`paid_seen`). | yes, `turn_stream_off_alert` (bar shown without cancel, 10 s, cancelled in code before the OBS call), `turn_stream_off_power_up_stop_stream`, `turn_stream_off_power_up_extras_off`, `turn_stream_off_replay_stale_skipped`, `turn_stream_off_no_extension_sku`, `turn_stream_off_off_no_obs`, `turn_stream_off_overlap_one_countdown` | same |
-| `extension` `jumpscare_woman` | `on_extension_interaction` → `jumpscare_woman` | As above (same queue as the power-up). Generic Bits catalog, works with `kevin_channel_extras` off. | yes, `relay_extension_jumpscare_woman`, `paid_jumpscare_queue`, `extension_sku_extras_off` | same |
+| `extension` `jumpscare_woman` | `on_extension_interaction` → `jumpscare_woman` | As above (same queue as the power-up). Generic Bits catalog, works with `kevin_channel_extras` off; behind the Jumpscare toggle (`jumpscare_enabled`, default **off**, the same toggle as the `jumpscare` Power-up). | yes, `relay_extension_jumpscare_woman`, `paid_jumpscare_queue`, `extension_sku_extras_off`, `interactions_toggle_jumpscare` | same |
 | `slots` | `_handle_event` → `slots_spun` → `RSSlots.on_slots_spun` → `slots_spin` | Slot machine widget in the top-right corner showing a spin nivek has already decided and paid (nivek PR #287). See "Slot machine widget" in §4. Invalid, duplicate (`spin_id`), stale (> 30 s; live spins judged by server timestamps only, replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged. The cursor always advances. | yes, `slots_win`, `slots_lose`, `slots_dedupe`, `slots_stale`, `slots_queue`, `slots_disabled`, `slots_malformed`, `slots_cursor` | same |
 | `roulette` | `_handle_event` → `roulette_spun` → `RSRoulette.on_roulette_spun` → `roulette_spin` | Roulette wheel widget on the right edge showing a spin nivek has already decided and paid. Payload `{spin_id, user, bet_type, bet_value, pocket, color, result, bet, payout, new_balance, unit_name, created_at}`. See "Roulette wheel widget" in §4. Invalid (no `spin_id`, pocket not a whole number 0..36, result not `win`/`loss`), duplicate (`spin_id`), stale (> 30 s, same rules as slots; replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged; other fields are clamped (colour from the pocket, unknown `bet_type` blank, negative amounts 0). A non-object payload is ignored. The cursor always advances. | yes, `roulette_lands`, `roulette_dedupe`, `roulette_queue`, `roulette_stale`, `roulette_disabled`, `roulette_malformed` | same |
 | `redemption`, legacy `command`, any unknown kind | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor`, `relay_unknown_kinds` (several unknown kinds and data shapes, live and replayed: no signal, no widget, no error) | same |
@@ -253,9 +284,12 @@ Websocket to `NIVEK_RELAY_URL` (default
 
 The public Bits products of the Twitch Extension, by SKU
 (`RSCustom.GENERIC_EXTENSION_SKUS`, built in `RSCustom._build_effects()`,
-table `extension_effects`). All of them are generic and work out of the box:
-the table's default gate is none, so they run with `kevin_channel_extras` off
-(the default). Each one is:
+table `extension_effects`). All of them are generic: the table's default gate
+is none, so none needs `kevin_channel_extras`. Each SKU is behind its
+Interactions toggle (`RSCustom.GENERIC_EXTENSION_SKU_GATES`): `beans` /
+`test_beans` the Beans toggle and `grenades` the Grenades toggle (both on by
+default, so they work out of the box), `jumpscare_woman` the Jumpscare toggle
+(off by default; it also gates the `jumpscare` Power-up). Each one is:
 
 - paid: deduped by the relay event id (the Bits transaction id) in
   `RSCustom.paid_seen`, so one purchase runs once; never skipped by a cooldown
@@ -282,8 +316,8 @@ the table's default gate is none, so they run with `kevin_channel_extras` off
   Extension SKU); the snow (`!snow` names another channel in chat and ignores a
   trigger while snowing); the nuke (busy for ~10 s after each nuke, so a paid
   one could be swallowed); zero-G and the laser (a second trigger cuts the
-  running one short); Kevin's power-ups (`A mullion beanz`, `jumpscare`) stay
-  behind `kevin_channel_extras`.
+  running one short); the `A mullion beanz` and `jumpscare` Power-ups (own
+  toggles, not catalog SKUs).
 - A channel-specific product goes in `extension_effects` with gate
   `RSEffects.GATE_KEVIN`; anything outside the catalog without that gate fails
   the smoke check `extension_catalog_generic`.
@@ -370,7 +404,7 @@ the pinned primary button, which shows on every tab:
 | Start | "+ Twitch app credentials & channel" drawer (Client ID, Secret, Redirect URL, Channel), Connect with Twitcher, Device token, Chat notifications, Names on screen, Follow / raid / sub alerts, Effects volume |
 | Widgets & Banners | Slot machine widget, Roulette wheel widget, Viewer thanks banner (Position + Preview, Duration, Min Bits), Group goal bar (position), Goal unlock effects, Goal unlock thanks |
 | Media & Chat | Discord invite, "+ Custom sounds & videos" drawer |
-| Interactions | "Turn Stream Off" Power-up (note: Power-up only, OBS settings on Advanced), Kevin channel extras |
+| Interactions | three sections, each under a caption (`RSConfigHeader` theme variation): **Power-ups** ("Turn Stream Off" Power-up + note: Power-up only, OBS settings on Advanced; "A mullion beanz" and Jumpscare side by side), **Effects** (Beans, Grenades, Fart, Cheer in two columns), **Channel Extras** (Kevin channel extras). See "Interactions toggles" in §2. |
 | Advanced | "+ OBS WebSocket v5 connection" drawer (Host, Port, Password), Toggle Debug View |
 
 The window gets its size once, before it is first shown (`fit_to_content`):
@@ -386,7 +420,12 @@ window has its own dark theme (`instances/settings/win_config_theme.tres`, set
 on the `WinConfig` window: slate `#20242c` panel, `#1a1e26` inset cards behind
 the tab pages and open drawers, `#161920` text inputs, `#3b4252` 1 px borders
 and separators, purple `#6c47ff` active tab and primary button,
-`#2e3440` inactive tabs and secondary buttons, `#eceff4` / `#9aa5b8` text); it
+`#2e3440` inactive tabs and secondary buttons, `#eceff4` / `#9aa5b8` text,
+`#88c0d0` section captions (`RSConfigHeader`, the Interactions tab); disabled
+buttons, tabs and the disabled primary button are solid colours pre-blended
+over the surface they sit on (no alpha): buttons `#242933` with a `#2b303c`
+border over the `#1a1e26` page, tabs `#272c36` / `#2e333f` and the primary
+button `#42348b` / `#50448b` over the `#20242c` panel); it
 styles only this window, never the overlay. Its `tabbar_background` top margin
 (9 px) leaves 5 px more space above the tab buttons than the main theme's 4.
 The tab bar
@@ -414,7 +453,8 @@ settings warning, when there is one, sits above the tabs.
 | Roulette wheel widget toggle (`ck_roulette_widget`, in the scene right under the slots toggle, so it is measured before the window is first shown) | `_on_ck_roulette_widget_toggled` → `RSSettings.roulette_widget_enabled` (default on; an older `settings.tres` without the key loads it on) → `RSRoulette.apply_settings` | Off hides a running wheel at once and skips new `roulette` spins (still deduped; the cursor advances). | yes, `roulette_disabled`; upgrade `roulette_widget_default` | same |
 | Effects volume slider (row `hb_effects_volume` built in code as the last row of the Start tab: caption "Effects volume", `sl_effects_volume` 0..100 %, readout `lb_effects_volume_value` with a fixed width) | `_on_sl_effects_volume_changed` → `RSSettings.effects_volume_percent` (default 100; an older `settings.tres` without the key loads 100) → `RSSfx.set_effects_volume`, applied at boot from `RSMain._ready` | Scales the **Effects** bus live (linear amplitude: 50 % ≈ -6 dB; 0 % mutes the bus). Every sound is on one of two buses (`default_bus_layout.tres`, also created at runtime by `RSSfx.ensure_buses`). **Notifications** (never scaled): chat message (`pnl_chat` `chat_msg`), chat notification burst (`msg_notification` `sfx`), notifications panel (`sfx_notif`), follow / raid / sub alert (`sfx/event_alert`). **Effects**: everything else (rewards, beans and names, physics / grenade / nuke, jumpscare, quack, `!d` / `!discord`, Cheer!, slots, roulette, wheel, alert overlay, Beer Nye's video, config sound previews). New players default to Effects (RSMain hooks `SceneTree.node_added`). TTS skips the buses, so `RSCustom.speak_tts` passes the slider % as the `tts_speak` volume (was 100) and speaks nothing at 0 %. Per-sound loudness (e.g. the slots' -8 dB) is unchanged. Saved by the debounced autosave like the toggles; the window keeps its size. Audible feedback: when a change is finished, `RSWinConfig.play_effects_volume_preview` plays the existing ~0.2 s `local_res/sfx_can_01.ogg` once on the Effects bus at the new level (player `sfx_effects_volume_preview`, a child of the config window, no Control): on mouse release after a drag (`drag_ended`; nothing while dragging), and for keyboard steps once they settle for 0.35 s (one sound per burst, held keys too). Same before Start and mid-stream. | yes, `effects_volume_config`, `effects_volume_preview`, `effects_volume_preview_mid_stream`, `effects_volume_tts`, `audio_buses`; upgrade `effects_volume_default`, `effects_volume_saved`, `effects_volume_release_preview`, `restart_effects_volume` | TTS volume scale differs per platform (Linux speech-dispatcher maps 0..100 to -100..100; Windows SAPI and macOS take it as 0..100) |
 | Custom sounds & videos drawer (`btn_custom_media_drawer` "+ Custom sounds & videos", Media & Chat tab below the Discord invite; body `vb_custom_media`: checkbox `ck_custom_media_agree` "I won't breach copyright" + the agreement text, name field `ln_custom_media_name`, "Add sound" / "Add video", status `lb_custom_media_status`, formats note + ffmpeg command `ln_custom_media_ffmpeg`, the reward note, item rows with Preview / Remove) | `_build_custom_media_controls`, `open_custom_media_picker` → `FileDialog` (`ACCESS_FILESYSTEM`, open one file, OS dialog where available) → `import_custom_media` → `RS.custom_media.import_file`; `remove_custom_media`; `preview_custom_media` → `RS.custom_media_player.play_entry` | Collapsed by default and on every hide; opens inside its tab's scroll area, built before `fit_to_content`, so the window never resizes (adding / removing items too). Add buttons disabled with the gate hint until the agreement is ticked (`RSSettings.custom_media_copyright_agreed`, debounced save). Picked files are copied into `user://custom_media/` and the settings saved (a pick that arrives after the window was closed is ignored, #78 low); the status line shows the result (green) or the reason it failed (red, e.g. the ffmpeg command or a failed save). Preview: sounds at once, videos once the overlay is started. Remove stops it and deletes the copy, never the original. See "Custom media (M5)" below. | yes, `config_custom_media_drawer` (gate, filters, dialog access, add / refuse / remove, no resize), `custom_media_persist_failure`, `custom_media_playback`, `custom_media_pick_ignored_hidden`; the real file dialog: no (manual) | Linux: the OS dialog needs the XDG desktop portal, else Godot's own dialog. Windows: an item is stopped before its copy is deleted (an open file can't be deleted) |
-| Kevin channel extras toggle | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
+| Interactions toggles (built in code by `_build_interactions_controls`: `ck_mullion_beanz_power_up`, `ck_jumpscare` in `gc_interactions_power_ups`; `ck_beans_effect`, `ck_grenades_effect`, `ck_fart_effect`, `ck_cheer_effect` in `gc_interactions_effects`; captions `lb_interactions_*`) | `_on_interactions_toggle` → the `RSSettings` key (`interactions_toggles()`) | Turns the triggers listed in "Interactions toggles" (§2) on/off at once; read when a trigger arrives, no reconnect. Power-ups off by default, Effects on. | yes, `config_interactions_sections`, `interactions_toggle_*`; upgrade `interactions_toggles_default` | same |
+| Kevin channel extras toggle (Interactions tab, "Channel Extras" section) | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing or unreadable. | yes, `settings_autosave` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | Toggle Debug View (Advanced tab) | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
 | Startup rule | `RSMain._activate_overlay` → `_start_sources` (from `enter_overlay_mode`, first time) | Only the config window shows at launch and nothing is connected or consuming events; Save & Start Overlay starts everything once; the relay backlog from before Start plays once after it | yes, `startup_before_start` / `startup_x_quits` / `startup_after_start` / `startup_reopen` / `main_window_hold_policy` (headless checks the hold state and policy, not the real window; `tests/config_capture.tscn` on a real display) | Render gate needs a native config window (`embed_subwindows=false`); embedded (headless) skips the cull. Main window before Start: minimized (Windows, X11, macOS), mapped but no input (Wayland layer shell), unchanged (stock Wayland, headless) |
@@ -700,6 +740,12 @@ behind it (a browser, a video).
      v5 connection"): the window never changes size, no see-through strip
      appears (Wayland and Windows), Save & Start Overlay stays at the bottom on
      every tab, and only a tab with an open drawer shows a scrollbar.
+   - [ ] Interactions tab: three captions (Power-ups, Effects, Channel Extras)
+     in the teal caption colour, the Power-up toggles ("Turn Stream Off" with
+     its note, "A mullion beanz", Jumpscare) off and the Effects toggles
+     (Beans, Grenades, Fart, Cheer) on in a fresh data dir, two tidy columns,
+     no scrollbar, the window still 728 x 573. A disabled button (thanks
+     Preview before Start) looks solid, with nothing showing through.
 2. **Transparency** (Save & Start Overlay → overlay mode)
    - [ ] Everything outside the floating menu, panels and effects is fully see-through.
    - [ ] No black or grey bar at the top or edges (Windows: the startup

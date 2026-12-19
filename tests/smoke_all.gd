@@ -505,6 +505,10 @@ func _run() -> void:
 	# window, one setting per tab persisted, the preview timer cancelled on
 	# hide; before config_shown_once, which then covers all of it.
 	await _test_config_tabs()
+	# The Interactions tab's three sections (Power-ups, Effects, Channel
+	# Extras): captions, order, defaults, toggles write their settings; before
+	# config_shown_once, which then covers it.
+	await _test_config_interactions_sections()
 	# Equal tab bar gaps on the shown window (no resize: config_shown_once
 	# covers it).
 	await _test_config_tab_spacing()
@@ -522,6 +526,7 @@ func _run() -> void:
 	_test_settings_retired_max_messages()
 	_test_settings_retired_shut_down_stream_reward()
 	_test_settings_turn_stream_off_migration()
+	_test_settings_interactions_defaults()
 	_test_thanks_position_spelling()
 	_test_settings_obs_port_invalid()
 	# M5 Task 1: local custom media store (scratch settings and folders; the
@@ -563,6 +568,9 @@ func _run() -> void:
 	# work with them off ---
 	await _test_kevin_chat_commands_gated()
 	await _test_kevin_extras_generic_commands()
+	# --- Interactions toggles: each of the six blocks its triggers when off and
+	# allows them when on; the two Power-ups are not Kevin extras ---
+	await _test_interactions_toggles()
 
 	# --- physics effects ---
 	# Generic effects run with kevin_channel_extras still off.
@@ -572,9 +580,13 @@ func _run() -> void:
 	await _test_reward_cheer()
 	# The generic Extension SKU catalog needs no extras: run test_beans with them off.
 	await _test_relay_extension_beans()
-	# From here on the Kevin-specific triggers are under test (power-ups, Beer
-	# Nye!, smoke chirp), so turn the extras on.
+	# From here on the Kevin-specific triggers are under test (Beer Nye!, smoke
+	# chirp), so turn the extras on. The "jumpscare" / "A mullion beanz"
+	# Power-ups (and the jumpscare_woman SKU) have their own toggles now (default
+	# off, not Kevin extras): turn those on too for the checks below.
 	RS.settings.kevin_channel_extras = true
+	RS.settings.jumpscare_enabled = true
+	RS.settings.mullion_beanz_power_up_enabled = true
 	await _test_relay_cursor()
 	await _test_paid_dedupe()
 	await _test_relay_cursor_skip()
@@ -3100,7 +3112,9 @@ func _test_config_tabs() -> void:
 			wc.btn_thanks_preview, wc.sp_thanks_duration, wc.sp_thanks_min_bits, wc.ck_goal_bar, wc.opt_goal_bar_position,
 			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks],
 		RSWinConfig.TAB_MEDIA: [wc.ln_discord_url, wc.btn_custom_media_drawer, wc.vb_custom_media, wc.ck_custom_media_agree],
-		RSWinConfig.TAB_INTERACTIONS: [wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note, wc.ck_kevin_channel_extras],
+		RSWinConfig.TAB_INTERACTIONS: [wc.lb_interactions_power_ups, wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note,
+			wc.ck_mullion_beanz_power_up, wc.ck_jumpscare, wc.lb_interactions_effects, wc.ck_beans_effect, wc.ck_grenades_effect,
+			wc.ck_fart_effect, wc.ck_cheer_effect, wc.lb_interactions_channel_extras, wc.ck_kevin_channel_extras],
 		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer, wc.gc_obs, wc.ln_obs_host, wc.ln_obs_port, wc.ln_obs_password, btn_debug],
 	}
 	var placed_ok := true
@@ -4061,8 +4075,9 @@ func _test_kevin_extras_off() -> void:
 	# The retired "Shut down stream" reward title: no effect any more (Turn
 	# Stream Off is the Power-up only). Still must stay silent.
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Shut down stream", "smoke test"))
-	# Power-up titles. (Extension SKUs are the generic Bits catalog now, on with
-	# the extras off: see extension_sku_extras_off.)
+	# Power-up title. Not a Kevin extra any more: silent here because its own
+	# toggle (jumpscare_enabled) is off by default too (interactions_toggle_jumpscare
+	# covers the toggle). Extension SKUs: see extension_sku_extras_off.
 	_relay_frame("power_up", {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER})
 	await _wait(1.0)
 
@@ -4275,7 +4290,10 @@ func _test_kevin_extras_generic_commands() -> void:
 	RS.manadono_snow.hide()
 	var skus_ok := true
 	for sku: String in RSCustom.GENERIC_EXTENSION_SKUS:
-		skus_ok = skus_ok and c.extension_effects.find(sku) != null and RSEffects.gate_open(c.extension_effects.gate_for(sku))
+		# Not behind the extras: each SKU's gate is its Interactions toggle.
+		var g: StringName = c.extension_effects.gate_for(sku)
+		skus_ok = skus_ok and c.extension_effects.find(sku) != null and g != RSEffects.GATE_KEVIN \
+			and g == RSCustom.GENERIC_EXTENSION_SKU_GATES.get(sku, &"?")
 	var not_refused: bool = c.kevin_extras_refused == refused0
 
 	c.chat_hook = Callable()
@@ -4284,6 +4302,398 @@ func _test_kevin_extras_generic_commands() -> void:
 	_report(NAME, discord_ok and knock_ok and d_ok and beans_ok and snow_ok and skus_ok and not_refused,
 		"discord_configured=%s knock=%s d=%s b_2_beans=%s(%d -> %d) snow_no_shoutout=%s extension_skus_ungated=%s not_refused=%s" % [
 		discord_ok, knock_ok, d_ok, beans_ok, bodies0, _bodies(), snow_ok, skus_ok, not_refused])
+
+
+# ===================== Interactions tab toggles ===============================
+# The config window's Interactions tab has three sections: Power-ups (each off
+# by default, none a Kevin extra: "A mullion beanz" =
+# mullion_beanz_power_up_enabled, "jumpscare" Power-up + jumpscare_woman SKU =
+# jumpscare_enabled; plus Turn Stream Off, covered by turn_stream_off_*),
+# Effects (each on by default: beans_effect_enabled, grenades_effect_enabled,
+# fart_effect_enabled, cheer_effect_enabled) and Channel Extras
+# (kevin_channel_extras).
+const INTERACTIONS_POWER_UP_KEYS: Array[StringName] = [&"mullion_beanz_power_up_enabled", &"jumpscare_enabled"]
+const INTERACTIONS_EFFECT_KEYS: Array[StringName] = [&"beans_effect_enabled", &"grenades_effect_enabled",
+	&"fart_effect_enabled", &"cheer_effect_enabled"]
+
+
+## config_interactions_sections (on the shown config window, before
+## config_shown_once so it covers this too): the three section captions use the
+## RSConfigHeader theme variation and come in order (Power-ups, Effects,
+## Channel Extras) with each toggle under its own section (the two Power-up
+## toggles in one two-column grid, the four Effects toggles in another); every
+## toggle shows the setting's default (Power-ups off, Effects on); clicking one
+## writes its RS.settings key (and back), and nothing resizes the window.
+## settings_interactions_defaults: a settings.tres from before these keys (with
+## kevin_channel_extras = true) loads the Power-up toggles off and the Effects
+## toggles on, nothing migrated, and a save keeps them.
+func _test_config_interactions_sections() -> void:
+	_begin()
+	const NAME := "config_interactions_sections"
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var fresh := RSSettings.new()
+	var bad: PackedStringArray = []
+	var size0: Vector2i = wc.size
+	var vb: VBoxContainer = wc.vb_interactions
+	# Captions: text, theme variation, order.
+	var headers := {
+		wc.lb_interactions_power_ups: RSWinConfig.INTERACTIONS_POWER_UPS_TITLE,
+		wc.lb_interactions_effects: RSWinConfig.INTERACTIONS_EFFECTS_TITLE,
+		wc.lb_interactions_channel_extras: RSWinConfig.INTERACTIONS_CHANNEL_EXTRAS_TITLE,
+	}
+	for lb: Variant in headers:
+		if lb == null or not (lb is Label):
+			bad.append("caption missing")
+			continue
+		var l := lb as Label
+		if l.text != headers[lb] or l.theme_type_variation != &"RSConfigHeader" or l.get_parent() != vb:
+			bad.append("caption '%s' variation=%s parent=%s" % [l.text, l.theme_type_variation, l.get_parent()])
+	if RSWinConfig.INTERACTIONS_POWER_UPS_TITLE != "Power-ups" or RSWinConfig.INTERACTIONS_EFFECTS_TITLE != "Effects" \
+			or RSWinConfig.INTERACTIONS_CHANNEL_EXTRAS_TITLE != "Channel Extras":
+		bad.append("caption titles")
+	var order: Array = [wc.lb_interactions_power_ups, wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note,
+		wc.gc_interactions_power_ups, wc.lb_interactions_effects, wc.gc_interactions_effects,
+		wc.lb_interactions_channel_extras, wc.ck_kevin_channel_extras]
+	var last: int = -1
+	for n: Variant in order:
+		var idx: int = (n as Node).get_index() if n is Node and (n as Node).get_parent() == vb else -1
+		if idx <= last:
+			bad.append("order: %s at %d after %d" % [(n as Node).name if n is Node else "null", idx, last])
+		last = idx
+	var groups := {
+		wc.gc_interactions_power_ups: [wc.ck_mullion_beanz_power_up, wc.ck_jumpscare],
+		wc.gc_interactions_effects: [wc.ck_beans_effect, wc.ck_grenades_effect, wc.ck_fart_effect, wc.ck_cheer_effect],
+	}
+	for gc: Variant in groups:
+		if gc == null or (gc as GridContainer).columns != 2:
+			bad.append("grid missing or not two columns")
+			continue
+		for ck: Variant in groups[gc]:
+			if ck == null or (ck as Node).get_parent() != gc:
+				bad.append("%s not in %s" % [(ck as Node).name if ck != null else "null", (gc as Node).name])
+	# Defaults shown and toggles bound to their keys.
+	var toggles: Dictionary = wc.interactions_toggles()
+	var keys_ok: bool = toggles.size() == 6
+	for key: StringName in INTERACTIONS_POWER_UP_KEYS + INTERACTIONS_EFFECT_KEYS:
+		keys_ok = keys_ok and toggles.has(key)
+	if not keys_ok:
+		bad.append("toggle keys %s" % [toggles.keys()])
+	var defaults_ok := true
+	for key: StringName in INTERACTIONS_POWER_UP_KEYS:
+		defaults_ok = defaults_ok and fresh.get(key) == false
+	for key: StringName in INTERACTIONS_EFFECT_KEYS:
+		defaults_ok = defaults_ok and fresh.get(key) == true
+	if not defaults_ok:
+		bad.append("RSSettings defaults (Power-ups off, Effects on) wrong")
+	var shown_ok := true
+	var bound_ok := true
+	var tab0: int = wc.current_tab_index()
+	wc.select_tab(RSWinConfig.TAB_INTERACTIONS)
+	await _physics_frames(2)
+	for key: StringName in toggles:
+		var ck: CheckButton = toggles[key]
+		if ck == null:
+			bound_ok = false
+			continue
+		var v0: bool = s.get(key) == true
+		shown_ok = shown_ok and ck.button_pressed == v0 and v0 == (fresh.get(key) == true)
+		ck.button_pressed = not v0
+		var flipped: bool = s.get(key) == (not v0)
+		ck.button_pressed = v0
+		bound_ok = bound_ok and flipped and s.get(key) == v0
+	if not shown_ok:
+		bad.append("a toggle doesn't show its default")
+	if not bound_ok:
+		bad.append("a toggle doesn't write its setting")
+	var tab_fits: bool = wc.tab_page_needed_height(RSWinConfig.TAB_INTERACTIONS) \
+		<= (wc.tabs.get_tab_control(RSWinConfig.TAB_INTERACTIONS) as Control).size.y + 0.5
+	if not tab_fits:
+		bad.append("Interactions tab needs %.1f px, page %.1f" % [wc.tab_page_needed_height(RSWinConfig.TAB_INTERACTIONS),
+			(wc.tabs.get_tab_control(RSWinConfig.TAB_INTERACTIONS) as Control).size.y])
+	if wc.size != size0:
+		bad.append("window %s -> %s" % [size0, wc.size])
+	wc.select_tab(tab0)
+	await _physics_frames(2)
+	RS._flush_settings_save()
+	_report(NAME, bad.is_empty(), "size=%s problems=%s" % [wc.size, bad])
+
+
+func _test_settings_interactions_defaults() -> void:
+	_begin()
+	const NAME := "settings_interactions_defaults"
+	var path := ProjectSettings.globalize_path("user://smoke_interactions_defaults.tres")
+	var resaved_path := ProjectSettings.globalize_path("user://smoke_interactions_defaults_resaved.tres")
+	if not (_in_smoke_dir(path) and _in_smoke_dir(resaved_path)):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		return
+	var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
+		+ '[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]\n\n' \
+		+ '[resource]\nscript = ExtResource("1_rsset")\nkevin_channel_extras = true\nchat_notifications_enabled = false\n'
+	_write_test_file(path, text)
+	var old: RSSettings = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var check := func(r: RSSettings) -> bool:
+		if r == null or r.kevin_channel_extras != true or r.chat_notifications_enabled != false:
+			return false
+		for key: StringName in INTERACTIONS_POWER_UP_KEYS:
+			if r.get(key) != false:
+				return false
+		for key: StringName in INTERACTIONS_EFFECT_KEYS:
+			if r.get(key) != true:
+				return false
+		return true
+	var loaded_ok: bool = check.call(old) and old.migrated_keys.is_empty()
+	var resaved_ok := false
+	if old != null and ResourceSaver.save(old, resaved_path) == OK:
+		var again: RSSettings = ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+		resaved_ok = check.call(again)
+	old = null
+	_remove_test_file(path)
+	_remove_test_file(resaved_path)
+	var cleaned: bool = not FileAccess.file_exists(path) and not FileAccess.file_exists(resaved_path)
+	_report(NAME, loaded_ok and resaved_ok and cleaned,
+		"old_file_power_ups_off_effects_on_extras_kept=%s resaved=%s cleaned=%s" % [loaded_ok, resaved_ok, cleaned])
+
+
+## Each of the six Interactions toggles blocks its triggers while off and lets
+## them through while on (overlay started; thanks banners off). Paid and reward
+## entries are probed (their Entry.run swapped for a counter, restored after),
+## so the real dispatch and gate checks run without the heavy effects; the
+## Jumpscare toggle is also checked with the REAL scare, both for the
+## "jumpscare" Power-up and for the jumpscare_woman Extension SKU; the chat
+## commands (!b, !fart) run for real. Reports, one per toggle:
+## - interactions_toggle_mullion_beanz: the "A mullion beanz" Power-up; gate
+##   mullion_beanz_power_up_enabled (not KEVIN): runs with the extras OFF and
+##   the toggle on, refused with the extras ON and the toggle off.
+## - interactions_toggle_jumpscare: the "jumpscare" Power-up AND the
+##   jumpscare_woman SKU, both on gate jumpscare_enabled (not KEVIN): with the
+##   toggle off neither scares (extras ON), with it on both do (extras OFF).
+## - interactions_toggle_beans: the "beans" reward, the beans / test_beans SKUs
+##   and "!b 2".
+## - interactions_toggle_grenades: the "Granades!" reward and the grenades SKU.
+## - interactions_toggle_fart: the "fart" reward and "!fart".
+## - interactions_toggle_cheer: the Cheer! reward (title cheer_reward_title()).
+func _test_interactions_toggles() -> void:
+	await _settle()
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var saved := {}
+	for key: StringName in INTERACTIONS_POWER_UP_KEYS + INTERACTIONS_EFFECT_KEYS + [&"kevin_channel_extras", &"thanks_enabled"]:
+		saved[key] = s.get(key)
+	s.thanks_enabled = false
+	var ids := [0]
+	var next_id := func() -> String:
+		ids[0] += 1
+		return "smoke-interactions-%d-%d" % [ids[0], randi()]
+	# Probe: swap an entry's run callable for a counter.
+	var hits := {}
+	var originals := {}
+	var probe := func(e: RSEffects.Entry, tag: String) -> void:
+		hits[tag] = 0
+		originals[tag] = [e, e.run]
+		e.run = func(_u, _d) -> void: hits[tag] += 1
+	var unprobe := func() -> void:
+		for tag: String in originals:
+			var pair: Array = originals[tag]
+			(pair[0] as RSEffects.Entry).run = pair[1]
+		originals.clear()
+	var pu_body := func(title: String) -> Dictionary:
+		return {"power_up_id": "smoke", "power_up_title": title, "bits": 1, "user_login": SMOKE_USER}
+	var sku_body := func(sku: String) -> Dictionary:
+		return {"product_sku": sku, "bits": 1, "user_login": SMOKE_USER}
+	var reward := func(title: String) -> void:
+		_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body(title))
+	# A reward goes through a user lookup (await) first: give it time to reach
+	# the gate (the smoke user is known, so it is quick).
+	var after_reward := func() -> void:
+		await _wait(0.5)
+
+	# --- A mullion beanz ---
+	_begin()
+	var mb_e: RSEffects.Entry = c.power_up_effects.find(RSCustom.MULLION_BEANZ_POWER_UP)
+	var mb_gate: bool = mb_e != null and mb_e.gate == RSCustom.GATE_MULLION_BEANZ_POWER_UP \
+		and c.power_up_effects.gate_for("A mullion beanz") != RSEffects.GATE_KEVIN
+	var mb_off := false
+	var mb_on := false
+	if mb_e != null:
+		probe.call(mb_e, "mullion")
+		s.kevin_channel_extras = true
+		s.mullion_beanz_power_up_enabled = false
+		_relay_frame("power_up", pu_body.call("A mullion beanz"), "", next_id.call())
+		await _physics_frames(3)
+		mb_off = hits["mullion"] == 0
+		s.kevin_channel_extras = false
+		s.mullion_beanz_power_up_enabled = true
+		_relay_frame("power_up", pu_body.call("A mullion beanz"), "", next_id.call())
+		await _physics_frames(3)
+		mb_on = hits["mullion"] == 1
+		unprobe.call()
+	_report("interactions_toggle_mullion_beanz", mb_gate and mb_off and mb_on,
+		"own_gate_not_kevin=%s off_with_extras_on_refused=%s on_with_extras_off_runs=%s" % [mb_gate, mb_off, mb_on])
+
+	# --- Jumpscare: the Power-up AND the jumpscare_woman SKU ---
+	_begin()
+	var q: RSEffects.Queue = c.jumpscare_queue
+	var js_pu_e: RSEffects.Entry = c.power_up_effects.find(RSCustom.JUMPSCARE_POWER_UP)
+	var js_sku_e: RSEffects.Entry = c.extension_effects.find("jumpscare_woman")
+	var js_gate: bool = js_pu_e != null and js_sku_e != null and js_pu_e.gate == RSCustom.GATE_JUMPSCARE \
+		and js_sku_e.gate == RSCustom.GATE_JUMPSCARE and c.power_up_effects.gate_for("jumpscare") != RSEffects.GATE_KEVIN
+	var js_idle: bool = await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 5.0)
+	c.jumpscare_seconds_override = 0.2
+	# Off (extras ON must not open it): neither the Power-up nor the SKU scares.
+	s.kevin_channel_extras = true
+	s.jumpscare_enabled = false
+	var runs0: int = q.runs
+	_relay_frame("power_up", pu_body.call("jumpscare"), "", next_id.call())
+	var pu_shown_off: bool = await _until(_jumpscare_visible, 0.5)
+	var pu_off: bool = not pu_shown_off and q.runs == runs0
+	_relay_frame("extension", sku_body.call("jumpscare_woman"), "", next_id.call())
+	var sku_shown_off: bool = await _until(_jumpscare_visible, 0.5)
+	var sku_off: bool = not sku_shown_off and q.runs == runs0
+	# On (extras OFF): each one scares, for real, through the paid queue.
+	s.kevin_channel_extras = false
+	s.jumpscare_enabled = true
+	_relay_frame("power_up", pu_body.call("jumpscare"), "", next_id.call())
+	var pu_shown: bool = await _until(_jumpscare_visible, 1.5)
+	var pu_on: bool = pu_shown and q.runs == runs0 + 1
+	await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 3.0)
+	_relay_frame("extension", sku_body.call("jumpscare_woman"), "", next_id.call())
+	var sku_shown: bool = await _until(_jumpscare_visible, 1.5)
+	var sku_on: bool = sku_shown and q.runs == runs0 + 2
+	await _until(func(): return not q.is_busy() and not _jumpscare_visible(), 3.0)
+	c.jumpscare_seconds_override = 0.0
+	_report("interactions_toggle_jumpscare", js_gate and js_idle and pu_off and sku_off and pu_on and sku_on,
+		"one_gate_not_kevin=%s idle=%s off: power_up_refused=%s jumpscare_woman_refused=%s on: power_up_scares=%s jumpscare_woman_scares=%s runs +%d" % [
+		js_gate, js_idle, pu_off, sku_off, pu_on, sku_on, q.runs - runs0])
+	s.kevin_channel_extras = saved[&"kevin_channel_extras"]
+
+	# --- Beans: reward, beans / test_beans SKUs, !b ---
+	_begin()
+	var beans_entries := {"reward": c.reward_effects.find("beans"), "sku_beans": c.extension_effects.find("beans"),
+		"sku_test_beans": c.extension_effects.find("test_beans")}
+	var beans_gate := true
+	for k: String in beans_entries:
+		var e: RSEffects.Entry = beans_entries[k]
+		beans_gate = beans_gate and e != null and e.gate == RSCustom.GATE_BEANS
+	var beans_off := false
+	var beans_on := false
+	var cmd_off := false
+	var cmd_on := false
+	if beans_gate:
+		for k: String in beans_entries:
+			probe.call(beans_entries[k], k)
+		var fire_beans := func() -> void:
+			reward.call("beans")
+			_relay_frame("extension", sku_body.call("beans"), "", next_id.call())
+			_relay_frame("extension", sku_body.call("test_beans"), "", next_id.call())
+			await after_reward.call()
+		s.beans_effect_enabled = false
+		await fire_beans.call()
+		beans_off = hits["reward"] == 0 and hits["sku_beans"] == 0 and hits["sku_test_beans"] == 0
+		s.beans_effect_enabled = true
+		await fire_beans.call()
+		beans_on = hits["reward"] == 1 and hits["sku_beans"] == 1 and hits["sku_test_beans"] == 1
+		unprobe.call()
+		# !b 2, for real.
+		await _settle()
+		var refused0: int = c.effect_toggle_refused
+		var b0 := _bodies()
+		s.beans_effect_enabled = false
+		c.chat_beans("", null, PackedStringArray(["2"]))
+		await _physics_frames(10)
+		cmd_off = _bodies() == b0 and c.effect_toggle_refused == refused0 + 1
+		s.beans_effect_enabled = true
+		c.chat_beans("", null, PackedStringArray(["2"]))
+		var spawned: bool = await _until(func(): return _bodies() >= b0 + 2, 2.0)
+		cmd_on = spawned and c.effect_toggle_refused == refused0 + 1
+	_report("interactions_toggle_beans", beans_gate and beans_off and beans_on and cmd_off and cmd_on,
+		"gates=%s off: reward_skus_refused=%s b_refused=%s on: reward_skus_run=%s b_spawns=%s" % [
+		beans_gate, beans_off, cmd_off, beans_on, cmd_on])
+
+	# --- Grenades: reward, grenades SKU ---
+	_begin()
+	var gr_reward: RSEffects.Entry = c.reward_effects.find("Granades!")
+	var gr_sku: RSEffects.Entry = c.extension_effects.find("grenades")
+	var gr_gate: bool = gr_reward != null and gr_sku != null and gr_reward.gate == RSCustom.GATE_GRENADES \
+		and gr_sku.gate == RSCustom.GATE_GRENADES
+	var gr_off := false
+	var gr_on := false
+	if gr_gate:
+		probe.call(gr_reward, "gr_reward")
+		probe.call(gr_sku, "gr_sku")
+		s.grenades_effect_enabled = false
+		reward.call("Granades!")
+		_relay_frame("extension", sku_body.call("grenades"), "", next_id.call())
+		await after_reward.call()
+		gr_off = hits["gr_reward"] == 0 and hits["gr_sku"] == 0
+		s.grenades_effect_enabled = true
+		reward.call("Granades!")
+		_relay_frame("extension", sku_body.call("grenades"), "", next_id.call())
+		await after_reward.call()
+		gr_on = hits["gr_reward"] == 1 and hits["gr_sku"] == 1
+		unprobe.call()
+	_report("interactions_toggle_grenades", gr_gate and gr_off and gr_on,
+		"gates=%s off_refused=%s on_runs=%s" % [gr_gate, gr_off, gr_on])
+
+	# --- Fart: reward, !fart ---
+	_begin()
+	var fart_e: RSEffects.Entry = c.reward_effects.find("fart")
+	var fart_gate: bool = fart_e != null and fart_e.gate == RSCustom.GATE_FART
+	var fart_off := false
+	var fart_on := false
+	var fcmd_off := false
+	var fcmd_on := false
+	if fart_gate:
+		probe.call(fart_e, "fart")
+		s.fart_effect_enabled = false
+		reward.call("fart")
+		await after_reward.call()
+		fart_off = hits["fart"] == 0
+		s.fart_effect_enabled = true
+		reward.call("fart")
+		await after_reward.call()
+		fart_on = hits["fart"] == 1
+		unprobe.call()
+		# !fart, for real.
+		var custom_sfx: AudioStreamPlayer = c.get_node("sfx_custom")
+		custom_sfx.stop()
+		var refused1: int = c.effect_toggle_refused
+		s.fart_effect_enabled = false
+		c.chat_fart()
+		await _physics_frames(3)
+		fcmd_off = not custom_sfx.playing and c.effect_toggle_refused == refused1 + 1
+		s.fart_effect_enabled = true
+		c.chat_fart()
+		var played: bool = await _until(func(): return custom_sfx.playing and custom_sfx.stream != null, 1.0)
+		fcmd_on = played and c.effect_toggle_refused == refused1 + 1
+		custom_sfx.stop()
+	_report("interactions_toggle_fart", fart_gate and fart_off and fart_on and fcmd_off and fcmd_on,
+		"gate=%s off: reward_refused=%s fart_cmd_refused=%s on: reward_runs=%s fart_cmd_plays=%s" % [
+		fart_gate, fart_off, fcmd_off, fart_on, fcmd_on])
+
+	# --- Cheer: the Cheer! reward ---
+	_begin()
+	var cheer_e: RSEffects.Entry = c._cheer_effect
+	var cheer_gate: bool = cheer_e != null and cheer_e.gate == RSCustom.GATE_CHEER
+	var cheer_off := false
+	var cheer_on := false
+	if cheer_gate:
+		probe.call(cheer_e, "cheer")
+		s.cheer_effect_enabled = false
+		reward.call(c.cheer_reward_title())
+		await after_reward.call()
+		cheer_off = hits["cheer"] == 0
+		s.cheer_effect_enabled = true
+		reward.call(c.cheer_reward_title())
+		await after_reward.call()
+		cheer_on = hits["cheer"] == 1
+		unprobe.call()
+	_report("interactions_toggle_cheer", cheer_gate and cheer_off and cheer_on,
+		"gate=%s off_refused=%s on_runs=%s" % [cheer_gate, cheer_off, cheer_on])
+
+	for key: StringName in saved:
+		s.set(key, saved[key])
+	await _settle()
 
 
 ## True if on-stream text talks about paying for Bits (never allowed on stream:
@@ -4299,22 +4709,26 @@ static func _has_paid_verb(text: String) -> bool:
 ## M4 Task 1: the public Twitch Extension Bits catalog
 ## (RSCustom.GENERIC_EXTENSION_SKUS) works with kevin_channel_extras OFF (the
 ## default), while Kevin's channel-specific triggers stay gated. Reports:
-## - extension_catalog_generic: every catalog SKU has a paid, ungated
-##   (GATE_NONE) entry in extension_effects with no cooldown / age limit, its
+## - extension_catalog_generic: every catalog SKU has a paid entry in
+##   extension_effects gated by its Interactions toggle
+##   (RSCustom.GENERIC_EXTENSION_SKU_GATES: beans / grenades / jumpscare, never
+##   GATE_KEVIN) with no cooldown / age limit, its
 ##   label from the catalog, clean on-stream text (label and banner without
 ##   buy/spend/purchase/donate) and a suggested price of 30-50 Bits;
 ##   jumpscare_woman runs through RSCustom.jumpscare_queue with the abort hook;
 ##   any SKU outside the catalog is gated by GATE_KEVIN; the table's default
 ##   gate is NONE.
-## - extension_sku_extras_off: with the extras off, beans and test_beans spawn
+## - extension_sku_extras_off: with the extras off (and the Jumpscare toggle
+##   on; Beans and Grenades are on by default), beans and test_beans spawn
 ##   bodies, grenades spawns grenades, and two jumpscare_woman purchases (two
 ##   ids) both play, one after the other, through jumpscare_queue. Each run
 ##   credits exactly one "A viewer unleashed <label>!" banner (RSThanks), none
 ##   naming Bits or a paying verb. A duplicate relay event id (beans, and a
 ##   jumpscare) runs nothing and credits nothing (paid_seen, paid_duplicates).
-## - kevin_extras_gated_skus: with the extras off, Kevin's power-ups
-##   ("jumpscare", "A mullion beanz") and channel-point titles keep gate KEVIN
-##   and do nothing (no scare, no banner); Turn Stream Off has no Extension SKU
+## - kevin_extras_gated_skus: with the extras off, Kevin's channel-point titles
+##   keep gate KEVIN; the "jumpscare" and "A mullion beanz" Power-ups are behind
+##   their own toggles (not KEVIN) and, with those off (the default), do
+##   nothing (no scare, no banner); Turn Stream Off has no Extension SKU
 ##   (no key mentions it, and SKU events named after it start no countdown and
 ##   credit nothing).
 func _test_extension_catalog_extras_off() -> void:
@@ -4328,6 +4742,10 @@ func _test_extension_catalog_extras_off() -> void:
 	var extras_default_off: bool = RS.settings.kevin_channel_extras == false
 	RS.settings.kevin_channel_extras = false
 	RS.settings.thanks_enabled = true
+	# jumpscare_woman is behind the Jumpscare toggle (default off): on for the
+	# catalog run, off again for kevin_extras_gated_skus below.
+	var js_toggle_default_off: bool = RS.settings.jumpscare_enabled == false
+	RS.settings.jumpscare_enabled = true
 	t.seconds_override = 0.1
 	var thanks_idle_before: bool = await _thanks_idle()
 
@@ -4341,8 +4759,9 @@ func _test_extension_catalog_extras_off() -> void:
 		if e == null:
 			problems.append("%s: no entry" % sku)
 			continue
-		if e.gate != RSEffects.GATE_NONE or not RSEffects.gate_open(x.gate_for(sku)):
-			problems.append("%s: gated by %s" % [sku, e.gate])
+		var want_gate: StringName = RSCustom.GENERIC_EXTENSION_SKU_GATES.get(sku, &"?")
+		if e.gate != want_gate or e.gate == RSEffects.GATE_KEVIN or not RSEffects.gate_open(x.gate_for(sku)):
+			problems.append("%s: gated by %s (want %s)" % [sku, e.gate, want_gate])
 		if not e.paid or e.cooldown_s != 0.0 or e.max_age_s != 0.0 or e.vetted:
 			problems.append("%s: paid=%s cooldown=%.1f max_age=%.1f vetted=%s" % [sku, e.paid, e.cooldown_s, e.max_age_s, e.vetted])
 		var banner: String = RSThanks.banner_text(RSThanks.KIND_EXTENSION, "", e.label)
@@ -4358,8 +4777,11 @@ func _test_extension_catalog_extras_off() -> void:
 	for key: String in x.keys():
 		if not RSCustom.GENERIC_EXTENSION_SKUS.has(key) and x.gate_for(key) != RSEffects.GATE_KEVIN:
 			problems.append("%s: outside the catalog but not gated KEVIN" % key)
-	_report("extension_catalog_generic", extras_default_off and problems.is_empty(),
-		"extras_default_off=%s skus=%s problems=%s" % [extras_default_off, RSCustom.GENERIC_EXTENSION_SKUS.keys(), problems])
+	if RSCustom.GENERIC_EXTENSION_SKU_GATES.keys() != RSCustom.GENERIC_EXTENSION_SKUS.keys():
+		problems.append("SKU gate table keys %s" % [RSCustom.GENERIC_EXTENSION_SKU_GATES.keys()])
+	_report("extension_catalog_generic", extras_default_off and js_toggle_default_off and problems.is_empty(),
+		"extras_default_off=%s jumpscare_toggle_default_off=%s skus=%s problems=%s" % [extras_default_off, js_toggle_default_off,
+		RSCustom.GENERIC_EXTENSION_SKUS.keys(), problems])
 
 	# --- extension_sku_extras_off ---
 	_begin()
@@ -4431,12 +4853,15 @@ func _test_extension_catalog_extras_off() -> void:
 
 	# --- kevin_extras_gated_skus ---
 	_begin()
+	RS.settings.jumpscare_enabled = false
 	var gate_problems: PackedStringArray = []
 	if c.power_up_effects.default_gate != RSEffects.GATE_KEVIN or c.kevin_reward_effects.default_gate != RSEffects.GATE_KEVIN:
 		gate_problems.append("default gates power_up=%s kevin_reward=%s" % [c.power_up_effects.default_gate, c.kevin_reward_effects.default_gate])
-	for title: String in ["jumpscare", "A mullion beanz"]:
-		if c.power_up_effects.gate_for(title) != RSEffects.GATE_KEVIN or RSEffects.gate_open(c.power_up_effects.gate_for(title)):
-			gate_problems.append("power-up '%s' open" % title)
+	# Own toggles (default off), not KEVIN.
+	var pu_gates := {"jumpscare": RSCustom.GATE_JUMPSCARE, "A mullion beanz": RSCustom.GATE_MULLION_BEANZ_POWER_UP}
+	for title: String in pu_gates:
+		if c.power_up_effects.gate_for(title) != pu_gates[title] or RSEffects.gate_open(c.power_up_effects.gate_for(title)):
+			gate_problems.append("power-up '%s' gate %s (want %s, closed)" % [title, c.power_up_effects.gate_for(title), pu_gates[title]])
 	for title: String in ["Beer Nye!", "smoke chirp", "open browser history", "Impersonate iRadDev"]:
 		if c.kevin_reward_effects.gate_for(title) != RSEffects.GATE_KEVIN or RSEffects.gate_open(c.kevin_reward_effects.gate_for(title)):
 			gate_problems.append("reward '%s' open" % title)

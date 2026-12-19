@@ -45,8 +45,10 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ##     (position + Preview, duration, min Bits), group goal bar (position),
 ##     goal unlock effects, goal unlock thanks.
 ##   2 Media & Chat: Discord invite, custom sounds & videos drawer.
-##   3 Interactions: "Turn Stream Off" Power-up (+ note: OBS settings are in
-##     Advanced), Kevin channel extras.
+##   3 Interactions, three sections (RSConfigHeader captions): Power-ups
+##     ("Turn Stream Off" + note: OBS settings are in Advanced; "A mullion
+##     beanz" and "Jumpscare" side by side), Effects (Beans, Grenades, Fart,
+##     Cheer in two columns), Channel Extras (Kevin channel extras).
 ##   4 Advanced: OBS WebSocket v5 drawer (host, port, password), Toggle Debug View.
 ## Fixed size: the window gets one height before it is first shown
 ## (fit_to_content: CONFIG_WINDOW_HEIGHT, or more only if the tallest tab with
@@ -377,8 +379,12 @@ func start() -> void:
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
-	# Interactions tab (Power-up toggle) and Advanced tab (OBS drawer).
+	# Interactions tab (Turn Stream Off Power-up toggle) and Advanced tab (OBS
+	# drawer).
 	_build_turn_stream_off_controls()
+	# Interactions tab: the Power-ups / Effects / Channel Extras sections (after
+	# the Turn Stream Off toggle exists: it goes first under "Power-ups").
+	_build_interactions_controls()
 	# Start tab, last row.
 	_build_effects_volume_controls()
 	# Media & Chat tab, below the Discord invite.
@@ -1592,12 +1598,9 @@ func _build_turn_stream_off_controls() -> void:
 	gc_obs.add_child(ln_obs_password)
 	load_obs_fields()
 
+	# The Power-up toggle and its note are placed on the Interactions tab, in its
+	# "Power-ups" section, by _build_interactions_controls().
 	var at: int = 0
-	for n: Control in [ck_turn_stream_off_power_up, lb_turn_stream_off_note]:
-		vb_interactions.add_child(n)
-		vb_interactions.move_child(n, at)
-		at += 1
-	at = 0
 	for n: Control in [btn_obs_drawer, gc_obs]:
 		vb_advanced.add_child(n)
 		vb_advanced.move_child(n, at)
@@ -1694,6 +1697,134 @@ func _on_ck_turn_stream_off_power_up_toggled(toggled_on: bool) -> void:
 	RS.settings.turn_stream_off_power_up_enabled = toggled_on
 	RS.mark_settings_dirty()
 	RS.no_obs_ws.sync_turn_stream_off_connection()
+#endregion
+
+
+#region Interactions sections
+# Built in code before fit_to_content() measures the window (start()), so the
+# window is created at its final size and never resized for them. Three
+# sections, each under a caption with the config theme's RSConfigHeader
+# variation (win_config_theme.tres):
+# - Power-ups (each off by default, none a Kevin extra): the "Turn Stream Off"
+#   toggle and its note (_build_turn_stream_off_controls), then "A mullion
+#   beanz" (mullion_beanz_power_up_enabled) and "Jumpscare" (jumpscare_enabled:
+#   the "jumpscare" Power-up AND the jumpscare_woman Extension SKU) in a
+#   two-column grid.
+# - Effects (each on by default, so an upgraded install keeps them): Beans
+#   (beans reward, beans / test_beans SKUs, !b), Grenades (Granades! reward,
+#   grenades SKU), Fart (fart reward, !fart), Cheer (the Cheer! reward), in a
+#   two-column grid.
+# - Channel Extras: the scene's ck_kevin_channel_extras, moved last.
+# The grids keep the tab short enough to fit the window's fixed height with no
+# scrolling (smoke config_tabs). Each toggle writes RS.settings at once and
+# marks it dirty (debounced save), like the other toggles; the RSCustom
+# handlers read the setting when a trigger arrives, so nothing else to sync.
+const INTERACTIONS_POWER_UPS_TITLE := "Power-ups"
+const INTERACTIONS_EFFECTS_TITLE := "Effects"
+const INTERACTIONS_CHANNEL_EXTRAS_TITLE := "Channel Extras"
+var lb_interactions_power_ups: Label
+var lb_interactions_effects: Label
+var lb_interactions_channel_extras: Label
+var gc_interactions_power_ups: GridContainer
+var gc_interactions_effects: GridContainer
+var ck_mullion_beanz_power_up: CheckButton
+var ck_jumpscare: CheckButton
+var ck_beans_effect: CheckButton
+var ck_grenades_effect: CheckButton
+var ck_fart_effect: CheckButton
+var ck_cheer_effect: CheckButton
+
+
+func _build_interactions_controls() -> void:
+	if lb_interactions_power_ups != null:
+		return
+	lb_interactions_power_ups = _interactions_header(&"lb_interactions_power_ups", INTERACTIONS_POWER_UPS_TITLE)
+	lb_interactions_effects = _interactions_header(&"lb_interactions_effects", INTERACTIONS_EFFECTS_TITLE)
+	lb_interactions_channel_extras = _interactions_header(&"lb_interactions_channel_extras", INTERACTIONS_CHANNEL_EXTRAS_TITLE)
+
+	ck_mullion_beanz_power_up = _interactions_toggle(&"ck_mullion_beanz_power_up", "\"%s\"" % RSCustom.MULLION_BEANZ_POWER_UP,
+		"The \"%s\" Power-up (Bits): 11 x 69 fake beans. Off: the Power-up does nothing." % RSCustom.MULLION_BEANZ_POWER_UP,
+		RSCustom.GATE_MULLION_BEANZ_POWER_UP)
+	ck_jumpscare = _interactions_toggle(&"ck_jumpscare", "Jumpscare",
+		"The \"%s\" Power-up and the jumpscare_woman Extension Bits product: a scary face and a scream. Off: both do nothing." % RSCustom.JUMPSCARE_POWER_UP,
+		RSCustom.GATE_JUMPSCARE)
+	ck_beans_effect = _interactions_toggle(&"ck_beans_effect", "Beans",
+		"The \"beans\" channel-point reward, the beans / test_beans Extension Bits products and the !b chat command.",
+		RSCustom.GATE_BEANS)
+	ck_grenades_effect = _interactions_toggle(&"ck_grenades_effect", "Grenades",
+		"The \"Granades!\" channel-point reward and the grenades Extension Bits product.",
+		RSCustom.GATE_GRENADES)
+	ck_fart_effect = _interactions_toggle(&"ck_fart_effect", "Fart",
+		"The \"fart\" channel-point reward and the !fart chat command.",
+		RSCustom.GATE_FART)
+	ck_cheer_effect = _interactions_toggle(&"ck_cheer_effect", "Cheer",
+		"The Cheer! channel-point reward (applause and cheerleaders).",
+		RSCustom.GATE_CHEER)
+
+	gc_interactions_power_ups = _interactions_grid(&"gc_interactions_power_ups", [ck_mullion_beanz_power_up, ck_jumpscare])
+	gc_interactions_effects = _interactions_grid(&"gc_interactions_effects",
+		[ck_beans_effect, ck_grenades_effect, ck_fart_effect, ck_cheer_effect])
+
+	var rows: Array[Control] = [lb_interactions_power_ups]
+	if ck_turn_stream_off_power_up != null:
+		rows.append(ck_turn_stream_off_power_up)
+		rows.append(lb_turn_stream_off_note)
+	rows.append_array([gc_interactions_power_ups, lb_interactions_effects, gc_interactions_effects,
+		lb_interactions_channel_extras, ck_kevin_channel_extras])
+	var at: int = 0
+	for n: Control in rows:
+		if n.get_parent() == null:
+			vb_interactions.add_child(n)
+		vb_interactions.move_child(n, at)
+		at += 1
+
+
+func _interactions_header(node_name: StringName, text: String) -> Label:
+	var lb := Label.new()
+	lb.name = node_name
+	lb.text = text
+	lb.theme_type_variation = &"RSConfigHeader"
+	return lb
+
+
+## A section toggle bound to the RS.settings bool `key`.
+func _interactions_toggle(node_name: StringName, text: String, tooltip: String, key: StringName) -> CheckButton:
+	var ck := CheckButton.new()
+	ck.name = node_name
+	ck.text = text
+	ck.tooltip_text = tooltip
+	ck.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ck.set_pressed_no_signal(RS.settings.get(key) == true)
+	ck.toggled.connect(_on_interactions_toggle.bind(key))
+	return ck
+
+
+func _interactions_grid(node_name: StringName, items: Array) -> GridContainer:
+	var gc := GridContainer.new()
+	gc.name = node_name
+	gc.columns = 2
+	gc.add_theme_constant_override(&"h_separation", 8)
+	gc.add_theme_constant_override(&"v_separation", 8)
+	for n: Control in items:
+		gc.add_child(n)
+	return gc
+
+
+func _on_interactions_toggle(toggled_on: bool, key: StringName) -> void:
+	RS.settings.set(key, toggled_on)
+	RS.mark_settings_dirty()
+
+
+## The section toggles by RS.settings key (smoke test).
+func interactions_toggles() -> Dictionary:
+	return {
+		RSCustom.GATE_MULLION_BEANZ_POWER_UP: ck_mullion_beanz_power_up,
+		RSCustom.GATE_JUMPSCARE: ck_jumpscare,
+		RSCustom.GATE_BEANS: ck_beans_effect,
+		RSCustom.GATE_GRENADES: ck_grenades_effect,
+		RSCustom.GATE_FART: ck_fart_effect,
+		RSCustom.GATE_CHEER: ck_cheer_effect,
+	}
 #endregion
 
 

@@ -8,7 +8,9 @@ static var _log: TwitchLogger = TwitchLogger.new(&"RSCheer")
 
 # "Cheer!" channel-point reward (see cheer): applause plus five cheerleaders that
 # rise from the bottom edge, bounce, and drop away when the applause ends.
-# Generic (not behind kevin_channel_extras). The reward title is
+# Generic (not behind kevin_channel_extras); behind the config window's
+# Interactions "Cheer" toggle (RSSettings.cheer_effect_enabled, default on,
+# checked in RSCustom.on_channel_points_redeemed). The reward title is
 # RS.settings.cheer_reward_title, falling back to CHEER_REWARD_TITLE when empty.
 const CHEER_REWARD_TITLE := "Cheer!"
 const CHEER_DIR := "res://local_res/cheer/"

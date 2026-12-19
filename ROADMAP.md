@@ -87,7 +87,7 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   names / alerts toggles, Effects volume), Widgets & Banners (slots, roulette,
   thanks banner, goal bar, goal unlock), Media & Chat (Discord invite, custom
   sounds & videos drawer), Interactions (Turn Stream Off Power-up, Kevin
-  channel extras; beans are not split out of Kevin extras, deferred) and
+  channel extras; split into sections by `feat/interactions-toggles`, below) and
   Advanced (OBS WebSocket v5 drawer, Toggle Debug View; kept short so opt-in
   diagnostics can go there later). Each tab is its own scroll area; only an
   open drawer can make a tab scroll, and switching tabs or opening a drawer
@@ -124,6 +124,32 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   the overlay untouched). Measured at runtime on official Godot 4.6.1:
   728 x 573 (height locked at 573, `min_size.x` the fitted 728). Needs a look
   by eye on Windows and Wayland.
+  Interactions toggles (`feat/interactions-toggles`): the Interactions tab is
+  three sections under `RSConfigHeader` captions. **Power-ups** (each off by
+  default, none a Kevin extra): "Turn Stream Off" (unchanged), "A mullion
+  beanz" (`mullion_beanz_power_up_enabled`) and Jumpscare
+  (`jumpscare_enabled`: the `jumpscare` Power-up and the `jumpscare_woman`
+  Extension SKU together), both pulled out of `kevin_channel_extras`.
+  **Effects** (each on by default, so upgraded installs keep them): Beans
+  (`beans_effect_enabled`: `beans` reward, `beans` / `test_beans` SKUs,
+  `!b`), Grenades (`grenades_effect_enabled`: `Granades!` reward, `grenades`
+  SKU), Fart (`fart_effect_enabled`: `fart` reward, `!fart`), Cheer
+  (`cheer_effect_enabled`: the Cheer! reward). **Channel Extras**: Kevin
+  channel extras, otherwise unchanged. Rewards, Power-ups and SKUs are gated
+  through their `RSEffects` entry gate, `!b` / `!fart` at call time
+  (`RSCustom.chat_beans` / `chat_fart`). New keys with defaults, no
+  migration and no new upgrade fixture: an old `settings.tres` (even with
+  `kevin_channel_extras = true`) loads the two Power-ups off, so Kevin turns
+  "A mullion beanz" and Jumpscare on once after updating, and the
+  `jumpscare_woman` SKU, which was on for everyone, is now off until the
+  streamer turns Jumpscare on. The toggles sit in two-column grids so the tab
+  fits the fixed 728 x 573 window with no scrolling (estimated from the rows,
+  not measured: no Godot run here). Theme review notes: `RSConfigHeader` is
+  used for the captions; the disabled button, tab and primary button styles
+  are solid colours pre-blended over their surface (no alpha). Smoke
+  `config_interactions_sections`, `settings_interactions_defaults`,
+  `interactions_toggle_*` (six); upgrade `interactions_toggles_default`,
+  `interactions_toggles_saved`. Not run yet; needs a look by eye.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
   Turn Stream Off (opt-in `Turn Stream Off` Power-up only, a premium Bits
@@ -143,7 +169,8 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   `extension` event through the overlay relay. A test product (`test_beans`)
   is "In Development". It has not gone through Hosted Test, Review or Release.
   The overlay's public Bits catalog (`beans`, `test_beans`, `grenades`,
-  `jumpscare_woman`; M4 Task 1) works with `kevin_channel_extras` off; the
+  `jumpscare_woman`; M4 Task 1) works with `kevin_channel_extras` off (each
+  SKU behind its Interactions toggle; `jumpscare_woman` is off by default); the
   other catalog products still have to be created in the developer console.
 
 Shipped (merged to `main`):
@@ -279,8 +306,9 @@ viewer clicks a redeem in the Twitch Extension (panel under the stream)
 - Effects run on the streamer's PC. Only trigger events go over the network,
   which keeps hosting cheap.
 - Current extension redeems: the generic Bits catalog (`beans` /
-  `test_beans`, `grenades`, `jumpscare_woman`), on for everyone (not behind
-  `kevin_channel_extras`). See M4.
+  `test_beans`, `grenades`, `jumpscare_woman`), not behind
+  `kevin_channel_extras`; each behind its Interactions toggle (Beans and
+  Grenades on by default, Jumpscare off). See M4.
 - Slots and roulette: a chatter's spin is decided and paid in nivek, which
   pushes a `slots` / `roulette` event through the relay; the overlay only
   shows the result.
@@ -412,7 +440,9 @@ Kevin channel extras.
 - Still on for everyone: `!add_me`, `!discord`, `!knock`, `!whostream`, `!d`,
   `!quack`, `!beginning`, `!yippee`, `!fart`, `!twist_it`, `!b [n]`, `!n`,
   `!shake`, `!snow` (the snow), `!laser`, `!nuke`, `!zeroG`, `!g`, the generic
-  rewards and the Extension Bits catalog.
+  rewards and the Extension Bits catalog (since `feat/interactions-toggles`
+  `!b`, `!fart`, the `beans` / `Granades!` / `fart` / Cheer! rewards and the
+  catalog SKUs are behind Interactions toggles, Effects on by default).
 - #78 lows: `RSCustomMediaPlayer` drops a video that plays but shows no
   decoded frame within 30 frames (outside headless; `require_video_frame`) as
   failed, like one that never starts; the config window ignores a custom media
@@ -549,8 +579,11 @@ Work items:
   SKU is paid (`paid_seen` dedupe by Bits transaction id, no cooldown or age
   skip), credited through `RSThanks` ("A viewer unleashed <label>!", no
   buy/spend/purchase/donate wording, no Bits amount), and scares go through
-  the paid jumpscare queue. Turn Stream Off stays Power-up only (no SKU);
-  Kevin's power-ups stay behind the extras.
+  the paid jumpscare queue. Turn Stream Off stays Power-up only (no SKU).
+  Since `feat/interactions-toggles` each SKU is behind its Interactions toggle
+  (`jumpscare_woman` with the `jumpscare` Power-up on Jumpscare, default off)
+  and the `A mullion beanz` / `jumpscare` Power-ups have their own toggles
+  instead of the extras.
 
   | SKU | Effect | Banner label | Suggested Bits |
   |---|---|---|---|
