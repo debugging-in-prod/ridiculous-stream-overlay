@@ -138,6 +138,7 @@ Twitch API call.
 | `smoke chirp` **[extras]** | `play_smoke_chirp_sound` | Plays `local_res/smoke-detector-chirp.ogg` | yes, `sfx_commands` (`reward_smoke_chirp`) | same |
 | `fart` | `play_fart` | Plays a random file from `local_res/farts/` | yes, `sfx_commands` (`reward_fart`) | same |
 | `Cheer!` (configurable: `cheer_reward_title` in `settings.tres`; empty or unset means the default `Cheer!`, `RSCustom.CHEER_REWARD_TITLE`) | `RSCheer.cheer` (forwarded by `RSCustom.cheer`) | Plays `local_res/cheer/applause.mp3` (player `sfx_cheer`, Effects bus via `RSSfx`, 0 dB) and shows five cheerleaders (`local_res/cheer/cheer_girl_*.png`, x from `layout.json`) on CanvasLayer 101 at the bottom of the screen. They rise from below the edge, bounce independently (random height, period, phase) and drop away when the applause ends (~5 s, from the stream length). The group is centered and scaled down to fit narrow screens. Click-through. A redemption during a run is queued (one at most) and plays afterwards; further ones are dropped and logged. | yes, `reward_cheer` | same |
+| exactly the name of a custom media item (M5; config window "Custom sounds & videos") | `RSCustomMediaPlayer.play_reward` (only when no built-in, Cheer! or open Kevin title matched) | Plays the streamer's own sound (Effects bus) or `.ogv` video (overlay layer, aspect-fit) from `user://custom_media/`; a missing or damaged file plays nothing (warning line) | yes, `custom_media_playback` | same |
 | any other title | none | Ignored silently | n/a | |
 
 ### 2b. Other EventSub notifications
@@ -346,6 +347,7 @@ The thanks Preview button is disabled until the overlay is started.
 | Slot machine widget toggle (`ck_slots_widget`) | `_on_ck_slots_widget_toggled` → `RSSettings.slots_widget_enabled` (default on) | Shows or hides the slots widget for relay `slots` spins. Off only hides the animation; spins are still settled by nivek, deduped and the cursor advances. | yes, `slots_disabled` | same |
 | Roulette wheel widget toggle (`ck_roulette_widget`, in the scene right under the slots toggle, so it is measured before the window is first shown) | `_on_ck_roulette_widget_toggled` → `RSSettings.roulette_widget_enabled` (default on; an older `settings.tres` without the key loads it on) → `RSRoulette.apply_settings` | Off hides a running wheel at once and skips new `roulette` spins (still deduped; the cursor advances). | yes, `roulette_disabled`; upgrade `roulette_widget_default` | same |
 | Effects volume slider (row `hb_effects_volume` built in code under the goal unlock toggles: caption "Effects volume", `sl_effects_volume` 0..100 %, readout `lb_effects_volume_value` with a fixed width) | `_on_sl_effects_volume_changed` → `RSSettings.effects_volume_percent` (default 100; an older `settings.tres` without the key loads 100) → `RSSfx.set_effects_volume`, applied at boot from `RSMain._ready` | Scales the **Effects** bus live (linear amplitude: 50 % ≈ -6 dB; 0 % mutes the bus). Every sound is on one of two buses (`default_bus_layout.tres`, also created at runtime by `RSSfx.ensure_buses`). **Notifications** (never scaled): chat message (`pnl_chat` `chat_msg`), chat notification burst (`msg_notification` `sfx`), notifications panel (`sfx_notif`), follow / raid / sub alert (`sfx/event_alert`). **Effects**: everything else (rewards, beans and names, physics / grenade / nuke, jumpscare, quack, `!d` / `!discord`, Cheer!, slots, roulette, wheel, alert overlay, Beer Nye's video, config sound previews). New players default to Effects (RSMain hooks `SceneTree.node_added`). TTS skips the buses, so `RSCustom.speak_tts` passes the slider % as the `tts_speak` volume (was 100) and speaks nothing at 0 %. Per-sound loudness (e.g. the slots' -8 dB) is unchanged. Saved by the debounced autosave like the toggles; the window keeps its size. | yes, `effects_volume_config`, `effects_volume_tts`, `audio_buses`; upgrade `effects_volume_default`, `effects_volume_saved`, `restart_effects_volume` | TTS volume scale differs per platform (Linux speech-dispatcher maps 0..100 to -100..100; Windows SAPI and macOS take it as 0..100) |
+| Custom sounds & videos drawer (`btn_custom_media_drawer` "+ Custom sounds & videos", right below the OBS drawer; body `vb_custom_media`: checkbox `ck_custom_media_agree` "I won't breach copyright" + the agreement text, name field `ln_custom_media_name`, "Add sound" / "Add video", status `lb_custom_media_status`, formats note + ffmpeg command `ln_custom_media_ffmpeg`, the reward note, item rows with Preview / Remove) | `_build_custom_media_controls`, `open_custom_media_picker` → `FileDialog` (`ACCESS_FILESYSTEM`, open one file, OS dialog where available) → `import_custom_media` → `RS.custom_media.import_file`; `remove_custom_media`; `preview_custom_media` → `RS.custom_media_player.play_entry` | Collapsed by default and on every hide; opens inside the scroll area, built before `fit_to_content`, so the window never resizes (adding / removing items too). Add buttons disabled with the gate hint until the agreement is ticked (`RSSettings.custom_media_copyright_agreed`, debounced save). Picked files are copied into `user://custom_media/` and the settings saved; the status line shows the result (green) or the reason it failed (red, e.g. the ffmpeg command or a failed save). Preview: sounds at once, videos once the overlay is started. Remove stops it and deletes the copy, never the original. See "Custom media (M5)" below. | yes, `config_custom_media_drawer` (gate, filters, dialog access, add / refuse / remove, no resize), `custom_media_persist_failure`, `custom_media_playback`; the real file dialog: no (manual) | Linux: the OS dialog needs the XDG desktop portal, else Godot's own dialog. Windows: an item is stopped before its copy is deleted (an open file can't be deleted) |
 | Kevin channel extras toggle | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing or unreadable. | yes, `settings_autosave` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | Toggle Debug View | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
@@ -702,6 +704,18 @@ behind it (a browser, a video).
      clunks are not aligned to anything here). Gone after ~6-7.5 s. Looks
      the same on Windows and Linux; clicks pass through. Unticking "Roulette
      wheel widget" hides a running wheel at once.
+   - [ ] Custom sounds & videos (M5): open the drawer; "Add sound" / "Add
+     video" are greyed out with the hint until "I won't breach copyright" is
+     ticked; the window does not change size when the drawer opens, closes or
+     the list grows. "Add sound" opens the OS file dialog (Windows; Linux with
+     the desktop portal, else Godot's dialog) showing only `.wav/.ogg/.mp3`;
+     "Add video" only `.ogv`. Added items appear with Preview / Remove; Preview
+     plays a sound at the Effects volume (move the slider: it follows) and,
+     after Start, a video centered and scaled to fit the overlay (aspect kept,
+     click-through, gone when it ends). A channel-point reward named exactly
+     like an item plays it. Remove deletes the copy in the data folder's
+     `custom_media/` (not the original). An `.mp4` shows the ffmpeg command in
+     red. Check on Windows and Wayland.
 
 ## Turn Stream Off (OBS)
 
@@ -761,12 +775,55 @@ says buy, spend, purchase or donate about Bits.
   and is saved once with the new key (`settings_turn_stream_off_migration`,
   `upgrade_turn_stream_off`).
 
-## Custom media (M5, local store; no UI yet)
+## Custom media (M5)
 
-Foundation for streamers' own sounds and videos (`classes/RSCustomMedia.gd`,
-no `class_name`; `RS.custom_media` is bound to `RS.settings` and saves
-through `RS.save_settings()` after each import or remove). The config window
-UI and effect playback come in M5 Task 2, so nothing is user-visible yet.
+Streamers' own sounds and videos. Store: `classes/RSCustomMedia.gd` (no
+`class_name`; `RS.custom_media` is bound to `RS.settings` and saves through
+`RS.save_settings()` after each import or remove). Playback:
+`classes/RSCustomMediaPlayer.gd` (no `class_name`; `RS.custom_media_player`,
+created under Modules at launch; it opens no connection and receives no
+events). UI: the "Custom sounds & videos" drawer in the config window.
+
+- **Config window drawer** ("+ Custom sounds & videos", right below the OBS
+  drawer). Collapsed by default and again whenever the window hides; it opens
+  inside the scroll area, so the window is never resized (opening, closing,
+  adding and removing items included; `config_custom_media_drawer`,
+  `config_shown_once`). Inside:
+  - the copyright agreement checkbox "I won't breach copyright" with the full
+    agreement text under it (`custom_media_copyright_agreed`, default off; a
+    toggle like the others, saved by the debounced autosave);
+  - an optional name field (blank = the file name; the name is also the
+    channel-point reward title that plays it);
+  - "Add sound" (`.wav` / `.ogg` / `.mp3`) and "Add video" (`.ogv`): a file
+    dialog on the whole file system (the OS dialog where Godot has one).
+    Both are disabled, and the status line says why, until the agreement is
+    ticked;
+  - a status line: green after an add / remove / preview, red with the reason
+    when one fails (unsupported file with the ffmpeg command, damaged file,
+    failed settings save, ...);
+  - the formats note and the ffmpeg command in a selectable read-only field:
+    `ffmpeg -i input.mp4 -q:v 6 -q:a 6 -g:v 64 output.ogv`;
+  - one row per item: name (kind, or "can't play" with the reason in the
+    tooltip), **Preview** (plays it now; a video only once the overlay is
+    started, since the overlay draws nothing before Start) and **Remove**
+    (stops it, removes it from the list, deletes its copy; the original file
+    is never touched).
+- **Playback.** Sounds play on the Effects bus, so the "Effects volume"
+  slider scales them; each player is freed when it finishes (at most 8 at
+  once). Videos play on their own overlay layer (CanvasLayer 100, under the
+  jumpscare) in a full-screen AspectRatioContainer: scaled to fit, aspect kept,
+  centered; one video at a time (a new one replaces it); hidden and its stream
+  dropped when it finishes. Everything ignores the mouse, so click-through is
+  unchanged (`custom_media_playback`).
+- **Triggers.** A channel-point reward titled exactly like an item plays it
+  (exact, case-sensitive). Built-in reward titles win; the Cheer! title and
+  Kevin's titles (with the extras on) too. Generic, not a Kevin extra, not
+  paid (no thanks banner). In code: `RS.custom_media_player.play_by_name("Honk")`
+  or `play(id)`.
+- **Fallback.** A missing, empty, hand-edited or undecodable file is refused
+  up front (Preview shows why in red; a reward does nothing and logs a
+  warning line); a video that doesn't start playing within 1.5 s is hidden and
+  freed again. No error is raised either way.
 
 - **Local only.** Files are copied into `user://custom_media/` on the
   streamer's PC and played from there; nothing is uploaded or hosted. The
@@ -795,8 +852,16 @@ UI and effect playback come in M5 Task 2, so nothing is user-visible yet.
 - **Loaders** (Godot 4.6 runtime loaders, no import step):
   `AudioStreamWAV.load_from_file`, `AudioStreamOggVorbis.load_from_file`,
   `AudioStreamMP3.load_from_file`, and a `VideoStreamTheora` whose `file` is
-  the copy in the media folder (`custom_media_formats_load`). Each import is
-  test-decoded once; a file Godot can't decode is removed again.
+  the copy in the media folder (`custom_media_formats_load`). Audio is
+  decoded at import (a file Godot can't decode is removed again); video is
+  only header-checked (Ogg + Theora header), because Theora frames decode only
+  in a playing VideoStreamPlayer. A video with a good header and damaged
+  frames is caught by the player instead (see Fallback).
+- **Failed saves** (#77 low). When saving the settings after an import or
+  remove fails (e.g. settings saves are blocked), the change is rolled back:
+  the import's copy is deleted, a removed entry comes back with its file, and
+  the result is an error (`save_failed`) that the drawer shows in red; it is
+  never reported as done (`custom_media_persist_failure`).
 - **Platform**: same on Linux and Windows (paths through
   `ProjectSettings.globalize_path`, case-insensitive collision check, Windows
   reserved names avoided).

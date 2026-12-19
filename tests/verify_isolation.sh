@@ -363,7 +363,8 @@ if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
 # kevin_channel_extras off, Kevin's extras gated, the #75 marker fix, the M5
-# local custom media store and the #76 marker retry.
+# local custom media store, UI and playback (+ #77 save failure), the #76
+# marker retry, and the config window never resized while shown.
 require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE extension_catalog_generic OK' \
 	'^SMOKE extension_sku_extras_off OK' \
@@ -375,6 +376,10 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE custom_media_unsupported_ffmpeg_hint OK' \
 	'^SMOKE custom_media_path_guard OK' \
 	'^SMOKE custom_media_persist_remove OK' \
+	'^SMOKE config_custom_media_drawer OK' \
+	'^SMOKE custom_media_persist_failure OK' \
+	'^SMOKE custom_media_playback OK' \
+	'^SMOKE config_shown_once OK resized_while_shown=\[\]' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
 

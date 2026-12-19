@@ -15,6 +15,21 @@
 ## the ffmpeg command that converts it (UNSUPPORTED_HINT). Imports are refused
 ## until RSSettings.custom_media_copyright_agreed is true.
 ##
+## Import check depth (#77 low): audio is decoded at import (load_audio_file
+## must return a stream with a length > 0); video is only header-checked (an
+## Ogg page with a Theora identification header, header_problem). Godot 4.6
+## decodes Theora frames only inside a VideoStreamPlayer that is in the tree
+## and playing, which import_file (synchronous, no scene) can't do. So a .ogv
+## with a good header and damaged frames is accepted here, and the runtime
+## player (RSCustomMediaPlayer.gd) is what notices it: it hides and frees the
+## video cleanly when it doesn't start playing, with no error.
+##
+## Saving (#77 low): after an import or remove the registry is saved through
+## `persist` (RS.save_settings). When that returns an Error the change is
+## rolled back in memory (import: the copy is deleted; remove: the file is
+## kept) and the result is {ok: false, code: save_failed}, so a caller never
+## sees ok: true for a change that is not on disk.
+##
 ## No class_name on purpose (RSBoot's class cache check stays untouched):
 ##   const RSCustomMedia := preload("res://classes/RSCustomMedia.gd")
 ##   var store := RSCustomMedia.new()          # bound to RS.settings
@@ -69,6 +84,8 @@ const E_COPY_FAILED := &"copy_failed"
 const E_DECODE_FAILED := &"decode_failed"
 const E_NOT_FOUND := &"not_found"
 const E_BAD_ENTRY := &"bad_entry"
+## `persist` (RS.save_settings) returned an Error; the change was rolled back.
+const E_SAVE_FAILED := &"save_failed"
 
 ## Settings holding the agreement flag and the registry. Null = RS.settings at
 ## call time (RS replaces its settings object when it loads them).
@@ -76,7 +93,9 @@ var settings: RSSettings
 ## Media folder. Tests use a throwaway one; the app uses DEFAULT_ROOT.
 var root: String = DEFAULT_ROOT
 ## Called with no arguments after the registry changed (import, remove), so the
-## owner can save it. RS.custom_media calls RS.save_settings().
+## owner can save it. RS.custom_media calls RS.save_settings(). May return an
+## Error: anything but OK (or null / no return value) counts as a failed save
+## and rolls the change back (see the top of this file).
 var persist: Callable
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSCustomMedia")
@@ -100,6 +119,17 @@ func list_entries() -> Array[Dictionary]:
 	for e: Dictionary in _settings().custom_media_entries:
 		out.append(e.duplicate())
 	return out
+
+
+## The first stored entry whose display name is exactly `media_name`
+## (case-sensitive, like channel-point reward titles), a copy, or {}.
+func find_entry_by_name(media_name: String) -> Dictionary:
+	if media_name.is_empty():
+		return {}
+	for e: Dictionary in _settings().custom_media_entries:
+		if str(e.get("name", "")) == media_name:
+			return e.duplicate()
+	return {}
 
 
 ## The stored entry with this id (a copy), or {}.
@@ -186,7 +216,10 @@ func _root_dir() -> String:
 ## Refused (nothing copied, registry unchanged) when: the copyright agreement
 ## is not confirmed, the extension is not .wav/.ogg/.mp3/.ogv, the path is
 ## relative or contains "..", the file is missing, empty, too large, or does
-## not look like its extension says, or Godot can't decode the copy.
+## not look like its extension says, Godot can't decode the copy (audio;
+## video is header-checked only, see the top of this file), or saving the
+## registry fails (code save_failed: the copy is deleted again, the registry is
+## as before).
 func import_file(source_path: String, display_name: String = "") -> Dictionary:
 	if not _settings().custom_media_copyright_agreed:
 		return _fail(E_NOT_AGREED, "Confirm that you own this media or have permission to use it (the copyright agreement) before adding it.")
@@ -235,10 +268,18 @@ func import_file(source_path: String, display_name: String = "") -> Dictionary:
 		"kind": kind,
 		"file": file,
 	}
-	var entries: Array[Dictionary] = _settings().custom_media_entries.duplicate()
+	var before: Array[Dictionary] = _settings().custom_media_entries
+	var entries: Array[Dictionary] = before.duplicate()
 	entries.append(entry)
 	_settings().custom_media_entries = entries
-	_persist()
+	var save_err := _persist()
+	if save_err != OK:
+		# Not on disk: undo in memory and drop the copy, so a later good save
+		# can't write an entry the user was told failed.
+		_settings().custom_media_entries = before
+		_remove_file(dest)
+		_log.w("Custom media: settings could not be saved (error %d); '%s' was not added" % [save_err, file])
+		return _fail(E_SAVE_FAILED, "The settings could not be saved (error %d), so %s was not added. Try again; if it keeps failing, check the warning at the top of this window." % [save_err, src.get_file()])
 	_log.i("Custom media: added %s '%s'" % [kind, file])
 	return {"ok": true, "code": &"", "error": "", "entry": entry.duplicate()}
 
@@ -302,7 +343,14 @@ static func _contains(hay: PackedByteArray, needle: PackedByteArray) -> bool:
 # ============================== remove ========================================
 ## Removes the entry with this id and deletes its file. An entry whose file
 ## name is unsafe (hand-edited settings) is dropped from the registry and no
-## file is touched. Returns {"ok", "code", "error", "entry"}.
+## file is touched. Returns {"ok", "code", "error", "entry"} (+ "warning" when
+## the entry is gone but its file could not be deleted).
+## Order: the registry without the entry is saved first, and the file is only
+## deleted once that save worked. A failed save (code save_failed) puts the
+## entry back in memory and leaves the file, so entry and file stay together.
+## A file that can't be deleted after a good save (Windows: still open
+## somewhere) stays in the folder as an orphan: harmless, never played, and
+## new imports pick another name (_unique_file_name).
 func remove_entry(id: String) -> Dictionary:
 	var entries: Array[Dictionary] = _settings().custom_media_entries
 	var idx := -1
@@ -314,23 +362,28 @@ func remove_entry(id: String) -> Dictionary:
 		return _fail(E_NOT_FOUND, "No media with that id.")
 	var entry: Dictionary = entries[idx]
 	var path := absolute_path(entry)
-	if not path.is_empty() and FileAccess.file_exists(path):
-		# Only files no other entry uses (an entry is never duplicated by
-		# import, but settings.tres can be hand-edited).
-		var shared := false
-		for i in entries.size():
-			if i != idx and str(entries[i].get("file", "")) == str(entry.get("file", "")):
-				shared = true
-		if not shared:
-			_remove_file(path)
-			if FileAccess.file_exists(path):
-				return _fail(E_COPY_FAILED, "Could not delete the file: %s" % path.get_file())
+	# Only files no other entry uses (an entry is never duplicated by import,
+	# but settings.tres can be hand-edited).
+	var shared := false
+	for i in entries.size():
+		if i != idx and str(entries[i].get("file", "")) == str(entry.get("file", "")):
+			shared = true
 	var kept: Array[Dictionary] = entries.duplicate()
 	kept.remove_at(idx)
 	_settings().custom_media_entries = kept
-	_persist()
+	var save_err := _persist()
+	if save_err != OK:
+		_settings().custom_media_entries = entries
+		_log.w("Custom media: settings could not be saved (error %d); '%s' was not removed" % [save_err, str(entry.get("name", "?"))])
+		return _fail(E_SAVE_FAILED, "The settings could not be saved (error %d), so '%s' was not removed. Try again; if it keeps failing, check the warning at the top of this window." % [save_err, str(entry.get("name", "?"))])
+	var result := {"ok": true, "code": &"", "error": "", "entry": entry.duplicate()}
+	if not shared and not path.is_empty() and FileAccess.file_exists(path):
+		_remove_file(path)
+		if FileAccess.file_exists(path):
+			result["warning"] = "Removed from the list, but the file could not be deleted (it may still be open): %s" % path.get_file()
+			_log.w("Custom media: %s" % result["warning"])
 	_log.i("Custom media: removed '%s'" % (path.get_file() if not path.is_empty() else "<unsafe entry>"))
-	return {"ok": true, "code": &"", "error": "", "entry": entry.duplicate()}
+	return result
 
 
 # ============================== loaders =======================================
@@ -379,8 +432,10 @@ static func load_audio_file(path: String) -> AudioStream:
 	return stream
 
 
-## A VideoStreamTheora pointing at the file (Theora decodes when a
-## VideoStreamPlayer plays it). header_problem() is the format check.
+## A VideoStreamTheora pointing at the file. Video is header-checked only
+## (header_problem: Ogg + Theora identification header); frames are decoded
+## when a VideoStreamPlayer in the tree plays it, so a damaged body is only
+## found then (RSCustomMediaPlayer hides and frees a video that doesn't start).
 static func load_video_file(path: String) -> VideoStreamTheora:
 	if path.get_extension().to_lower() != "ogv" or not header_problem(path, "ogv").is_empty():
 		return null
@@ -479,9 +534,19 @@ static func _remove_file(path: String) -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 
-func _persist() -> void:
-	if persist.is_valid():
-		persist.call()
+## Saves through `persist`. OK when there is nothing to call, or it returned OK
+## or nothing (null); otherwise the Error it returned (a non-Error value counts
+## as FAILED).
+func _persist() -> Error:
+	if not persist.is_valid():
+		return OK
+	var r: Variant = persist.call()
+	if typeof(r) == TYPE_NIL:
+		return OK
+	if typeof(r) == TYPE_INT:
+		var code: int = r
+		return code as Error
+	return FAILED
 
 
 static func _fail(code: StringName, message: String) -> Dictionary:
