@@ -142,12 +142,18 @@ that removes the need for users to bring their own Twitch client ID/secret.
   chat-through-nivek design)") and is not to be restored.
 - Deferred concern: overlay traffic plus peanutbudderbot command traffic
   could be heavy on nivek. Kevin will deal with load when we get there.
-- Open questions: which Twitch events (EventSub, chat) move to the relay and
-  their event shape; how the streamer signs in through nivek (browser consent
-  stays with the streamer); what replaces "Connect with Twitcher" in the
-  config window; migrating the saved Twitch credentials and sign-in without
-  losing settings (upgrade test); what `RS.cheer_source()` falls back to
-  without a relay token.
+- Requirement: an existing `settings.tres` loads with every other setting
+  unchanged and passes `tests/run_upgrade.sh` plus a new upgrade fixture;
+  renamed keys go in `RSSettings.LEGACY_RENAMED_KEYS`; credential values are
+  never printed or logged.
+- Open questions: the relay event shape and ordering for each Twitch event
+  and for chat, and which events (if any) stay local; how the streamer signs
+  in through nivek (browser consent stays with the streamer); what replaces
+  "Connect with Twitcher" in the config window; what `RS.cheer_source()`
+  falls back to without a relay token.
+- Open question for Kevin (his call): after the switch, are the saved client
+  ID and secret, `broadcaster_id` and the Twitcher OAuth files kept, ignored
+  or deleted?
 
 ### M1: Stable everywhere
 
