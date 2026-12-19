@@ -3320,8 +3320,9 @@ func _test_config_warning_band() -> void:
 
 ## The band under the config window's title bar, drawn as at 44d70fa: the
 ## config panel and its scroll container have no "panel" style override, so they
-## draw the main theme's own styles (ui/ridiculous_stream_main.theme, top border
-## and rounded top corners included; PR #51's flat-top copies are gone);
+## draw the theme's own styles (the config window's win_config_theme.tres, or
+## ui/ridiculous_stream_main.theme where it has none; PR #51's flat-top copies
+## are gone);
 ## pnl_config starts at y 0 and spans the window; scr sits right under the
 ## panel style's top margin and the margin container keeps its 16 px top margin,
 ## so the first row is where it was. Headless (embedded window) this can't show
@@ -3335,7 +3336,8 @@ func _test_config_top_edge() -> void:
 	var mrg := wc.get_node(^"pnl_config/scr/mrg") as MarginContainer
 	var no_override: bool = not pnl.has_theme_stylebox_override(&"panel") \
 		and not scr.has_theme_stylebox_override(&"panel")
-	var theme: Theme = RS.theme
+	# The config window's own theme (win_config_theme.tres) when it has one.
+	var theme: Theme = wc.theme if wc.theme != null else RS.theme
 	var theme_pnl: StyleBox = theme.get_stylebox(&"panel", &"PanelContainer") \
 		if theme != null and theme.has_stylebox(&"panel", &"PanelContainer") else null
 	var theme_scr: StyleBox = theme.get_stylebox(&"panel", &"ScrollContainer") \
@@ -3538,11 +3540,13 @@ func _test_config_twitch_channel_tooltip() -> void:
 
 ## config_height_lock: the config window's height is locked to its fitted
 ## height (min_size.y == max_size.y == size.y, set before it was shown) while
-## the width stays free (max_size.x far beyond the window, min_size.x the
-## scene's): set wider (as a user's drag does) it takes the new width with the
+## the width can grow (max_size.x far beyond the window) but not shrink below
+## the fitted width (min_size.x, set by lock_height, so the tab bar is never
+## clipped): set wider (as a user's drag does) it takes the new width with the
 ## same height and the tab gaps follow (still even, wider than before, no
 ## horizontal scrollbar); a taller or shorter size is clamped back to the
-## locked height; set back to the original size it lays out as before. Runs
+## locked height; a narrower one back to min_size.x with the tab gaps still
+## even; set back to the original size it lays out as before. Runs
 ## after config_shown_once, which found no shown resize up to there
 ## (resized_while_shown=[] is re-checked here).
 func _test_config_height_lock() -> void:
@@ -3555,7 +3559,7 @@ func _test_config_height_lock() -> void:
 	if not never_resized:
 		bad.append("resized_while_shown=%s" % [_config_resized_shown])
 	var lock_ok: bool = wc.visible and wc.min_size.y == size0.y and wc.max_size.y == size0.y \
-		and wc.max_size.x > size0.x * 2 and wc.min_size.x <= size0.x and wc.is_height_locked()
+		and wc.max_size.x > size0.x * 2 and wc.min_size.x <= size0.x and wc.min_size.x > 420 and wc.is_height_locked()
 	if not lock_ok:
 		bad.append("limits min %s max %s size %s" % [wc.min_size, wc.max_size, size0])
 	var gaps0: PackedFloat32Array = wc.tab_gaps()
@@ -3580,6 +3584,14 @@ func _test_config_height_lock() -> void:
 	var clamp_ok: bool = taller.y == size0.y and shorter.y == size0.y and wc.size.y == size0.y
 	if not clamp_ok:
 		bad.append("height not locked: taller -> %s shorter -> %s now %s" % [taller, shorter, wc.size])
+	# Narrower than the fitted width: clamped to min_size.x, tab bar uncut.
+	wc.size = Vector2i(wc.min_size.x - 80, size0.y)
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var narrower: Vector2i = wc.size
+	var gaps_narrow_problem := _tab_gaps_problem(wc, wc.tab_gaps())
+	if narrower.x != wc.min_size.x or narrower.y != size0.y or not gaps_narrow_problem.is_empty():
+		bad.append("narrower: got %s (min %s) %s" % [narrower, wc.min_size, gaps_narrow_problem])
 	# Back to the fitted size.
 	wc.size = size0
 	await _physics_frames(3)

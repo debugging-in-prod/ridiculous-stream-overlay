@@ -1,6 +1,7 @@
 [gd_scene format=3 uid="uid://mid3p4jelr35"]
 
 [ext_resource type="Script" uid="uid://bgan2qbmvgb8n" path="res://instances/settings/win_config.gd" id="1_fkr7n"]
+[ext_resource type="Theme" path="res://instances/settings/win_config_theme.tres" id="2_wcthm"]
 
 [sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_page"]
 content_margin_left = 8.0
@@ -14,6 +15,7 @@ title = "Overlay Configuration"
 position = Vector2i(0, 36)
 size = Vector2i(600, 560)
 min_size = Vector2i(420, 420)
+theme = ExtResource("2_wcthm")
 script = ExtResource("1_fkr7n")
 
 [node name="pnl_config" type="PanelContainer" parent="." unique_id=1848332733]
@@ -228,6 +230,7 @@ layout_mode = 2
 [node name="btn_primary" type="Button" parent="pnl_config/mrg/vb"]
 unique_name_in_owner = true
 layout_mode = 2
+theme_type_variation = &"RSConfigPrimaryButton"
 tooltip_text = "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
 text = "Save & Start Overlay"
 

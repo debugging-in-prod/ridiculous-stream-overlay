@@ -124,7 +124,7 @@ func _ready() -> void:
 		and wc.get_window_id() != DisplayServer.MAIN_WINDOW_ID
 	print("CAPTURE config_window visible=%s native=%s window_id=%d pos=%s size=%s size_with_decorations=%s" % [
 		wc.visible, native, wc.get_window_id(), wc.position, wc.size, wc.get_size_with_decorations()])
-	var theme: Theme = RS.theme
+	var theme: Theme = wc.theme if wc.theme != null else RS.theme
 	for type: StringName in [&"PanelContainer", &"ScrollContainer"]:
 		var sb: StyleBox = theme.get_stylebox(&"panel", type) if theme != null and theme.has_stylebox(&"panel", type) else null
 		print("CAPTURE theme %s.panel {%s}" % [type, Smoke.describe_top_edge(sb)])

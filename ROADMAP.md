@@ -105,12 +105,25 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   off the inner ones, exactly `TAB_GAP` 8 px at the fitted width). The height
   is locked once fitted (`lock_height`: `min_size.y == max_size.y ==
   size.y`, `max_size.x` 16384 because Godot 4.6 ignores a `max_size` whose x
-  is below `min_size.x`), so the window can be dragged wider or narrower but
-  not taller; RSMain lifts the lock only for its one decorations re-fit. The
+  is below `min_size.x`), so the window can be dragged wider but not
+  taller (and, since `fix/tab-top-margin`, not narrower than fitted:
+  `min_size.x` is the fitted width); RSMain lifts the lock only for its one
+  decorations re-fit. The
   Connect with Twitcher tooltip names the channel ("Channel: <login>") once
   one is known. Smoke `config_tab_spacing`, `config_height_lock`,
-  `config_twitch_channel_tooltip`. Not run here (no Godot); width and the
-  look of the gaps still need a check by eye on Windows and Wayland.
+  `config_twitch_channel_tooltip`. Width and the look of the gaps still need
+  a check by eye on Windows and Wayland.
+  Tab bar top margin, minimum width and dark restyle (`fix/tab-top-margin`):
+  5 px more space above the tab buttons (`tabbar_background`
+  `content_margin_top` 4 -> 9), `lock_height` sets `min_size.x` to the
+  fitted width (was the scene's 420) so a drag narrower can't clip the tab
+  bar, and the config window has its own theme
+  (`instances/settings/win_config_theme.tres`: slate panel, inset cards,
+  purple active tab and primary button; content margins kept, so only the
+  tab bar's +5 px changes the size; `ui/ridiculous_stream_main.theme` and
+  the overlay untouched). Expected 728 x 573 at runtime, not measured yet:
+  the size notes still say 728 x 568 until someone measures. Needs a look by
+  eye on Windows and Wayland.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
   Turn Stream Off (opt-in `Turn Stream Off` Power-up only, a premium Bits
