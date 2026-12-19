@@ -8797,9 +8797,11 @@ func _test_custom_media_migration_move() -> void:
 ## - a.wav (registry) differs from the new folder's a.wav: the new a.wav keeps
 ##   its bytes; the old one is copied as a_2.wav and the entry renamed to it.
 ##   First with a failing save: the entry is rolled back, the old a.wav stays and
-##   still plays (resolved from the old folder), the a_2.wav copy is removed,
-##   state partial. Then with a working save: entry -> a_2.wav (saved), old
-##   a.wav deleted, it plays from the new folder, the other entry unchanged.
+##   still plays (resolved from the old folder), the verified a_2.wav copy is
+##   kept (a recovered settings.tmp.tres may point at it) but unused, state
+##   partial. Then with a working save: that copy is reused (no a_3.wav), entry
+##   -> a_2.wav (saved), old a.wav deleted, it plays from the new folder, the
+##   other entry unchanged.
 ## - b.mp3 (not in the registry) differs: kept as b_2.mp3, new b.mp3 untouched.
 ## - c.ogg with the same bytes in both (an earlier run copied it, then stopped):
 ##   the old copy is dropped, the new one kept.
@@ -8839,7 +8841,8 @@ func _test_custom_media_migration_collision() -> void:
 	var a_entry: Dictionary = store.find_entry("col_a")
 	var save_failed_kept: bool = int(r1.get("save_error", OK)) == ERR_FILE_CANT_WRITE \
 		and var_to_str(s.custom_media_entries) == entries_before and _cm_get(CM_LEGACY, "a.wav") == wav \
-		and _cm_get(CM_NEW, "a.wav") == theirs_a and not FileAccess.file_exists(CM_NEW.path_join("a_2.wav")) \
+		and _cm_get(CM_NEW, "a.wav") == theirs_a and _cm_get(CM_NEW, "a_2.wav") == wav \
+		and (r1.get("renamed", {}) as Dictionary).is_empty() \
 		and str(r1.get("state", "")) == CustomMedia.MIGRATION_PARTIAL and store.legacy_root == CM_LEGACY \
 		and store.absolute_path(a_entry) == CM_LEGACY.path_join("a.wav") and store.load_stream("col_a") is AudioStreamWAV
 	var orphan_kept_both: bool = _cm_get(CM_NEW, "b.mp3") == theirs_b and _cm_get(CM_NEW, "b_2.mp3") == mp3 \
@@ -8852,6 +8855,7 @@ func _test_custom_media_migration_collision() -> void:
 	a_entry = store.find_entry("col_a")
 	var renamed_ok: bool = str(r2.get("state", "")) == CustomMedia.MIGRATION_DONE and str(a_entry.get("file", "")) == "a_2.wav" \
 		and _cm_get(CM_NEW, "a.wav") == theirs_a and _cm_get(CM_NEW, "a_2.wav") == wav \
+		and not FileAccess.file_exists(CM_NEW.path_join("a_3.wav")) and not (r2.get("created", []) as Array).has("a_2.wav") \
 		and not FileAccess.file_exists(CM_LEGACY.path_join("a.wav")) and str(store.find_entry("col_c").get("file", "")) == "c.ogg" \
 		and store.absolute_path(a_entry) == CM_NEW.path_join("a_2.wav") and store.load_stream("col_a") is AudioStreamWAV \
 		and calls[0] == 2 and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(CM_LEGACY)) \
@@ -8956,6 +8960,8 @@ func _test_custom_media_migration_rerun() -> void:
 ##   becomes the old folder, legacy_root cleared, the file untouched and still
 ##   playing, nothing saved; an import then goes into the old folder too. A
 ##   store with no media to move falls back the same way at its first import.
+##   All of it without an engine error (the path is checked before any folder
+##   is created: RSCustomMedia._make_dir_quiet); the blocking file is untouched.
 ## - same folder spelled differently (absolute path + "/"): nothing to do,
 ##   files untouched.
 ## - same folder through a symlink (where the OS lets us create one; skipped
@@ -8994,6 +9000,18 @@ func _test_custom_media_migration_fallback() -> void:
 	lazy.legacy_root = CM_LEGACY
 	var r_lazy: Dictionary = lazy.import_file(_cm_source("tone_880hz.mp3"), "Lazy")
 	var lazy_ok: bool = r_lazy.ok and lazy.root == CM_LEGACY and FileAccess.file_exists(CM_LEGACY.path_join(str(r_lazy.entry.get("file", ""))))
+	# Refused up front, quietly (no engine error: _report counts those): the
+	# blocking file is untouched and nothing was created under or beside it; a
+	# normal nested folder is still created.
+	var blocked_abs := ProjectSettings.globalize_path(blocked_root)
+	var nested_abs := ProjectSettings.globalize_path(CM_DATA.path_join("nested/deeper"))
+	var quiet_refusal: bool = int(r1.get("error", OK)) != OK \
+		and _cm_get(CM_DATA, "blocker") == "a file, not a folder".to_utf8_buffer() \
+		and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(CM_DATA.path_join("blocker"))) \
+		and CustomMedia._make_dir_quiet(blocked_abs) != OK and not DirAccess.dir_exists_absolute(blocked_abs) \
+		and CustomMedia._make_dir_quiet(nested_abs) == OK and DirAccess.dir_exists_absolute(nested_abs)
+	DirAccess.remove_absolute(nested_abs)
+	DirAccess.remove_absolute(nested_abs.get_base_dir())
 	# Same folder, other spelling.
 	var spelled := CustomMedia.new(s, ProjectSettings.globalize_path(CM_LEGACY) + "/", persist)
 	spelled.legacy_root = CM_LEGACY
@@ -9016,9 +9034,9 @@ func _test_custom_media_migration_fallback() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(link)) # the link only, never its target
 	var no_saves: bool = saves[0] == 1 # only the "Into old" import saved
 	_cm_mig_cleanup()
-	_report(NAME, unwritable_ok and import_old and lazy_ok and same_ok and link_ok and no_saves,
-		"unwritable_keeps_old=%s import_into_old=%s first_import_falls_back=%s same_folder_spelled_no_op=%s symlink_same_folder=%s saves=%d result=%s" % [
-		unwritable_ok, import_old, lazy_ok, same_ok, link_note, saves[0], r1])
+	_report(NAME, unwritable_ok and import_old and lazy_ok and quiet_refusal and same_ok and link_ok and no_saves,
+		"unwritable_keeps_old=%s import_into_old=%s first_import_falls_back=%s quiet_refusal_blocker_untouched=%s same_folder_spelled_no_op=%s symlink_same_folder=%s saves=%d result=%s" % [
+		unwritable_ok, import_old, lazy_ok, quiet_refusal, same_ok, link_note, saves[0], r1])
 
 
 ## Background copy (import_file_async), the way the config drawer adds a file:

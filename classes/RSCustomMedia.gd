@@ -72,13 +72,15 @@
 ##   copied under a free name (stem_2.ext, ...; a copy with the same bytes left
 ##   by an earlier run is reused), registry entries that used the old name are
 ##   renamed to it and saved, and only after a good save is the old file
-##   deleted (a failed save rolls the entries back and keeps the old file);
+##   deleted (a failed save rolls the entries back and keeps the old file and
+##   the copy; the next run reuses that copy);
 ## - a file that can't be read or copied (disk full, permissions) stays where it
 ##   is and keeps playing from there; the next start tries again;
 ## - leftover ".part" files from an interrupted copy are removed first;
-## - a new folder that can't be created or written, or that turns out to be the
-##   old folder itself (a symlink; checked with a probe file), means: log it and
-##   keep using the old folder;
+## - a new folder that can't be created or written (checked first, without
+##   engine errors: _make_dir_quiet), or that turns out to be the old folder
+##   itself (a symlink; checked with a probe file), means: log it and keep
+##   using the old folder;
 ## - repeated runs are no-ops once the old folder holds no media; the empty old
 ##   folder is removed. Other files in it are never touched.
 ## Not run while settings can't be saved this session (RSMain), since a renamed
@@ -472,9 +474,7 @@ func _prepare_import(source_path: String, display_name: String) -> Dictionary:
 ## this session, logged, instead of failing the import.
 func _ensure_root() -> Error:
 	var abs_dir := ProjectSettings.globalize_path(_root_dir())
-	var err := OK
-	if not DirAccess.dir_exists_absolute(abs_dir):
-		err = DirAccess.make_dir_recursive_absolute(abs_dir)
+	var err := _make_dir_quiet(abs_dir)
 	if err == OK and not _dir_writable(abs_dir):
 		err = ERR_FILE_CANT_WRITE
 	if err == OK or legacy_root.is_empty():
@@ -483,10 +483,7 @@ func _ensure_root() -> Error:
 	root = legacy_root
 	legacy_root = ""
 	migration_state = MIGRATION_FALLBACK
-	abs_dir = ProjectSettings.globalize_path(_root_dir())
-	if not DirAccess.dir_exists_absolute(abs_dir):
-		return DirAccess.make_dir_recursive_absolute(abs_dir)
-	return OK
+	return _make_dir_quiet(ProjectSettings.globalize_path(_root_dir()))
 
 
 # After the copy (main thread): decode check, registry update and save.
@@ -904,9 +901,7 @@ static func _migrate_files(plan: Dictionary, cancel: Array, fault_after: int = -
 	var media := _media_files(old_dir)
 	if media.is_empty():
 		return res
-	var err := OK
-	if not DirAccess.dir_exists_absolute(new_dir):
-		err = DirAccess.make_dir_recursive_absolute(new_dir)
+	var err := _make_dir_quiet(new_dir)
 	if err != OK:
 		res.unwritable = true
 		res.error = err
@@ -979,9 +974,9 @@ static func _migrate_files(plan: Dictionary, cancel: Array, fault_after: int = -
 ## Main thread: applies _migrate_files' result. Fallback to the old folder when
 ## the new one is unusable or the same; renames registry entries for kept-both
 ## collisions and saves them, deleting each old file only after a good save (a
-## failed save rolls back and removes only copies this run made that nothing
-## uses); removes ".part" leftovers and the old folder once it is empty. Adds
-## "remaining" (media files still in the old folder), "state" and
+## failed save rolls the entries back and deletes nothing: the old file and the
+## new copy both stay); removes ".part" leftovers and the old folder once it is
+## empty. Adds "remaining" (media files still in the old folder), "state" and
 ## "save_error" to the result.
 func _apply_migration(res: Dictionary) -> Dictionary:
 	var old_dir := ProjectSettings.globalize_path(_dir_path(legacy_root if not legacy_root.is_empty() else LEGACY_ROOT))
@@ -1021,12 +1016,13 @@ func _apply_migration(res: Dictionary) -> Dictionary:
 					res.kept_source.append(f)
 				_log.i("Custom media: '%s' was already taken in the data folder; kept both, the entry now uses '%s'" % [f, renamed[f]])
 		else:
+			# Roll back in memory, but keep the verified copies: a failed save can
+			# still leave settings.tmp.tres with the renamed entries (RSLoader keeps
+			# it when the final rename fails, and load_settings recovers it), and
+			# such an entry must find its file. A kept copy that nothing uses is
+			# reused by the next run (_identical_sibling), never copied again.
 			_settings().custom_media_entries = before
 			res["save_error"] = save_err
-			for f: String in renamed:
-				var other := str(renamed[f])
-				if res.created.has(other) and not _registry_uses(other):
-					_remove_file(new_dir.path_join(other))
 			_log.w("Custom media: settings could not be saved (error %d); %d file(s) stay in the old folder and are moved at the next start" % [save_err, renamed.size()])
 			res["renamed"] = {}
 	var kept_both: Dictionary = res.get("kept_both", {})
@@ -1194,6 +1190,42 @@ static func _files_equal(a: String, b: String) -> bool:
 	fa.close()
 	fb.close()
 	return same
+
+
+## Creates the folder `abs_dir` (absolute path) and its missing parents without
+## the engine error make_dir_recursive_absolute prints when it can't. First
+## walks up to the nearest existing folder and refuses quietly
+## (ERR_CANT_CREATE) when something that is not a folder is in the way (a file
+## where a folder has to be, e.g. a data folder set below a file) or nothing
+## above it exists (a missing drive or share). Then creates the missing levels
+## one at a time with DirAccess.make_dir_absolute, which only returns an error
+## code (read-only parent, dangling link: an Error, no engine error). OK when
+## the folder exists already. Any thread.
+static func _make_dir_quiet(abs_dir: String) -> Error:
+	var cur := _strip_trailing_slash(abs_dir.strip_edges().replace("\\", "/"))
+	if cur.is_empty():
+		return ERR_INVALID_PARAMETER
+	var missing: PackedStringArray = []
+	while not DirAccess.dir_exists_absolute(cur):
+		if FileAccess.file_exists(cur):
+			return ERR_CANT_CREATE # a file where a folder has to be
+		missing.append(cur)
+		var up := _strip_trailing_slash(cur.get_base_dir())
+		if up.is_empty() or up == cur:
+			return ERR_CANT_CREATE # no existing folder above it
+		cur = up
+	for i in range(missing.size() - 1, -1, -1):
+		var err := DirAccess.make_dir_absolute(missing[i])
+		if not DirAccess.dir_exists_absolute(missing[i]):
+			return err if err != OK and err != ERR_ALREADY_EXISTS else ERR_CANT_CREATE
+	return OK
+
+
+## `p` without trailing "/", except a root ("/", "C:/").
+static func _strip_trailing_slash(p: String) -> String:
+	while p.length() > 1 and p.ends_with("/") and not p.ends_with(":/"):
+		p = p.trim_suffix("/")
+	return p
 
 
 ## True when a file can be created (and removed again) in `abs_dir`.

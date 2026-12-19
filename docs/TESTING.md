@@ -1689,8 +1689,10 @@ afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
   play, and a new import lands in the new folder.
 - `custom_media_migration_collision`: same name, other bytes. A registry file
   (`a.wav`): with a failing save the entry is rolled back, the old `a.wav`
-  stays and plays from the old folder, the `a_2.wav` copy is removed, state
-  `partial`; with a working save the entry is renamed to `a_2.wav` (saved),
+  stays and plays from the old folder, the verified `a_2.wav` copy is kept
+  but unused (a recovered `settings.tmp.tres` may point at it), state
+  `partial`; with a working save that copy is reused (no `a_3.wav`) and the
+  entry is renamed to `a_2.wav` (saved),
   the new folder's `a.wav` keeps its bytes and the old `a.wav` is deleted. An
   unregistered file (`b.mp3`) is kept as `b_2.mp3`. Same bytes in both
   (`c.ogg`, an earlier interrupted run): the old copy is dropped. The empty old
@@ -1707,7 +1709,9 @@ afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
   (its parent is a file): state `fallback`, the old folder stays the media
   folder, the file untouched and playing, an import goes into the old folder;
   a store with nothing to move falls back the same way at its first import.
-  The same folder spelled differently is a no-op. The same folder through a
+  No engine error is raised (the path is checked before anything is created,
+  `RSCustomMedia._make_dir_quiet`) and the blocking file is untouched. The
+  same folder spelled differently is a no-op. The same folder through a
   symlink (only where `DirAccess.create_link` works, so usually skipped on
   Windows) is detected by the probe file and nothing is deleted.
 - `custom_media_async_import`: `import_file_async` with small slowed chunks:
