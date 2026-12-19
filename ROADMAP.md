@@ -72,12 +72,7 @@ Known issues:
   behind `kevin_channel_extras`, not configurable (see M2).
 - A few features are Windows-only (Brave history reward, the floating-menu
   "test" button, which shells out to PowerShell).
-- Custom media is stored in `user://custom_media/` and does **not** follow a
-  custom data folder set in `settings.ini` (`RSSettings.data_dir`), unlike
-  `settings.tres`. Decide whether to move it under `RSSettings.data_dir`
-  (needs a migration that moves existing files).
-- Custom media: a large video is copied synchronously (the window freezes
-  for the copy). On Linux the native file picker needs the XDG desktop
+- Custom media: on Linux the native file picker needs the XDG desktop
   portal; without it Godot shows its own file dialog (works, looks different).
 - `rs_main.tscn` still contains the original author's Twitch application
   credentials. They are not used (credentials come from `RSSettings`), but
@@ -305,8 +300,7 @@ Work items, in order:
    files and reward icons can go without code changes; two licence notices
    (Bootstrap Icons, JetBrains Mono) are missing.
 2. Custom media follow-ups: maybe a per-item trigger field or chat command
-   (needs a decision on viewer spam); the data-folder and synchronous-copy
-   issues under Known issues.
+   (needs a decision on viewer spam).
 3. Late, low priority: automatic mp4 → `.ogv` conversion with ffmpeg. Decide
    on bundling first (section 8).
 

@@ -17,8 +17,10 @@
 #               quarantined, the key must be gone from the script, and the
 #               saves drop it from disk.
 #               custom_media_copyright_agreed / custom_media_entries (M5),
-#               absent from the fixture, load as false / empty, and no
-#               user://custom_media/ folder is created (custom_media_defaults).
+#               absent from the fixture, load as false / empty, no
+#               user://custom_media/ folder and no custom_media/ folder in the
+#               data folder is created, and the media folder follows the data
+#               folder from settings.ini (custom_media_defaults).
 #               The Interactions tab toggles, absent from the fixture, load with
 #               the Effects toggles (beans / grenades / fart / cheer) on and the
 #               Power-up toggles ("A mullion beanz", Jumpscare) off although the
@@ -308,14 +310,22 @@ func _check_preserve() -> void:
 		expected.has("roulette_widget_enabled"), RS.settings.roulette_widget_enabled, wc.ck_roulette_widget.button_pressed])
 	# Custom media (M5) is newer than the fixture format and not in it: the
 	# copyright agreement loads off and the registry empty (no migration), and
-	# nothing creates the media folder at launch.
+	# nothing creates the media folder at launch, neither the old
+	# user://custom_media/ nor custom_media/ in the fixture's data folder. The
+	# store follows the data folder from settings.ini (like settings.tres) and,
+	# with no old media to move, runs no background move.
+	var cm_data_root := RSSettings.data_dir.path_join(RS.CustomMediaStore.FOLDER_NAME)
+	var cm_follows: bool = RS.CustomMediaStore.same_path(RS.custom_media.root, RS.CustomMediaStore.root_for_data_dir(RSSettings.data_dir)) \
+		and RS.custom_media.legacy_root.is_empty() and not RS.custom_media.is_busy()
 	var cm_default: bool = not expected.has("custom_media_copyright_agreed") and not expected.has("custom_media_entries") \
 		and RS.settings.custom_media_copyright_agreed == false and RS.settings.custom_media_entries.is_empty() \
-		and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(RS.CustomMediaStore.DEFAULT_ROOT))
-	_report("custom_media_defaults", cm_default, "fixture_has_keys=%s agreed=%s entries=%d media_folder_exists=%s" % [
+		and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(RS.CustomMediaStore.DEFAULT_ROOT)) \
+		and not DirAccess.dir_exists_absolute(cm_data_root) and cm_follows
+	_report("custom_media_defaults", cm_default, "fixture_has_keys=%s agreed=%s entries=%d media_folder_exists=%s data_folder_media_exists=%s root_follows_data_dir=%s(%s)" % [
 		expected.has("custom_media_copyright_agreed") or expected.has("custom_media_entries"),
 		RS.settings.custom_media_copyright_agreed, RS.settings.custom_media_entries.size(),
-		DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(RS.CustomMediaStore.DEFAULT_ROOT))])
+		DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(RS.CustomMediaStore.DEFAULT_ROOT)),
+		DirAccess.dir_exists_absolute(cm_data_root), cm_follows, RS.custom_media.root])
 	# effects_volume_percent is newer than the fixture format and not in it: it
 	# loads as 100 % (as loud as before), the slider shows it and the Effects bus
 	# was applied at 0 dB; the Notifications bus is at 0 dB too.

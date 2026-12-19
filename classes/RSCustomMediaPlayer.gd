@@ -1,6 +1,7 @@
 ## Plays the streamer's local custom media (M5 Task 2): the sounds and .ogv
-## videos imported through RSCustomMedia (classes/RSCustomMedia.gd) into
-## user://custom_media/. Everything is read from that folder on this PC;
+## videos imported through RSCustomMedia (classes/RSCustomMedia.gd) into the
+## media folder (custom_media/ in the data folder, RSCustomMedia.absolute_path).
+## Everything is read from that folder on this PC;
 ## nothing is uploaded, hosted or downloaded.
 ##
 ## No class_name on purpose (RSBoot's class cache check stays untouched):

@@ -255,6 +255,10 @@ What it adds on top of the wrapper:
   `custom_media_formats_load`, `custom_media_unsupported_ffmpeg_hint`,
   `custom_media_path_guard`, `custom_media_persist_remove`,
   `config_custom_media_drawer`, `custom_media_persist_failure`,
+  `custom_media_root_follows_data_dir`, `custom_media_migration_move`,
+  `custom_media_migration_collision`, `custom_media_migration_interrupted`,
+  `custom_media_migration_rerun`, `custom_media_migration_fallback`,
+  `custom_media_async_import`,
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
@@ -413,7 +417,7 @@ see its README) for `upgrade_turn_stream_off`; its other user files come from
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Interactions toggles, not in the fixture, load with the Effects ones (`beans_effect_enabled`, `grenades_effect_enabled`, `fart_effect_enabled`, `cheer_effect_enabled`) true and the Power-up ones (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`) false although the fixture has `kevin_channel_extras = true`, the config toggles show it (`interactions_toggles_default`, also in `upgrade_turn_stream_off`), and the same holds on disk after the saves (`interactions_toggles_saved`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries and no `user://custom_media/` folder exists (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Interactions toggles, not in the fixture, load with the Effects ones (`beans_effect_enabled`, `grenades_effect_enabled`, `fart_effect_enabled`, `cheer_effect_enabled`) true and the Power-up ones (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`) false although the fixture has `kevin_channel_extras = true`, the config toggles show it (`interactions_toggles_default`, also in `upgrade_turn_stream_off`), and the same holds on disk after the saves (`interactions_toggles_saved`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries, no `user://custom_media/` folder and no `custom_media/` folder in the fixture's data folder exists, and `RS.custom_media` uses `custom_media/` in the data folder from `settings.ini` with no legacy folder and no background move (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
 | 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and the since-removed reward toggle `shut_down_stream_reward_enabled = true` (now a retired key); the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the retired reward key loads without error, is not migrated and has no config toggle, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); the retired-key checks (`retired_key_in_fixture`, `retired_key_gone`, `retired_keys_dropped_*`) cover `shut_down_stream_reward_enabled` here; after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. The wrapper also greps the saved file for the new key and the three OBS lines, and that the old key and the retired reward key are gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
@@ -1591,7 +1595,8 @@ source folder and imported by absolute path.
 
 - `custom_media_agreement_gate`: `RS.settings` starts with
   `custom_media_copyright_agreed = false` and no entries, `RS.custom_media`
-  saves through `RS.save_settings`, `user://custom_media/` does not exist after
+  saves through `RS.save_settings` and uses `user://custom_media/` (the smoke
+  run has no custom data folder), that folder does not exist after
   launch, and `RS.custom_media.import_file` refuses (`not_agreed`, folder still
   absent). A scratch store refuses until the agreement is true (message names
   the copyright agreement, nothing copied, registry empty), then accepts.
@@ -1642,7 +1647,8 @@ source folder and imported by absolute path.
   audio filter (`*.wav, *.ogg, *.mp3`) or the video filter (`*.ogv`) (test
   hook instead of the dialog), the dialog is an open-file dialog with
   `ACCESS_FILESYSTEM`, the ffmpeg command is shown verbatim. Adding the `.ogg`
-  and `.ogv` fixtures (as `file_selected` would) adds two rows with Preview /
+  and `.ogv` fixtures (as `file_selected` would; awaited, since the drawer
+  copies in the background) adds two rows with Preview /
   Remove (name field used, then cleared; green status); an `.mp4` is refused
   with a red status holding the ffmpeg command. Removing both deletes the
   copies and shows "No sounds or videos added yet." Through all of it the
@@ -1657,6 +1663,63 @@ source folder and imported by absolute path.
   (`RSLoader.settings_save_block_reason`, the expected `push_error` dropped)
   imports nothing, `RS.settings` is unchanged and the drawer shows the error
   in red.
+
+### Custom media data folder, migration and background copy
+
+Right after `custom_media_persist_failure`, on scratch `RSSettings` and scratch
+folders in the smoke data dir: `user://smoke_cm_legacy` stands in for an older
+version's `user://custom_media/`, `user://smoke_cm_data` for a custom data
+folder (its media folder `user://smoke_cm_data/custom_media`). All removed
+afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
+
+- `custom_media_root_follows_data_dir`: `RSCustomMedia.root_for_data_dir`
+  gives `user://custom_media/` for the user data dir (with or without a
+  trailing `/`) or a blank one, and `<data_dir>/custom_media` for a custom
+  data folder; `RS.custom_media` uses the folder for `RSSettings.data_dir`
+  with no legacy folder and nothing running. No custom data folder
+  (`use_data_dir(<user data dir>)`): no legacy folder, `start_migration` /
+  `migrate_now` do nothing. A custom one: root inside it, the old folder as
+  `legacy_root`, nothing created; with no old media `start_migration` starts
+  no thread, clears `legacy_root` and creates no folder.
+- `custom_media_migration_move`: a `.wav` and an `.ogv` in the registry and an
+  unrelated `notes.txt` in the old folder; the entries play from the old folder
+  before. `migrate_now`: state `done`, both in the new folder byte-identical,
+  gone from the old one, `notes.txt` untouched, no `.part`, registry and other
+  settings unchanged and not saved, entries resolve into the new folder and
+  play, and a new import lands in the new folder.
+- `custom_media_migration_collision`: same name, other bytes. A registry file
+  (`a.wav`): with a failing save the entry is rolled back, the old `a.wav`
+  stays and plays from the old folder, the `a_2.wav` copy is removed, state
+  `partial`; with a working save the entry is renamed to `a_2.wav` (saved),
+  the new folder's `a.wav` keeps its bytes and the old `a.wav` is deleted. An
+  unregistered file (`b.mp3`) is kept as `b_2.mp3`. Same bytes in both
+  (`c.ogg`, an earlier interrupted run): the old copy is dropped. The empty old
+  folder is removed.
+- `custom_media_migration_interrupted`: a stale `x.wav.part` in the new folder
+  is removed first; a copy that fails part-way (`copy_fault_after_bytes`, as a
+  full disk) leaves the original byte-identical, no `x.wav` / `.part` in the
+  new folder, the entry still plays from the old folder (state `partial`)
+  while a smaller file moves; the next run moves it (state `done`).
+- `custom_media_migration_rerun`: a second run, and a fresh store as at the
+  next start, change nothing (same files, no save, no thread); the old file
+  showing up again with the same bytes is dropped, not copied as `z_2.wav`.
+- `custom_media_migration_fallback`: a media folder that can't be created
+  (its parent is a file): state `fallback`, the old folder stays the media
+  folder, the file untouched and playing, an import goes into the old folder;
+  a store with nothing to move falls back the same way at its first import.
+  The same folder spelled differently is a no-op. The same folder through a
+  symlink (only where `DirAccess.create_link` works, so usually skipped on
+  Windows) is detected by the probe file and nothing is deleted.
+- `custom_media_async_import`: `import_file_async` with small slowed chunks:
+  busy while copying (`busy_changed` true, frames keep coming), a second
+  import refused (`busy`), nothing listed yet; when done the entry is added
+  and saved once, the copy is byte-identical, no `.part`. `shutdown()`
+  mid-copy (as on quit): the `.part` existed during the copy; afterwards no
+  `.part` and no copy, registry unchanged, nothing saved, the awaiting call
+  gets `copy_failed`, and the worker's late finish adds nothing.
+
+### Custom media UI and playback (M5 Task 2, continued)
+
 - `custom_media_playback` (after `reward_beer_nye`, overlay started), with a
   scratch store set as `RS.custom_media_player.store`: a `.wav` plays on one
   `AudioStreamPlayer` on the Effects bus, freed when it finishes; the `.ogv`

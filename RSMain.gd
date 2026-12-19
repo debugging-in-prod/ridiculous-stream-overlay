@@ -59,10 +59,14 @@ var wheel_of_random: RSWheelOfRandom
 
 ## Local custom media store (M5, classes/RSCustomMedia.gd; no class_name, so
 ## it is preloaded): sounds and videos the streamer adds, copied into
-## user://custom_media/ and never uploaded. Bound to RS.settings (registry and
-## copyright agreement); saves through save_settings() after every import or
-## remove (wired in _ready). Opens nothing and creates no folder until the
-## first import, so it is not a source for the startup rule.
+## <data folder>/custom_media/ (user://custom_media/ without a custom data
+## folder in settings.ini) and never uploaded. Bound to RS.settings (registry
+## and copyright agreement); saves through save_settings() after every import or
+## remove (wired in _ready, with use_data_dir and the one-time move of media
+## an older version left in user://custom_media/, _start_custom_media). Opens no
+## connection and receives no events, and creates no folder unless there is
+## media to move or an import, so it is not a source for the startup rule.
+## Stopped in _exit_tree (a copy in flight is cancelled and cleaned up).
 const CustomMediaStore := preload("res://classes/RSCustomMedia.gd")
 var custom_media: CustomMediaStore = CustomMediaStore.new()
 ## Plays custom media on the overlay (M5 Task 2, classes/RSCustomMediaPlayer.gd,
@@ -161,10 +165,33 @@ func _ready() -> void:
 	add_child(_tmr_settings_save)
 	load_settings()
 	custom_media.persist = save_settings
+	_start_custom_media()
 	# The saved "Effects volume" (100 % for a settings.tres without the key).
 	RSSfx.set_effects_volume(settings.effects_volume_percent)
 	setup_mouse_passthrough()
 	start_everything()
+
+
+## Custom media follows the data folder (RSSettings.data_dir), like
+## settings.tres. Media an older version stored in user://custom_media/ is moved
+## there in the background (RSCustomMedia.start_migration; nothing happens when
+## there is none or no custom data folder is set). Not while settings can't be
+## saved this session: the move may have to rename registry entries, which must
+## be saved before an old file is deleted. Until moved, files play from the old
+## folder.
+func _start_custom_media() -> void:
+	custom_media.use_data_dir(RSSettings.data_dir)
+	if loader.is_settings_save_blocked() or loader.last_load_unreadable:
+		if not custom_media.legacy_root.is_empty():
+			_log.w("Custom media: not moving media into the data folder this session (settings can't be saved); it keeps playing from the old folder")
+		return
+	custom_media.start_migration()
+
+
+func _exit_tree() -> void:
+	# A copy or migration still running on its thread: cancel it, wait for it
+	# and remove partial copies (RSCustomMedia.shutdown).
+	custom_media.shutdown()
 
 
 func setup_mouse_passthrough():

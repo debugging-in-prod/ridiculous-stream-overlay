@@ -224,8 +224,11 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 # settings_retired_shut_down_stream_reward).
 
 # Custom media (M5): sounds and videos the streamer adds. They are copied into
-# user://custom_media/ on this PC and never uploaded or hosted anywhere
-# (RSCustomMedia.gd). A settings.tres written before these existed has no key
+# custom_media/ in the data folder (data_dir, next to settings.tres; that is
+# user://custom_media/ without a custom data folder) on this PC and never
+# uploaded or hosted anywhere (RSCustomMedia.gd; files an older version left in
+# user://custom_media/ are moved there at startup, RSCustomMedia.start_migration).
+# A settings.tres written before these existed has no key
 # for them and loads them as false / empty; no migration needed. The saver
 # skips both while they hold their defaults, so an untouched install's file
 # gains no new lines.
@@ -234,7 +237,9 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var custom_media_copyright_agreed := false
 ## Imported media, one Dictionary per file: {"id": String, "name": String,
 ## "kind": "audio" | "video", "file": String}. "file" is a bare file name
-## inside user://custom_media/ (never a path; RSCustomMedia.is_safe_file_name).
+## inside the media folder (never a path; RSCustomMedia.is_safe_file_name), so
+## entries stay valid when the folder moves. The migration may rename "file"
+## when the data folder already held another file of that name (both kept).
 ## Written and read only through RSCustomMedia; malformed entries are kept as
 ## they are (never dropped on load) and simply refuse to play.
 @export var custom_media_entries: Array[Dictionary] = []

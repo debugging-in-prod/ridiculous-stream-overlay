@@ -394,6 +394,13 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE custom_media_persist_remove OK' \
 	'^SMOKE config_custom_media_drawer OK' \
 	'^SMOKE custom_media_persist_failure OK' \
+	'^SMOKE custom_media_root_follows_data_dir OK' \
+	'^SMOKE custom_media_migration_move OK' \
+	'^SMOKE custom_media_migration_collision OK' \
+	'^SMOKE custom_media_migration_interrupted OK' \
+	'^SMOKE custom_media_migration_rerun OK' \
+	'^SMOKE custom_media_migration_fallback OK' \
+	'^SMOKE custom_media_async_import OK' \
 	'^SMOKE custom_media_playback OK' \
 	'^SMOKE custom_media_no_frame_fallback OK' \
 	'^SMOKE custom_media_pick_ignored_hidden OK' \
