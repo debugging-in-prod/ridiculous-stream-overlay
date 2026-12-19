@@ -82,12 +82,6 @@ Known issues:
 - `rs_main.tscn` still contains the original author's Twitch application
   credentials. They are not used (credentials come from `RSSettings`), but
   they are exposed in the repo (see section 8).
-- Paid-effect delivery gaps (P0.4): a crash after an effect ran but before
-  its relay seq was persisted re-delivers that one event; jumpscare purchases
-  beyond the queue cap (5) are dropped and only a nivek resend can replay
-  them; queued scares live only in memory and are lost on quit or crash.
-  `RSSummaryMng._on_cheered` is not deduped and would double count the bits
-  of a duplicate relay cheer.
 - Signing in with a different Twitch account keeps the saved broadcaster, and
   there is no field to change `broadcaster_id` (edit `settings.tres`).
 - Upgrading past #87 (`feat/interactions-toggles`), until Kevin's stable tag
@@ -270,8 +264,6 @@ Work items:
   `test_beans` is retired before Release.
 - Take the extension through Hosted Test, Review and Release.
 - Complete the pre-launch items in section 8.
-- Paid effects run exactly once: close or accept the gaps listed under Known
-  issues (P0.4).
 - Viewer credit (`RSThanks`), later: credit slots spins and channel-point
   redemptions; art-direct the pop (particles).
 - Slots follow-ups: an optional slots sound toggle/volume, other jackpot
