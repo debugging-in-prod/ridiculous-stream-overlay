@@ -74,7 +74,6 @@ not from `rs_main.tscn`. The secret baked into that scene is encrypted per
 install and cannot be decrypted on your machine; if it is used, Twitch sign-in
 looks successful but EventSub keeps reconnecting with code 4003.
 
-The first-run welcome flow, which used to collect these values, is disabled.
 Enter your Twitch application's client ID and secret in the config window:
 open **+ Twitch app credentials** (right above **Connect with Twitcher**), fill
 both fields and press Enter, **Connect with Twitcher** or the primary button.

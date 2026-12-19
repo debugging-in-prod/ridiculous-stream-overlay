@@ -25,6 +25,10 @@
 #               fixture has kevin_channel_extras = true, the config toggles show
 #               it, and the saves keep it (interactions_toggles_default /
 #               interactions_toggles_saved; also in turn_stream_off_migrate).
+#               share_diagnostics_enabled, absent from the fixture, loads off
+#               (toggle off, Send diagnostics disabled, no report attempted) and
+#               stays off and unwritten on disk after the saves
+#               (share_diagnostics_default / share_diagnostics_saved_off).
 #               effects_volume_percent, absent from the fixture, loads as 100
 #               (slider 100 %, Effects bus at 0 dB); the slider is then dragged
 #               to RESTART_EFFECTS_VOLUME (one preview sound on release, none
@@ -381,6 +385,19 @@ func _check_preserve() -> void:
 	# is copied from the extras, nothing migrated). The config toggles show it.
 	_report("interactions_toggles_default", _interactions_defaults_ok(RS.settings, wc, expected),
 		"%s" % _interactions_state(RS.settings, wc))
+	# "Share diagnostics" (opt-in log upload) is newer than both fixture formats
+	# and not in them: it loads off, the config toggle shows it off, "Send
+	# diagnostics" is disabled and no report was attempted at boot.
+	var diag: RSDiagnostics = RS.diagnostics
+	var diag_off: bool = not expected.has("share_diagnostics_enabled") and RS.settings.share_diagnostics_enabled == false \
+		and wc.ck_share_diagnostics != null and not wc.ck_share_diagnostics.button_pressed \
+		and wc.btn_send_diagnostics != null and wc.btn_send_diagnostics.disabled \
+		and diag != null and diag.request_attempts == 0
+	_report("share_diagnostics_default", diag_off, "setting=%s toggle=%s button_disabled=%s attempts=%s" % [
+		RS.settings.share_diagnostics_enabled,
+		wc.ck_share_diagnostics.button_pressed if wc.ck_share_diagnostics != null else "missing",
+		wc.btn_send_diagnostics.disabled if wc.btn_send_diagnostics != null else "missing",
+		diag.request_attempts if diag != null else "missing"])
 
 	var path := RSSettings.get_settings_filepath()
 	var saves0: int = loader.settings_saves_ok
@@ -476,6 +493,11 @@ func _check_preserve() -> void:
 	# Power-ups off) and kevin_channel_extras as the fixture had it.
 	_report("interactions_toggles_saved", _interactions_defaults_ok(after_discord, null, expected),
 		"on disk after the saves: %s" % _interactions_state(after_discord, null))
+	# Still off on disk after the saves, and the key is not written while it
+	# holds its default (an untouched file gains no line).
+	var diag_disk: bool = after_discord != null and after_discord.share_diagnostics_enabled == false \
+		and not FileAccess.get_file_as_string(path).contains("share_diagnostics_enabled")
+	_report("share_diagnostics_saved_off", diag_disk, "off on disk and key not written=%s" % diag_disk)
 	# After all three saves the banner position read back from disk is still
 	# bottom_center (written or left at its default, either way the same place).
 	var pos_on_disk: String = after_discord.thanks_position if after_discord != null else "<not loaded>"

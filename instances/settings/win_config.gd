@@ -49,7 +49,8 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ##     ("Turn Stream Off" + note: OBS settings are in Advanced; "A mullion
 ##     beanz" and "Jumpscare" side by side), Effects (Beans, Grenades, Fart,
 ##     Cheer in two columns), Channel Extras (Kevin channel extras).
-##   4 Advanced: OBS WebSocket v5 drawer (host, port, password), Toggle Debug View.
+##   4 Advanced: OBS WebSocket v5 drawer (host, port, password), Toggle Debug View,
+##     Diagnostics (Share diagnostics toggle + note, Send diagnostics + status).
 ## Fixed size: the window gets one height before it is first shown
 ## (fit_to_content: CONFIG_WINDOW_HEIGHT, or more only if the tallest tab with
 ## every drawer collapsed needs it) and never changes after. The TabContainer's
@@ -385,6 +386,8 @@ func start() -> void:
 	# Interactions tab: the Power-ups / Effects / Channel Extras sections (after
 	# the Turn Stream Off toggle exists: it goes first under "Power-ups").
 	_build_interactions_controls()
+	# Advanced tab, below Toggle Debug View.
+	_build_diagnostics_controls()
 	# Start tab, last row.
 	_build_effects_volume_controls()
 	# Media & Chat tab, below the Discord invite.
@@ -417,6 +420,7 @@ func refresh_for_mode() -> void:
 	refresh_twitch_button()
 	load_obs_fields()
 	load_twitch_credential_fields()
+	refresh_diagnostics_controls()
 	if ck_custom_media_agree != null:
 		ck_custom_media_agree.set_pressed_no_signal(RS.settings.custom_media_copyright_agreed)
 		_refresh_custom_media_gate()
@@ -761,6 +765,8 @@ func apply_device_token() -> void:
 			RS.nivek_relay.restart()
 		RS.rebind_cheer_source()
 	refresh_relay_status()
+	# Pairing (or unpairing) changes whether Send diagnostics can send.
+	refresh_diagnostics_controls()
 
 
 ## The relay status is the device token field's tooltip (no label under the
@@ -856,6 +862,140 @@ func _on_ck_kevin_channel_extras_toggled(toggled_on: bool) -> void:
 
 func _on_btn_debug_pressed() -> void:
 	RS.debug_view.visible = !RS.debug_view.visible
+#endregion
+
+
+#region Diagnostics
+# Advanced tab, below Toggle Debug View, built in code before fit_to_content()
+# measures the window (start()), so the window is created at its final size:
+# - "Diagnostics" caption (RSConfigHeader).
+# - "Share diagnostics" toggle (RSSettings.share_diagnostics_enabled, default
+#   off): the explicit opt-in consent. Writes RS.settings at once and marks it
+#   dirty (debounced save), like the other toggles.
+# - One muted, autowrapped sentence saying what is sent (DIAGNOSTICS_NOTE).
+# - "Send diagnostics" + a status label on one row. The button is disabled
+#   while the toggle is off and the label then reads RSDiagnostics.STATUS_OFF;
+#   send_diagnostics() also refuses on its own while off (nothing is sent).
+#   While on but with no device token configured (env, nivek_relay.env or the
+#   Start tab's field, RSDiagnostics.has_device_token), the button is disabled
+#   too and the label reads RSDiagnostics.STATUS_NO_TOKEN (the endpoint needs
+#   the token; send_report refuses on its own as well). Otherwise it sends one
+#   "manual" report (RSDiagnostics.send_report), from config mode too. The
+#   status ("Sending...", "Sent", "Failed: ...") shows in the label, which clips
+#   its text (full text in its tooltip) and sits next to the taller button, so
+#   a new status never changes the window's or the row's size.
+# The startup report (toggle on, once after Start) is RSMain._start_sources.
+const DIAGNOSTICS_TITLE := "Diagnostics"
+const DIAGNOSTICS_TOGGLE_TEXT := "Share diagnostics"
+const DIAGNOSTICS_NOTE := "Sends sanitized error logs (no channel names, usernames, tokens or passwords) to help fix problems."
+const DIAGNOSTICS_SEND_TEXT := "Send diagnostics"
+var lb_diagnostics_header: Label
+var ck_share_diagnostics: CheckButton
+var lb_diagnostics_note: Label
+var hb_diagnostics: HBoxContainer
+var btn_send_diagnostics: Button
+var lb_diagnostics_status: Label
+
+
+func _build_diagnostics_controls() -> void:
+	if ck_share_diagnostics != null:
+		return
+	lb_diagnostics_header = _interactions_header(&"lb_diagnostics_header", DIAGNOSTICS_TITLE)
+
+	ck_share_diagnostics = CheckButton.new()
+	ck_share_diagnostics.name = &"ck_share_diagnostics"
+	ck_share_diagnostics.text = DIAGNOSTICS_TOGGLE_TEXT
+	ck_share_diagnostics.tooltip_text = "Off: nothing is ever sent. On: sanitized log files are sent once after Save & Start Overlay, and when you press Send diagnostics. Never settings, sounds or videos."
+	ck_share_diagnostics.set_pressed_no_signal(RS.settings.share_diagnostics_enabled)
+	ck_share_diagnostics.toggled.connect(_on_ck_share_diagnostics_toggled)
+
+	lb_diagnostics_note = Label.new()
+	lb_diagnostics_note.name = &"lb_diagnostics_note"
+	lb_diagnostics_note.text = DIAGNOSTICS_NOTE
+	lb_diagnostics_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lb_diagnostics_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lb_diagnostics_note.theme_type_variation = &"RSConfigMuted"
+
+	hb_diagnostics = HBoxContainer.new()
+	hb_diagnostics.name = &"hb_diagnostics"
+	hb_diagnostics.add_theme_constant_override(&"separation", 8)
+	btn_send_diagnostics = Button.new()
+	btn_send_diagnostics.name = &"btn_send_diagnostics"
+	btn_send_diagnostics.text = DIAGNOSTICS_SEND_TEXT
+	btn_send_diagnostics.tooltip_text = "Sends one sanitized log report now (needs Share diagnostics on and a device token)."
+	btn_send_diagnostics.pressed.connect(send_diagnostics)
+	lb_diagnostics_status = Label.new()
+	lb_diagnostics_status.name = &"lb_diagnostics_status"
+	lb_diagnostics_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lb_diagnostics_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lb_diagnostics_status.clip_text = true
+	lb_diagnostics_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	lb_diagnostics_status.theme_type_variation = &"RSConfigMuted"
+	# Hover shows the full status when it is clipped.
+	lb_diagnostics_status.mouse_filter = Control.MOUSE_FILTER_PASS
+	hb_diagnostics.add_child(btn_send_diagnostics)
+	hb_diagnostics.add_child(lb_diagnostics_status)
+
+	for n: Control in [lb_diagnostics_header, ck_share_diagnostics, lb_diagnostics_note, hb_diagnostics]:
+		vb_advanced.add_child(n)
+	if RS.diagnostics != null:
+		RS.diagnostics.report_finished.connect(_on_diagnostics_report_finished)
+	refresh_diagnostics_controls()
+
+
+## Toggle and button from RS.settings; the status label shows STATUS_OFF while
+## the toggle is off (that wins), STATUS_NO_TOKEN while on without a device
+## token, else the last report's status. The button is enabled only while on,
+## paired and not sending.
+func refresh_diagnostics_controls() -> void:
+	if ck_share_diagnostics == null:
+		return
+	var on: bool = RS.settings.share_diagnostics_enabled
+	ck_share_diagnostics.set_pressed_no_signal(on)
+	var busy: bool = RS.diagnostics != null and RS.diagnostics.is_busy()
+	var paired: bool = RS.diagnostics != null and RS.diagnostics.has_device_token()
+	btn_send_diagnostics.disabled = not on or not paired or busy
+	if not on:
+		_set_diagnostics_status(RSDiagnostics.STATUS_OFF)
+	elif not paired and not busy:
+		_set_diagnostics_status(RSDiagnostics.STATUS_NO_TOKEN)
+	elif lb_diagnostics_status.text == RSDiagnostics.STATUS_OFF or lb_diagnostics_status.text == RSDiagnostics.STATUS_NO_TOKEN:
+		_set_diagnostics_status("")
+
+
+## The status label's text (clipped in place, never resizes) and its tooltip.
+func _set_diagnostics_status(text: String) -> void:
+	lb_diagnostics_status.text = text
+	lb_diagnostics_status.tooltip_text = text
+
+
+func _on_ck_share_diagnostics_toggled(toggled_on: bool) -> void:
+	RS.settings.share_diagnostics_enabled = toggled_on
+	RS.mark_settings_dirty()
+	refresh_diagnostics_controls()
+
+
+## "Send diagnostics": one manual report, only while Share diagnostics is on
+## and a device token is configured (otherwise nothing is collected or sent
+## and the status says so; RSDiagnostics.send_report checks both itself). True
+## when a request was started.
+func send_diagnostics() -> bool:
+	if not RS.settings.share_diagnostics_enabled or RS.diagnostics == null:
+		_set_diagnostics_status(RSDiagnostics.STATUS_OFF)
+		refresh_diagnostics_controls()
+		return false
+	var started: bool = RS.diagnostics.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	if started:
+		_set_diagnostics_status(RSDiagnostics.STATUS_SENDING)
+	refresh_diagnostics_controls()
+	return started
+
+
+func _on_diagnostics_report_finished(_ok: bool, status: String) -> void:
+	if lb_diagnostics_status == null:
+		return
+	_set_diagnostics_status(status)
+	refresh_diagnostics_controls()
 #endregion
 
 
@@ -1832,8 +1972,7 @@ func interactions_toggles() -> Dictionary:
 # The Twitch application's client ID and client secret (RSSettings client_id /
 # client_secret, dev.twitch.tv/console), which RSTwitcher.apply_credentials
 # hands to Twitcher at every sign-in/connect. Before this drawer they could only
-# be entered through the disabled first-run welcome flow, i.e. by editing
-# settings.tres by hand.
+# be entered by editing settings.tres by hand.
 # Built in code right above btn_connect_twitch, the first row of the Start tab
 # (the row under that button stays hs_twitch: no note or spacer under it),
 # before fit_to_content() measures the window (start()). Same drawer as the OBS

@@ -260,14 +260,20 @@ What it adds on top of the wrapper:
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
   the Interactions toggle lines (`config_interactions_sections`,
   `settings_interactions_defaults`, `interactions_toggle_mullion_beanz`,
-  `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`),
+  `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`), the diagnostics
+  lines (`config_diagnostics`, `diagnostics_off_sends_nothing`,
+  `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
+  `diagnostics_startup_on`, `diagnostics_no_token`, `diagnostics_endpoint`,
+  `diagnostics_sanitize`, `diagnostics_word_names`, `diagnostics_no_logs`,
+  `diagnostics_http_status`, `settings_share_diagnostics_default`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
   `config_twitch_channel_tooltip`, `config_height_lock`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
   ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
-  `interactions_toggles_default` and `interactions_toggles_saved` in
+  `interactions_toggles_default`, `interactions_toggles_saved`,
+  `share_diagnostics_default` and `share_diagnostics_saved_off` in
   `upgrade_preserve` and `upgrade_turn_stream_off`) and the `RSBOOT missing=`
   decision line in the `stale_cache_*` logs, on top of `run_upgrade.sh`'s
   own checks.
@@ -1709,6 +1715,87 @@ single page was about 1094 px tall), checked by `config_tabs`,
 `config_tab_spacing` and `config_height_lock`. Its
 height never changes after it is shown: the connect result is the button's
 own text, and drawers scroll inside their tab.
+
+### Diagnostics upload (opt-in)
+
+`RSDiagnostics` never reaches the real endpoint in the smoke test: when the
+node is created, `_on_rs_child_entered` points its `endpoint_override` at a
+closed loopback port (`DIAG_DEAD_ENDPOINT`), and the checks below point it at
+their own `FakeHttpServer` (TCPServer on 127.0.0.1, records method, path,
+headers and body, answers 200 or the `status_code` / `extra_headers` a check
+sets). The logs come from a scratch folder in the
+smoke data dir (`log_dirs_override`): `godot.log` and `older.log` full of
+secrets and names (configured values written bare, short enough that only
+collecting the real values removes them; generic JSON / header / IRC / URL /
+JWT / e-mail / long-token forms; chatter names in this app's and Twitcher's
+own log lines and in follow / sub / raid alert lines; a cached viewer whose
+display name differs from the login; `#channel` names; IRC tags
+(`display-name=`, `user-id=`, `room-id=`, `msg-param-*`); Windows, Linux and
+macOS home folders), plus a `settings.tres`, a `.ogg` and a
+`.cfg` that must never be read.
+
+- `config_diagnostics` (config mode, before `config_shown_once`): caption,
+  toggle, note, button + status sit below Toggle Debug View in that order;
+  default off, button disabled, status "Turn on Share diagnostics first"; the
+  Advanced tab fits its page; no window resize.
+- `diagnostics_off_sends_nothing`: toggle off, the button handler, the
+  disabled button's `pressed` signal and `send_report` all refuse; the stub
+  gets nothing, no attempt is counted.
+- `diagnostics_manual_sanitized`: toggle on through the control (setting
+  follows, button enabled), the button sends one `manual` report: POST to
+  `/api/overlay/diagnostics`, JSON content type, `Authorization: Bearer
+  <device token>` (never in the body or URL), schema 1 with the expected
+  fields only, log names exactly `godot.log` and `older.log`, the kept lines
+  present, and no test secret, name, settings / media / cfg marker anywhere in
+  the body (case-insensitive; problems print an index, never the value).
+  Status "Sent". Everything restored, folder removed.
+- `diagnostics_startup_off` (right after `startup_after_start`): Start ran the
+  startup hook once with the toggle off; nothing sent.
+- `diagnostics_startup_on`: toggle on, the startup report is sent once
+  (trigger `startup`, same body checks); a second call sends nothing more.
+- `diagnostics_no_token` (after `diagnostics_startup_on`): toggle on but no
+  device token (settings field blank, env unset, `nivek_relay.env` pinned
+  empty): button disabled, status "Pair this overlay with a device token to
+  send diagnostics" on the clipped status line; the button handler, its
+  `pressed` signal, `send_report` and the startup report all refuse, the stub
+  gets nothing, no attempt is counted. Toggled off, "Turn on Share
+  diagnostics first" wins; a token in settings re-enables the button. No
+  window resize.
+- `diagnostics_endpoint`: `endpoint_from_relay_url` cases (wss/ws/https/http,
+  port, query and user info dropped, no scheme, blank → default, other scheme
+  or no host → none) and `endpoint_url()` from `RS.settings.nivek_relay_url`,
+  overridden by `NIVEK_DIAGNOSTICS_URL`. Nothing is sent.
+- `diagnostics_sanitize`: `RSDiagnostics.sanitize` on fixed text; every
+  secret / name form is gone (including a display name differing from the
+  login, a localized display name in a "from" line, `#channel`, follow / raid
+  alert lines and IRC tags), ordinary text (error codes, numbers, hosts,
+  `user://` paths, colour codes) stays. Known names that are pattern words
+  (`home`, `secret`, `Users`, `media`, `token`) still leave the home-folder
+  user names and `client_secret` values removed and go as whole words only;
+  `<user>` / `<redacted>` survive names `user` / `redacted`; an
+  `<id>_<login>` word goes; a name with punctuation is bounded;
+  `account_names` drops a `HOME` folder name that is not the account name
+  (CI's `.../home`).
+- `diagnostics_word_names` (after `diagnostics_no_token`): the CI leak end
+  to end: `extra_names` adds `home`, `secret`, `users`, `media`, `token`, and
+  a manual report to the stub still passes the body checks (no
+  `smokelinuxuser` from `/home/smokelinuxuser/...`).
+- `diagnostics_no_logs`: toggle on and paired, the log folder empty, then
+  holding only a blank `godot.log`: `send_report` refuses with "No log files
+  to send" (config status too), the stub gets nothing, no attempt counted.
+- `diagnostics_http_status`: the stub answers 401, 413, 429 with
+  `Retry-After: 90`, 429 without it and 500; the status (and the config
+  label) reads "Device token rejected, pair again", "Report too large", "Try
+  again in 2 min", the generic retry message and "Failed: HTTP 500";
+  `http_failure_text` on fixed headers (any case, rounded up, at least 1 min,
+  an HTTP date → generic).
+- `settings_share_diagnostics_default`: default off; a `settings.tres`
+  without the key loads it off with its other values kept, nothing migrated,
+  and a re-save does not write the key.
+- Upgrade (`upgrade_preserve`, `upgrade_turn_stream_off`):
+  `share_diagnostics_default` (loads off, toggle off, button disabled, no
+  report attempted at boot) and `share_diagnostics_saved_off` (still off and
+  not written after the saves).
 
 ### Config window capture on a real display
 

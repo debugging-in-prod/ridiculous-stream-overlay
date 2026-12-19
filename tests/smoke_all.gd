@@ -230,6 +230,94 @@ class FakeObsServer extends RefCounted:
 		_state.clear()
 		server.stop()
 
+## Stub HTTP server for the diagnostics checks (RSDiagnostics): TCPServer on
+## 127.0.0.1, a free port picked by the OS (or a random one). Records every
+## request (method, path, lower-case headers, body) and answers status_code
+## with "{}" (plus extra_headers, e.g. "Retry-After: 90\r\n"). Loopback only:
+## no real network. Driven by poll(), called by the test.
+class FakeHttpServer extends RefCounted:
+	var server := TCPServer.new()
+	var port: int = 0
+	var status_code: int = 200
+	## Extra response header lines, each ending in "\r\n".
+	var extra_headers: String = ""
+	## {method: String, path: String, headers: Dictionary, body: String}
+	var requests: Array[Dictionary] = []
+	var _conns: Array[Dictionary] = []
+
+	func listen() -> bool:
+		if server.listen(0, "127.0.0.1") == OK and server.get_local_port() > 0:
+			port = server.get_local_port()
+			return true
+		server.stop()
+		for _i in 30:
+			var p := randi_range(40000, 60999)
+			if server.listen(p, "127.0.0.1") == OK:
+				port = p
+				return true
+		return false
+
+	func url(path: String = "/api/overlay/diagnostics") -> String:
+		return "http://127.0.0.1:%d%s" % [port, path]
+
+	func poll() -> void:
+		while server.is_listening() and server.is_connection_available():
+			var tcp := server.take_connection()
+			if tcp == null:
+				break
+			_conns.append({"peer": tcp, "buf": PackedByteArray(), "done": false})
+		for c: Dictionary in _conns.duplicate():
+			var peer: StreamPeerTCP = c["peer"]
+			peer.poll()
+			if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+				_conns.erase(c)
+				continue
+			var n := peer.get_available_bytes()
+			if n > 0:
+				var got: Array = peer.get_partial_data(n)
+				if int(got[0]) == OK:
+					var buf: PackedByteArray = c["buf"]
+					buf.append_array(got[1])
+					c["buf"] = buf
+			if c["done"]:
+				continue
+			var req := _parse(c["buf"])
+			if req.is_empty():
+				continue
+			c["done"] = true
+			requests.append(req)
+			var reply := "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n%sContent-Length: 2\r\nConnection: close\r\n\r\n{}" % [
+				status_code, "OK" if status_code < 300 else "Error", extra_headers]
+			peer.put_data(reply.to_utf8_buffer())
+
+	func _parse(buf: PackedByteArray) -> Dictionary:
+		var head_end := -1
+		for i in range(0, buf.size() - 3):
+			if buf[i] == 13 and buf[i + 1] == 10 and buf[i + 2] == 13 and buf[i + 3] == 10:
+				head_end = i
+				break
+		if head_end < 0:
+			return {}
+		var lines := buf.slice(0, head_end).get_string_from_utf8().split("\r\n")
+		var first := lines[0].split(" ")
+		var headers := {}
+		for k in range(1, lines.size()):
+			var colon := lines[k].find(":")
+			if colon > 0:
+				headers[lines[k].substr(0, colon).strip_edges().to_lower()] = lines[k].substr(colon + 1).strip_edges()
+		var length := int(str(headers.get("content-length", "0")))
+		var body_start := head_end + 4
+		if buf.size() < body_start + length:
+			return {}
+		return {"method": first[0] if first.size() > 0 else "", "path": first[1] if first.size() > 1 else "",
+			"headers": headers, "body": buf.slice(body_start, body_start + length).get_string_from_utf8()}
+
+	func stop() -> void:
+		for c: Dictionary in _conns:
+			(c["peer"] as StreamPeerTCP).disconnect_from_host()
+		_conns.clear()
+		server.stop()
+
 
 ## effect_queue_watchdog: the probe effect that "never returns" awaits this; it
 ## is emitted only after the watchdog has given up on it.
@@ -312,6 +400,7 @@ func _on_config_size_changed() -> void:
 func _stub_network() -> void:
 	OS.unset_environment("NIVEK_DEVICE_TOKEN")
 	OS.unset_environment("NIVEK_RELAY_URL")
+	OS.unset_environment(RSDiagnostics.ENV_URL)
 	# RS has already loaded settings in its _ready (synchronous), but has not yet
 	# started twitcher/relay: start_everything() awaits a frame first.
 	RS.settings.nivek_device_token = ""
@@ -327,6 +416,11 @@ func _on_rs_child_entered(node: Node) -> void:
 		# Ignore res://nivek_relay.env even if one exists in the checkout.
 		node._env_cache = {}
 		node._env_loaded = true
+	elif node is RSDiagnostics:
+		# Never the real endpoint: a report that somehow got sent outside the
+		# diagnostics checks (which point it at their own stub) hits a closed
+		# loopback port. The checks count requests themselves.
+		node.endpoint_override = DIAG_DEAD_ENDPOINT
 
 
 func _is_isolated() -> bool:
@@ -509,6 +603,11 @@ func _run() -> void:
 	# Extras): captions, order, defaults, toggles write their settings; before
 	# config_shown_once, which then covers it.
 	await _test_config_interactions_sections()
+	# Opt-in diagnostics (Advanced tab): with Share diagnostics off neither the
+	# button nor a direct call sends anything; on, the button sends one
+	# sanitized report to a loopback stub. Before config_shown_once, which then
+	# covers it.
+	await _test_config_diagnostics()
 	# Equal tab bar gaps on the shown window (no resize: config_shown_once
 	# covers it).
 	await _test_config_tab_spacing()
@@ -527,6 +626,9 @@ func _run() -> void:
 	_test_settings_retired_shut_down_stream_reward()
 	_test_settings_turn_stream_off_migration()
 	_test_settings_interactions_defaults()
+	_test_settings_share_diagnostics_default()
+	_test_diagnostics_endpoint()
+	_test_diagnostics_sanitize()
 	_test_thanks_position_spelling()
 	_test_settings_obs_port_invalid()
 	# M5 Task 1: local custom media store (scratch settings and folders; the
@@ -546,6 +648,18 @@ func _run() -> void:
 	# is started here. Must run before anything else starts the overlay; it ends
 	# with the overlay started (through the primary button). ---
 	await _test_startup_start()
+	# Right after Start: the startup report was skipped (toggle off), then sent
+	# once with it on.
+	await _test_diagnostics_startup()
+	# Toggle on but no device token: the button and the startup report send
+	# nothing and the status asks to pair.
+	await _test_diagnostics_no_token()
+	# Known names that are path / key words ("home", "secret", ...) never undo
+	# the patterns (the CI leak), empty logs send nothing, and 401 / 413 / 429
+	# answers get their own status.
+	await _test_diagnostics_word_names()
+	await _test_diagnostics_no_logs()
+	await _test_diagnostics_http_status()
 	await _test_relay_only_start()
 	# The slider's release preview with the config reopened mid-stream.
 	await _test_effects_volume_preview_mid_stream()
@@ -3120,7 +3234,9 @@ func _test_config_tabs() -> void:
 		RSWinConfig.TAB_INTERACTIONS: [wc.lb_interactions_power_ups, wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note,
 			wc.ck_mullion_beanz_power_up, wc.ck_jumpscare, wc.lb_interactions_effects, wc.ck_beans_effect, wc.ck_grenades_effect,
 			wc.ck_fart_effect, wc.ck_cheer_effect, wc.lb_interactions_channel_extras, wc.ck_kevin_channel_extras],
-		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer, wc.gc_obs, wc.ln_obs_host, wc.ln_obs_port, wc.ln_obs_password, btn_debug],
+		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer, wc.gc_obs, wc.ln_obs_host, wc.ln_obs_port, wc.ln_obs_password, btn_debug,
+			wc.lb_diagnostics_header, wc.ck_share_diagnostics, wc.lb_diagnostics_note, wc.btn_send_diagnostics,
+			wc.lb_diagnostics_status],
 	}
 	var placed_ok := true
 	for t: int in expect:
@@ -10826,3 +10942,875 @@ func _test_goal_bar_fade_out() -> void:
 		"calm=%s duration_ok=%s(%.1fs) unlocked=%s fade_began=%s ignored_mid_fade=%s mid_fade=%s(alpha %.2f) hidden_after=%.2fs slow=%s clean=%s no_rearm=%s next_goal_opaque=%s" % [
 		calm, duration_ok, RSGoalBar.FADE_OUT_S, unlocked, fade_began, ignored_mid, mid_fade, alpha_mid, fade_s,
 		slow, clean, no_rearm, next_ok])
+
+
+# ============================ diagnostics ====================================
+# Opt-in diagnostics upload (RSDiagnostics; config window Advanced tab "Share
+# diagnostics" + "Send diagnostics"). Every request goes to a FakeHttpServer on
+# 127.0.0.1, never the real endpoint (RSDiagnostics.endpoint_override; outside
+# these checks it points at DIAG_DEAD_ENDPOINT, see _on_rs_child_entered). The
+# logs come from a scratch folder in the smoke data dir
+# (RSDiagnostics.log_dirs_override) holding two log files full of secrets and
+# names, plus a settings.tres, a media file and a .cfg that must never be read.
+const DIAG_DEAD_ENDPOINT := "http://127.0.0.1:9/api/overlay/diagnostics"
+const DIAG_LOG_DIR := "user://smoke_diag_logs"
+# Configured values (RS.settings / Twitcher's token), written bare into the
+# logs: short enough that no generic pattern catches them, so only collecting
+# the real values can remove them.
+const DIAG_DEVICE_TOKEN := "smkDev7Qx2Lm"
+const DIAG_CLIENT_SECRET := "smkSec9Wv4Kp"
+const DIAG_OBS_PASSWORD := "smkObs3Pw8"
+const DIAG_REFRESH_TOKEN := "smkRef5Tk1Zq"
+const DIAG_BROADCASTER := "SmokeCasterJo"
+const DIAG_BROADCASTER_ID := "887766554"
+const DIAG_KEEP := "SMOKE_DIAG_KEEP error 4003 Effects volume 80"
+# A viewer RSUserMng has cached this session (not saved): a login, a display
+# name that differs from it and an ID, written bare into the logs so only
+# collect_names (RSUserMng.unknown) can remove them.
+const DIAG_CACHED_LOGIN := "cachedlogin_k"
+const DIAG_CACHED_DISPLAY := "ZappyDisplayQ"
+const DIAG_CACHED_ID := 778899001
+const DIAG_CACHED_ID_TEXT := "778899001"
+const DIAG_OLDER_KEEP := "SMOKE_DIAG_OLDER_KEEP"
+## Must never appear in a request body (compared case-insensitively).
+const DIAG_FORBIDDEN: Array[String] = [
+	DIAG_DEVICE_TOKEN, DIAG_CLIENT_SECRET, DIAG_OBS_PASSWORD, DIAG_REFRESH_TOKEN, DIAG_BROADCASTER, DIAG_BROADCASTER_ID,
+	SMOKE_USER, "RsoSmokeUser", "viewer_unknown42", "another_chatter7", "json_chatter", "JsonChatter", "secretwords",
+	"ircchatter9", "irc message text", "abcdefghijklmnopqrstuvwxyz0123", "zyxwvu9876543210zyxwvu98765432",
+	"smkBearerTok123", "smkQuery55secret", "hunter2smoke", "smkAuthCode77", "smkState88", "q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5",
+	"SmokeWinUser", "smokelinuxuser", "smokemacuser", "eyJsmokeJwtPart1.eyJsmokeJwtPart2.sig3smoke",
+	"SMOKE_DIAG_SETTINGS_MARKER", "SMOKE_DIAG_MEDIA_MARKER", "SMOKE_DIAG_CFG_MARKER", "smoke.mail@example.test",
+	DIAG_CACHED_LOGIN, DIAG_CACHED_DISPLAY, DIAG_CACHED_ID_TEXT, "raiderperson8", "subperson4", "gifterperson6",
+	"hashchan_six", "TagDisplay9", "55443322", "tagchatter", "tag message text", "raidlogin7", "RaidDisp7",
+	"impertarget3", "impersonator3", "vettingmsgwords", "destructname5", "hashchannel5", "ShoutPerson2", "adduser8",
+	"7766554433",
+]
+## attempts / refusals recorded by config_diagnostics, compared after Start.
+var _diag_attempts_before_start: int = -1
+
+
+## Polls `fake` every process frame until `cond` is true or `timeout_s` passes.
+func _http_until(fake: FakeHttpServer, cond: Callable, timeout_s: float) -> bool:
+	var deadline := Time.get_ticks_msec() + int(timeout_s * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		fake.poll()
+		if cond.call():
+			return true
+		await get_tree().process_frame
+	fake.poll()
+	return cond.call()
+
+
+## The newest log: every kind of secret and name the sanitizer must remove.
+func _diag_log_text() -> String:
+	return "\n".join(PackedStringArray([
+		"12 I[RSMain] Data folder: C:\\Users\\SmokeWinUser\\AppData\\Roaming\\Godot\\app_userdata\\Ridiculous Stream",
+		"13 I[RSMain] Data folder: /home/smokelinuxuser/.local/share/godot/app_userdata/Ridiculous Stream",
+		"14 I[RSMain] Data folder: /Users/smokemacuser/Library/Application Support/Godot",
+		"15 I[RSNivekRelay] hello sent with " + DIAG_DEVICE_TOKEN + " (should never be logged)",
+		"16 I[RSTwitcher] secret is " + DIAG_CLIENT_SECRET + " ok",
+		"17 I[NoOBSWS] obs said " + DIAG_OBS_PASSWORD,
+		"18 I[RSTwitcher] refresh " + DIAG_REFRESH_TOKEN,
+		"19 I[RSTwitcher] Broadcaster set from the Twitch sign-in: " + DIAG_BROADCASTER,
+		"20 I[TwitchChat] Listen to Chat of " + DIAG_BROADCASTER.to_lower() + " (" + DIAG_BROADCASTER_ID + ")",
+		"21 I[RSTwitcher] Chat identity -> " + DIAG_BROADCASTER + " (" + DIAG_BROADCASTER_ID + ")",
+		"22 I[RSCustom] Channel points redeemed. " + SMOKE_USER + " -> beans",
+		"23 I[RSCustom] RsoSmokeUser says hi",
+		"24 I[RSCustom] Power-up: 'jumpscare' (50 bits) from viewer_unknown42",
+		"25 I[RSTwitcher] Follow received: channel.follow user=another_chatter7",
+		"26 E[TwitchEventsub] Twitch send something undocumented: {\"user_login\": \"json_chatter\", \"user_name\": \"JsonChatter\", \"message\": {\"text\": \"hi there secretwords\"}}",
+		"27 D[TwitchAPI] {\"access_token\": \"abcdefghijklmnopqrstuvwxyz0123\", \"expires_in\": 14400}",
+		"28 D[IRC] > PASS oauth:zyxwvu9876543210zyxwvu98765432",
+		"29 D[TwitchAPI] Authorization: Bearer smkBearerTok123",
+		"30 D[TwitchAPI] POST https://id.twitch.tv/oauth2/token?client_secret=smkQuery55secret&grant_type=refresh_token",
+		"31 W[NoOBSWS] password: hunter2smoke",
+		"32 I[OAuth] redirect http://localhost:18297/?code=smkAuthCode77&state=smkState88",
+		"33 I[RSTwitcher] stray q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5 in a line",
+		"34 D[IRC] :ircchatter9!ircchatter9@ircchatter9.tmi.twitch.tv PRIVMSG #" + DIAG_BROADCASTER.to_lower() + " :irc message text",
+		"35 D[TwitchAPI] id_token eyJsmokeJwtPart1.eyJsmokeJwtPart2.sig3smoke",
+		"36 I[RSTwitcher] contact smoke.mail@example.test",
+		"37 " + DIAG_KEEP,
+		# Known names that only verbatim replacement can catch (cached viewer).
+		"38 I[RSCustom] seen " + DIAG_CACHED_DISPLAY + " / " + DIAG_CACHED_LOGIN + " (" + DIAG_CACHED_ID_TEXT + ") in chat",
+		# Unknown usernames in follow / sub / raid alert lines.
+		"39 I[RSEventAlerts] Raid alert: 12 viewers from raiderperson8",
+		"40 I[RSEventAlerts] New sub by subperson4 (tier 1000)",
+		"41 I[RSEventAlerts] Gift sub: channel.subscription.gift gifter_user_login=gifterperson6",
+		# A channel as #name, IRC tags (display name differing from the login), raid USERNOTICE.
+		"42 I[RSCustom] Joined channel #hashchan_six for chat",
+		"43 D[IRC] @badge-info=;display-name=TagDisplay9;user-id=55443322;room-id=" + DIAG_BROADCASTER_ID \
+			+ " :tagchatter!tagchatter@tagchatter.tmi.twitch.tv PRIVMSG #" + DIAG_BROADCASTER.to_lower() + " :tag message text",
+		"44 D[IRC] @login=raidlogin7;msg-param-displayName=RaidDisp7;msg-id=raid :tmi.twitch.tv USERNOTICE #hashchan_six",
+		# This app's and Twitcher's own lines that name someone.
+		"45 W[RSVetting] Impersonate blocked (unknown broadcaster impertarget3). impersonator3: vettingmsgwords",
+		"46 I[RSCustom] on_followed: destructibles_names(destructname5) called",
+		"47 I[TwitchIrc] hashchannel5 joined",
+		"48 RSShoutoutMng: ShoutPerson2 is not a streamer according to your list!",
+		"49 E[RSUserMng] Adding user adduser8 with user_id 7766554433 error. User not found",
+	])) + "\n"
+
+
+## Writes the scratch log folder; returns its absolute path ("" on failure).
+func _diag_stage_logs() -> String:
+	var dir_abs := ProjectSettings.globalize_path(DIAG_LOG_DIR)
+	if not _in_smoke_dir(dir_abs):
+		return ""
+	DirAccess.make_dir_recursive_absolute(dir_abs)
+	_write_test_file(DIAG_LOG_DIR + "/godot.log", _diag_log_text())
+	_write_test_file(DIAG_LOG_DIR + "/older.log", DIAG_OLDER_KEEP + " relay token " + DIAG_DEVICE_TOKEN + "\n")
+	# Never read: not log files.
+	_write_test_file(DIAG_LOG_DIR + "/settings.tres", "[gd_resource type=\"Resource\" script_class=\"RSSettings\" format=3]\nSMOKE_DIAG_SETTINGS_MARKER\n")
+	_write_test_file(DIAG_LOG_DIR + "/clip.ogg", "SMOKE_DIAG_MEDIA_MARKER\n")
+	_write_test_file(DIAG_LOG_DIR + "/notes.cfg", "SMOKE_DIAG_CFG_MARKER\n")
+	return dir_abs
+
+
+func _diag_cleanup_logs() -> bool:
+	for f: String in ["godot.log", "older.log", "settings.tres", "clip.ogg", "notes.cfg"]:
+		_remove_test_file(DIAG_LOG_DIR + "/" + f)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(DIAG_LOG_DIR))
+	return not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DIAG_LOG_DIR))
+
+
+## Puts the configured secrets and names in place (RS.settings, Twitcher's
+## in-memory refresh token and a cached viewer in RSUserMng.unknown); returns
+## what to restore.
+func _diag_set_secrets() -> Dictionary:
+	var s: RSSettings = RS.settings
+	var saved := {
+		"nivek_device_token": s.nivek_device_token, "client_secret": s.client_secret,
+		"obs_websocket_password": s.obs_websocket_password, "broadcaster_name": s.broadcaster_name,
+		"broadcaster_id": s.broadcaster_id,
+	}
+	s.nivek_device_token = DIAG_DEVICE_TOKEN
+	s.client_secret = DIAG_CLIENT_SECRET
+	s.obs_websocket_password = DIAG_OBS_PASSWORD
+	s.broadcaster_name = DIAG_BROADCASTER
+	s.broadcaster_id = DIAG_BROADCASTER_ID
+	var token: Object = _diag_twitch_token()
+	if token != null:
+		saved["_refresh_token"] = token.get(&"_refresh_token")
+		token.set(&"_refresh_token", DIAG_REFRESH_TOKEN)
+	var cached := RSUser.new()
+	cached.user_id = DIAG_CACHED_ID
+	cached.username = DIAG_CACHED_LOGIN
+	cached.display_name = DIAG_CACHED_DISPLAY
+	RS.user_mng.unknown[DIAG_CACHED_ID] = cached
+	return saved
+
+
+func _diag_restore_secrets(saved: Dictionary) -> void:
+	var s: RSSettings = RS.settings
+	for k: String in ["nivek_device_token", "client_secret", "obs_websocket_password", "broadcaster_name", "broadcaster_id"]:
+		s.set(k, saved[k])
+	var token: Object = _diag_twitch_token()
+	if token != null and saved.has("_refresh_token"):
+		token.set(&"_refresh_token", saved["_refresh_token"])
+	RS.user_mng.unknown.erase(DIAG_CACHED_ID)
+
+
+func _diag_twitch_token() -> Object:
+	var auth: Variant = RS.twitcher.get(&"auth")
+	if not (auth is Object) or not is_instance_valid(auth):
+		return null
+	var token: Variant = (auth as Object).get(&"token")
+	return token if token is Object and is_instance_valid(token) else null
+
+
+## What is wrong with one recorded request (empty = fine): POST to the
+## diagnostics path, JSON content type, the device token only as the Bearer
+## header, the body schema, only log file names (no settings, media, cfg), the
+## kept lines present and nothing in DIAG_FORBIDDEN anywhere in the body.
+func _diag_request_problems(req: Dictionary, trigger: String) -> PackedStringArray:
+	var bad := PackedStringArray()
+	var headers: Dictionary = req.get("headers", {})
+	var body: String = str(req.get("body", ""))
+	if req.get("method", "") != "POST":
+		bad.append("method %s" % req.get("method", ""))
+	if req.get("path", "") != RSDiagnostics.DIAGNOSTICS_PATH:
+		bad.append("path %s" % req.get("path", ""))
+	if not str(headers.get("content-type", "")).begins_with("application/json"):
+		bad.append("content-type %s" % headers.get("content-type", ""))
+	if str(headers.get("authorization", "")) != "Bearer " + DIAG_DEVICE_TOKEN:
+		bad.append("authorization header is not the device token as Bearer")
+	if str(req.get("path", "")).contains(DIAG_DEVICE_TOKEN):
+		bad.append("token in the URL")
+	var parsed: Variant = JSON.parse_string(body)
+	if not (parsed is Dictionary):
+		bad.append("body is not a JSON object")
+		return bad
+	var d: Dictionary = parsed
+	if int(d.get("schema", 0)) != RSDiagnostics.SCHEMA or str(d.get("trigger", "")) != trigger \
+			or str(d.get("platform", "")) != OS.get_name() or str(d.get("engine", "")).is_empty() \
+			or str(d.get("app_version", "")) != str(ProjectSettings.get_setting("application/config/version", "")) \
+			or not str(d.get("sent_at", "")).ends_with("Z"):
+		bad.append("fields schema=%s trigger=%s platform=%s engine=%s app_version=%s sent_at=%s" % [
+			d.get("schema"), d.get("trigger"), d.get("platform"), d.get("engine"), d.get("app_version"), d.get("sent_at")])
+	var want_keys := ["schema", "app_version", "platform", "engine", "sent_at", "trigger", "logs"]
+	for k: Variant in d.keys():
+		if not want_keys.has(str(k)):
+			bad.append("unexpected key %s" % k)
+	var logs: Variant = d.get("logs")
+	var names: PackedStringArray = []
+	var all_content := ""
+	if logs is Array:
+		for item: Variant in logs:
+			if not (item is Dictionary) or (item as Dictionary).size() != 2:
+				bad.append("log entry is not {name, content}")
+				continue
+			var nm: String = str((item as Dictionary).get("name", ""))
+			names.append(nm)
+			all_content += str((item as Dictionary).get("content", "")) + "\n"
+			if nm.contains("/") or nm.contains("\\") or not RSDiagnostics.is_log_file_name(nm):
+				bad.append("log name %s" % nm)
+	else:
+		bad.append("logs is not an array")
+	names.sort()
+	if names != PackedStringArray(["godot.log", "older.log"]):
+		bad.append("log names %s, want godot.log and older.log only" % [names])
+	if not all_content.contains(DIAG_KEEP) or not all_content.contains(DIAG_OLDER_KEEP):
+		bad.append("kept lines missing (nothing useful sent)")
+	var lower := body.to_lower()
+	for f: String in DIAG_FORBIDDEN:
+		if lower.contains(f.to_lower()):
+			# Index only: the value itself is a test secret, still never printed.
+			bad.append("forbidden value #%d in the body" % DIAG_FORBIDDEN.find(f))
+	if body.length() > RSDiagnostics.MAX_TOTAL_CHARS + 4096:
+		bad.append("body %d chars" % body.length())
+	return bad
+
+
+## config_diagnostics: the Advanced tab's Diagnostics rows (caption, toggle,
+## note, button + status) sit below Toggle Debug View in that order, the toggle
+## shows the default (off), the button is disabled and the status reads
+## RSDiagnostics.STATUS_OFF, the tab fits, and nothing resizes the window.
+## diagnostics_off_sends_nothing: with the toggle off, the button handler, the
+## (disabled) button's pressed signal and RSDiagnostics.send_report itself all
+## refuse: no request reaches the stub, no attempt is counted.
+## diagnostics_manual_sanitized: toggle on (through the control, the setting
+## follows), "Send diagnostics" sends one "manual" report to the stub ("Sent"
+## in the status) whose body passes _diag_request_problems.
+func _test_config_diagnostics() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var diag: RSDiagnostics = RS.diagnostics
+	var bad: PackedStringArray = []
+	var size0: Vector2i = wc.size
+	var tab0: int = wc.current_tab_index()
+	if diag == null:
+		_report("config_diagnostics", false, "RS.diagnostics missing")
+		return
+	# --- layout and defaults ---
+	var vb: VBoxContainer = wc.vb_advanced
+	var btn_debug: Node = vb.get_node_or_null(^"btn_debug")
+	var order: Array = [btn_debug, wc.lb_diagnostics_header, wc.ck_share_diagnostics, wc.lb_diagnostics_note, wc.hb_diagnostics]
+	var last: int = -1
+	for n: Variant in order:
+		var idx: int = (n as Node).get_index() if n is Node and (n as Node).get_parent() == vb else -1
+		if idx <= last:
+			bad.append("order: %s at %d after %d" % [(n as Node).name if n is Node else "null", idx, last])
+		last = idx
+	if wc.btn_send_diagnostics == null or wc.btn_send_diagnostics.get_parent() != wc.hb_diagnostics \
+			or wc.lb_diagnostics_status == null or wc.lb_diagnostics_status.get_parent() != wc.hb_diagnostics:
+		bad.append("button / status not on one row")
+	if wc.lb_diagnostics_header != null and (wc.lb_diagnostics_header.theme_type_variation != &"RSConfigHeader" \
+			or wc.lb_diagnostics_header.text != RSWinConfig.DIAGNOSTICS_TITLE):
+		bad.append("caption")
+	if wc.lb_diagnostics_note != null and (wc.lb_diagnostics_note.text != RSWinConfig.DIAGNOSTICS_NOTE \
+			or wc.lb_diagnostics_note.autowrap_mode == TextServer.AUTOWRAP_OFF \
+			or wc.lb_diagnostics_note.theme_type_variation != &"RSConfigMuted"):
+		bad.append("note")
+	if RSSettings.new().share_diagnostics_enabled != false or s.share_diagnostics_enabled != false:
+		bad.append("default not off")
+	if wc.ck_share_diagnostics == null or wc.ck_share_diagnostics.button_pressed \
+			or not wc.btn_send_diagnostics.disabled or wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_OFF:
+		bad.append("off state: toggle=%s button_disabled=%s status='%s'" % [
+			wc.ck_share_diagnostics.button_pressed if wc.ck_share_diagnostics else null,
+			wc.btn_send_diagnostics.disabled if wc.btn_send_diagnostics else null,
+			wc.lb_diagnostics_status.text if wc.lb_diagnostics_status else ""])
+	wc.select_tab(RSWinConfig.TAB_ADVANCED)
+	await _physics_frames(2)
+	await get_tree().process_frame
+	var page := wc.tabs.get_tab_control(RSWinConfig.TAB_ADVANCED) as ScrollContainer
+	if wc.tab_page_needed_height(RSWinConfig.TAB_ADVANCED) > page.size.y + 0.5 or page.get_v_scroll_bar().visible:
+		bad.append("Advanced tab needs %.1f px, page %.1f" % [wc.tab_page_needed_height(RSWinConfig.TAB_ADVANCED), page.size.y])
+
+	# --- off: nothing is sent ---
+	var dir_abs := _diag_stage_logs()
+	var fake := FakeHttpServer.new()
+	var listening: bool = fake.listen()
+	var endpoint0: String = diag.endpoint_override
+	diag.endpoint_override = fake.url()
+	diag.log_dirs_override = PackedStringArray([dir_abs]) if not dir_abs.is_empty() else PackedStringArray()
+	var saved := _diag_set_secrets()
+	var attempts0: int = diag.request_attempts
+	var refused0: int = diag.refused_off
+	var r1: bool = wc.send_diagnostics()
+	wc.btn_send_diagnostics.pressed.emit()
+	var r2: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	await _http_until(fake, func() -> bool: return not fake.requests.is_empty(), 0.5)
+	var off_ok: bool = listening and not dir_abs.is_empty() and not r1 and not r2 and fake.requests.is_empty() \
+		and diag.request_attempts == attempts0 and diag.refused_off == refused0 + 1 and not diag.is_busy() \
+		and wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_OFF and not s.share_diagnostics_enabled
+	_report("diagnostics_off_sends_nothing", off_ok,
+		"stub=%s logs_staged=%s handler=%s direct=%s requests=%d attempts +%d refused +%d status='%s'" % [
+		listening, not dir_abs.is_empty(), r1, r2, fake.requests.size(), diag.request_attempts - attempts0,
+		diag.refused_off - refused0, wc.lb_diagnostics_status.text])
+
+	# --- on: one sanitized manual report ---
+	_begin()
+	wc.ck_share_diagnostics.button_pressed = true
+	var on_state: bool = s.share_diagnostics_enabled and not wc.btn_send_diagnostics.disabled \
+		and wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_OFF
+	wc.btn_send_diagnostics.pressed.emit()
+	var sending: bool = diag.is_busy() and wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_SENDING \
+		and wc.btn_send_diagnostics.disabled
+	var arrived: bool = await _http_until(fake, func() -> bool: return fake.requests.size() >= 1 and not diag.is_busy(), 8.0)
+	var problems := PackedStringArray()
+	if fake.requests.size() == 1:
+		problems = _diag_request_problems(fake.requests[0], RSDiagnostics.TRIGGER_MANUAL)
+	var sent_ok: bool = arrived and fake.requests.size() == 1 and diag.status_text == RSDiagnostics.STATUS_SENT \
+		and wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_SENT and not wc.btn_send_diagnostics.disabled \
+		and diag.request_attempts == attempts0 + 1 and diag.last_trigger == RSDiagnostics.TRIGGER_MANUAL
+	var twitch_token_checked: bool = saved.has("_refresh_token")
+	# Restore: toggle off through the control, secrets back, folder gone.
+	wc.ck_share_diagnostics.button_pressed = false
+	var off_again: bool = not s.share_diagnostics_enabled and wc.btn_send_diagnostics.disabled \
+		and wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_OFF
+	_diag_restore_secrets(saved)
+	diag.endpoint_override = endpoint0
+	diag.log_dirs_override = PackedStringArray()
+	fake.stop()
+	var cleaned: bool = _diag_cleanup_logs()
+	# Unconditional: a debounced save may already have written the test values.
+	RS.save_settings()
+	_diag_attempts_before_start = diag.request_attempts
+	_report("diagnostics_manual_sanitized", on_state and sending and sent_ok and problems.is_empty() and off_again and cleaned,
+		"toggle_on_enables_button=%s sending=%s sent=%s(requests=%d status='%s') problems=%s twitch_token_checked=%s toggle_off_again=%s cleaned=%s" % [
+		on_state, sending, sent_ok, fake.requests.size(), diag.status_text, problems, twitch_token_checked, off_again, cleaned])
+
+	wc.select_tab(tab0)
+	await _physics_frames(2)
+	if wc.size != size0:
+		bad.append("window %s -> %s" % [size0, wc.size])
+	_report("config_diagnostics", bad.is_empty(), "size=%s problems=%s" % [wc.size, bad])
+
+
+## diagnostics_startup_off: "Save & Start Overlay" ran the startup hook once
+## (RSMain._start_sources -> send_startup_report) with Share diagnostics off
+## (the default): nothing sent, no attempt since config_diagnostics.
+## diagnostics_startup_on: with the toggle on, the startup report goes out once
+## (trigger "startup", body passes _diag_request_problems); a second call in the
+## same session sends nothing more.
+func _test_diagnostics_startup() -> void:
+	_begin()
+	var diag: RSDiagnostics = RS.diagnostics
+	var s: RSSettings = RS.settings
+	var off_ok: bool = RS.overlay_active and diag.startup_runs == 1 and not diag.startup_sent \
+		and diag.request_attempts == _diag_attempts_before_start and not s.share_diagnostics_enabled
+	_report("diagnostics_startup_off", off_ok, "overlay_active=%s startup_runs=%d startup_sent=%s attempts=%d (before Start %d) toggle=%s" % [
+		RS.overlay_active, diag.startup_runs, diag.startup_sent, diag.request_attempts, _diag_attempts_before_start,
+		s.share_diagnostics_enabled])
+
+	_begin()
+	var dir_abs := _diag_stage_logs()
+	var fake := FakeHttpServer.new()
+	var listening: bool = fake.listen()
+	var endpoint0: String = diag.endpoint_override
+	diag.endpoint_override = fake.url()
+	diag.log_dirs_override = PackedStringArray([dir_abs]) if not dir_abs.is_empty() else PackedStringArray()
+	var saved := _diag_set_secrets()
+	s.share_diagnostics_enabled = true
+	diag._startup_done = false
+	diag.startup_sent = false
+	diag.send_startup_report()
+	var arrived: bool = await _http_until(fake, func() -> bool: return fake.requests.size() >= 1 and not diag.is_busy(), 8.0)
+	var problems := PackedStringArray()
+	if fake.requests.size() == 1:
+		problems = _diag_request_problems(fake.requests[0], RSDiagnostics.TRIGGER_STARTUP)
+	var sent_ok: bool = arrived and diag.startup_sent and diag.status_text == RSDiagnostics.STATUS_SENT
+	diag.send_startup_report()
+	await _http_until(fake, func() -> bool: return fake.requests.size() > 1, 0.5)
+	var once: bool = fake.requests.size() == 1
+	s.share_diagnostics_enabled = false
+	# The setting was flipped directly (not through the control) and the
+	# report_finished refresh pressed ck_share_diagnostics; sync it back so
+	# later checks start from an unpressed toggle.
+	if RS.win_config != null:
+		RS.win_config.refresh_diagnostics_controls()
+	_diag_restore_secrets(saved)
+	diag.endpoint_override = endpoint0
+	diag.log_dirs_override = PackedStringArray()
+	fake.stop()
+	var cleaned: bool = _diag_cleanup_logs()
+	_report("diagnostics_startup_on", listening and sent_ok and problems.is_empty() and once and cleaned,
+		"stub=%s sent=%s(status '%s') problems=%s once_per_session=%s(requests=%d) cleaned=%s" % [
+		listening, sent_ok, diag.status_text, problems, once, fake.requests.size(), cleaned])
+
+
+## diagnostics_no_token: Share diagnostics on but no device token configured
+## (the settings field blank; the smoke run unsets NIVEK_DEVICE_TOKEN and pins
+## nivek_relay.env empty). The endpoint needs the token, so: the Send
+## diagnostics button is disabled and the status reads
+## RSDiagnostics.STATUS_NO_TOKEN (on one clipped line); the button handler,
+## the button's pressed signal, send_report and the startup report all refuse,
+## no request reaches the loopback stub and no attempt is counted. With the
+## toggle off again STATUS_OFF wins; a token in settings re-enables the button
+## and clears the message. The window is never resized.
+func _test_diagnostics_no_token() -> void:
+	_begin()
+	const NAME := "diagnostics_no_token"
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	var diag: RSDiagnostics = RS.diagnostics
+	var bad: PackedStringArray = []
+	var size0: Vector2i = wc.size
+	var dir_abs := _diag_stage_logs()
+	var fake := FakeHttpServer.new()
+	var listening: bool = fake.listen()
+	var endpoint0: String = diag.endpoint_override
+	diag.endpoint_override = fake.url()
+	diag.log_dirs_override = PackedStringArray([dir_abs]) if not dir_abs.is_empty() else PackedStringArray()
+	var token0: String = s.nivek_device_token
+	s.nivek_device_token = ""
+	if not listening or dir_abs.is_empty():
+		bad.append("stub=%s logs_staged=%s" % [listening, not dir_abs.is_empty()])
+	if diag.has_device_token():
+		bad.append("a device token is still configured (environment or nivek_relay.env)")
+	var attempts0: int = diag.request_attempts
+	var no_token0: int = diag.refused_no_token
+	var off0: int = diag.refused_off
+
+	# Start from a known state: setting off and the control synced to it, so
+	# pressing the toggle below really emits toggled (a still-pressed control
+	# would emit nothing and leave the setting off).
+	if s.share_diagnostics_enabled:
+		wc.ck_share_diagnostics.button_pressed = false
+	s.share_diagnostics_enabled = false
+	wc.refresh_diagnostics_controls()
+	if wc.ck_share_diagnostics.button_pressed:
+		bad.append("toggle still pressed with the setting off")
+	# Toggle on through the control: button disabled, pairing message shown.
+	wc.ck_share_diagnostics.button_pressed = true
+	if not s.share_diagnostics_enabled or not wc.btn_send_diagnostics.disabled \
+			or wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_NO_TOKEN:
+		bad.append("on without token: toggle=%s button_disabled=%s status='%s'" % [
+			s.share_diagnostics_enabled, wc.btn_send_diagnostics.disabled, wc.lb_diagnostics_status.text])
+	if not wc.lb_diagnostics_status.clip_text or wc.lb_diagnostics_status.autowrap_mode != TextServer.AUTOWRAP_OFF:
+		bad.append("status label no longer clips on one line")
+	# The button (handler and signal), a direct call and the startup report.
+	var r1: bool = wc.send_diagnostics()
+	wc.btn_send_diagnostics.pressed.emit()
+	var r2: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var startup_done0: bool = diag._startup_done
+	var startup_sent0: bool = diag.startup_sent
+	diag._startup_done = false
+	diag.startup_sent = false
+	diag.send_startup_report()
+	var startup_sent: bool = diag.startup_sent
+	diag._startup_done = startup_done0
+	diag.startup_sent = startup_sent0
+	await _http_until(fake, func() -> bool: return not fake.requests.is_empty(), 0.5)
+	if r1 or r2 or startup_sent:
+		bad.append("reported started: handler=%s direct=%s startup=%s" % [r1, r2, startup_sent])
+	if not fake.requests.is_empty() or diag.request_attempts != attempts0 or diag.is_busy():
+		bad.append("sent: requests=%d attempts +%d busy=%s" % [fake.requests.size(), diag.request_attempts - attempts0, diag.is_busy()])
+	if diag.refused_no_token != no_token0 + 4:
+		bad.append("refused_no_token +%d, want +4" % (diag.refused_no_token - no_token0))
+	if diag.status_text != RSDiagnostics.STATUS_NO_TOKEN or wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_NO_TOKEN \
+			or not wc.btn_send_diagnostics.disabled:
+		bad.append("after refusals: status='%s' label='%s' button_disabled=%s" % [
+			diag.status_text, wc.lb_diagnostics_status.text, wc.btn_send_diagnostics.disabled])
+
+	# Off wins: toggle off (still no token) shows STATUS_OFF and refuses as off.
+	wc.ck_share_diagnostics.button_pressed = false
+	var r3: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	if r3 or wc.lb_diagnostics_status.text != RSDiagnostics.STATUS_OFF or diag.status_text != RSDiagnostics.STATUS_OFF \
+			or diag.refused_off != off0 + 1 or diag.refused_no_token != no_token0 + 4:
+		bad.append("off with no token: label='%s' status='%s' refused_off +%d refused_no_token +%d" % [
+			wc.lb_diagnostics_status.text, diag.status_text, diag.refused_off - off0, diag.refused_no_token - no_token0])
+
+	# Paired again (settings token; the relay is not restarted here): the
+	# button is enabled and the message is gone. Nothing is pressed.
+	wc.ck_share_diagnostics.button_pressed = true
+	s.nivek_device_token = DIAG_DEVICE_TOKEN
+	wc.refresh_diagnostics_controls()
+	if wc.btn_send_diagnostics.disabled or wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_NO_TOKEN \
+			or wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_OFF:
+		bad.append("paired: button_disabled=%s label='%s'" % [wc.btn_send_diagnostics.disabled, wc.lb_diagnostics_status.text])
+
+	# Restore.
+	wc.ck_share_diagnostics.button_pressed = false
+	s.nivek_device_token = token0
+	wc.refresh_diagnostics_controls()
+	await _http_until(fake, func() -> bool: return not fake.requests.is_empty(), 0.2)
+	if not fake.requests.is_empty() or diag.request_attempts != attempts0:
+		bad.append("a request reached the stub (%d)" % fake.requests.size())
+	diag.endpoint_override = endpoint0
+	diag.log_dirs_override = PackedStringArray()
+	fake.stop()
+	if not _diag_cleanup_logs():
+		bad.append("scratch logs not removed")
+	# Unconditional: a debounced save may already have written the test values.
+	RS.save_settings()
+	if wc.size != size0:
+		bad.append("window %s -> %s" % [size0, wc.size])
+	_report(NAME, bad.is_empty(), "problems=%s" % [bad])
+
+
+## Points RS.diagnostics at a fresh loopback stub with the scratch logs and the
+## test secrets, Share diagnostics on (the setting only; the control is synced
+## back by _diag_session_end). Returns the state _diag_session_end restores, or
+## {} when the stub or the logs could not be set up.
+func _diag_session_begin(log_dir_abs: String) -> Dictionary:
+	var diag: RSDiagnostics = RS.diagnostics
+	var fake := FakeHttpServer.new()
+	if not fake.listen() or log_dir_abs.is_empty():
+		fake.stop()
+		return {}
+	var st := {"fake": fake, "endpoint0": diag.endpoint_override, "saved": _diag_set_secrets(),
+		"toggle0": RS.settings.share_diagnostics_enabled}
+	diag.endpoint_override = fake.url()
+	diag.log_dirs_override = PackedStringArray([log_dir_abs])
+	RS.settings.share_diagnostics_enabled = true
+	return st
+
+
+func _diag_session_end(st: Dictionary) -> void:
+	var diag: RSDiagnostics = RS.diagnostics
+	RS.settings.share_diagnostics_enabled = st["toggle0"]
+	if RS.win_config != null:
+		RS.win_config.refresh_diagnostics_controls()
+	_diag_restore_secrets(st["saved"])
+	diag.endpoint_override = st["endpoint0"]
+	diag.log_dirs_override = PackedStringArray()
+	diag.extra_names = PackedStringArray()
+	(st["fake"] as FakeHttpServer).stop()
+	# Unconditional: a debounced save may already have written the test values.
+	RS.save_settings()
+
+
+## diagnostics_word_names: the CI leak, end to end. Known names that are words
+## of the sanitizer's own patterns ("home" as a HOME folder named "home" once
+## added on CI, "secret", "users", "media", "token") are collected
+## (RSDiagnostics.extra_names) and a manual report is sent to the loopback
+## stub: the body passes _diag_request_problems (no smokelinuxuser from
+## "/home/smokelinuxuser/...", no client_secret value, ...).
+func _test_diagnostics_word_names() -> void:
+	_begin()
+	const NAME := "diagnostics_word_names"
+	var diag: RSDiagnostics = RS.diagnostics
+	var st := _diag_session_begin(_diag_stage_logs())
+	if st.is_empty():
+		_diag_cleanup_logs()
+		_report(NAME, false, "stub or scratch logs not set up")
+		return
+	var fake: FakeHttpServer = st["fake"]
+	diag.extra_names = PackedStringArray(["home", "secret", "users", "media", "token"])
+	var collected: PackedStringArray = diag.collect_names()
+	var has_home: bool = collected.has("home") and collected.has("secret")
+	var started: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var arrived: bool = await _http_until(fake, func() -> bool: return fake.requests.size() >= 1 and not diag.is_busy(), 8.0)
+	var problems := PackedStringArray()
+	var linux_user_gone := false
+	if fake.requests.size() == 1:
+		problems = _diag_request_problems(fake.requests[0], RSDiagnostics.TRIGGER_MANUAL)
+		linux_user_gone = not str(fake.requests[0].get("body", "")).to_lower().contains("smokelinuxuser")
+	var sent: bool = started and arrived and fake.requests.size() == 1 and diag.status_text == RSDiagnostics.STATUS_SENT
+	_diag_session_end(st)
+	var cleaned: bool = _diag_cleanup_logs()
+	_report(NAME, has_home and sent and linux_user_gone and problems.is_empty() and cleaned,
+		"names_collected=%s sent=%s(requests=%d status '%s') home_folder_user_removed=%s problems=%s cleaned=%s" % [
+		has_home, sent, fake.requests.size(), diag.status_text, linux_user_gone, problems, cleaned])
+
+
+## diagnostics_no_logs: toggle on and paired, but the log folder holds no log
+## file, then only a blank one (whitespace, plus a settings.tres that is never
+## read): send_report refuses, the status reads "No log files to send", the
+## stub gets nothing and no attempt is counted (nivek would answer 400 to an
+## empty "logs").
+func _test_diagnostics_no_logs() -> void:
+	_begin()
+	const NAME := "diagnostics_no_logs"
+	const EMPTY_DIR := "user://smoke_diag_empty_logs"
+	var diag: RSDiagnostics = RS.diagnostics
+	var bad: PackedStringArray = []
+	var dir_abs := ProjectSettings.globalize_path(EMPTY_DIR)
+	if not _in_smoke_dir(dir_abs):
+		_report(NAME, false, "scratch folder not in the smoke data dir")
+		return
+	DirAccess.make_dir_recursive_absolute(dir_abs)
+	var st := _diag_session_begin(dir_abs)
+	if st.is_empty():
+		DirAccess.remove_absolute(dir_abs)
+		_report(NAME, false, "stub not listening")
+		return
+	var fake: FakeHttpServer = st["fake"]
+	var attempts0: int = diag.request_attempts
+	var r_none: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var status_none: String = diag.status_text
+	_write_test_file(EMPTY_DIR + "/godot.log", "  \n\n\t\n")
+	_write_test_file(EMPTY_DIR + "/settings.tres", "SMOKE_DIAG_SETTINGS_MARKER\n")
+	var r_blank: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+	var status_blank: String = diag.status_text
+	var payload_logs: int = (diag.build_payload(RSDiagnostics.TRIGGER_MANUAL)["logs"] as Array).size()
+	await _http_until(fake, func() -> bool: return not fake.requests.is_empty(), 0.5)
+	if r_none or status_none != RSDiagnostics.STATUS_NO_LOGS:
+		bad.append("no files: started=%s status='%s'" % [r_none, status_none])
+	if r_blank or status_blank != RSDiagnostics.STATUS_NO_LOGS or payload_logs != 0:
+		bad.append("blank file: started=%s status='%s' logs=%d" % [r_blank, status_blank, payload_logs])
+	if not fake.requests.is_empty() or diag.request_attempts != attempts0 or diag.is_busy():
+		bad.append("sent: requests=%d attempts +%d busy=%s" % [fake.requests.size(), diag.request_attempts - attempts0, diag.is_busy()])
+	if RS.win_config != null and RS.win_config.lb_diagnostics_status.text != RSDiagnostics.STATUS_NO_LOGS:
+		bad.append("config status '%s'" % RS.win_config.lb_diagnostics_status.text)
+	_diag_session_end(st)
+	_remove_test_file(EMPTY_DIR + "/godot.log")
+	_remove_test_file(EMPTY_DIR + "/settings.tres")
+	DirAccess.remove_absolute(dir_abs)
+	if DirAccess.dir_exists_absolute(dir_abs):
+		bad.append("scratch folder not removed")
+	_report(NAME, bad.is_empty(), "problems=%s" % [bad])
+
+
+## diagnostics_http_status: the loopback stub answers each report with an
+## error: 401 -> "Device token rejected, pair again", 413 -> "Report too
+## large", 429 with Retry-After: 90 -> "Try again in 2 min", 429 without it ->
+## the generic retry message, 500 -> "Failed: HTTP 500"; the config window's
+## status shows the same. Plus http_failure_text on fixed headers (Retry-After
+## any case, rounded up, at least 1 min; an HTTP date -> generic).
+func _test_diagnostics_http_status() -> void:
+	_begin()
+	const NAME := "diagnostics_http_status"
+	var diag: RSDiagnostics = RS.diagnostics
+	var bad: PackedStringArray = []
+	var st := _diag_session_begin(_diag_stage_logs())
+	if st.is_empty():
+		_diag_cleanup_logs()
+		_report(NAME, false, "stub or scratch logs not set up")
+		return
+	var fake: FakeHttpServer = st["fake"]
+	var cases: Array = [
+		[401, "", RSDiagnostics.STATUS_TOKEN_REJECTED],
+		[413, "", RSDiagnostics.STATUS_TOO_LARGE],
+		[429, "Retry-After: 90\r\n", "Try again in 2 min"],
+		[429, "", RSDiagnostics.STATUS_RETRY_LATER],
+		[500, "", "Failed: HTTP 500"],
+	]
+	for i: int in cases.size():
+		var c: Array = cases[i]
+		fake.status_code = c[0]
+		fake.extra_headers = c[1]
+		var started: bool = diag.send_report(RSDiagnostics.TRIGGER_MANUAL)
+		var arrived: bool = await _http_until(fake, func() -> bool: return fake.requests.size() >= i + 1 and not diag.is_busy(), 8.0)
+		var label: String = RS.win_config.lb_diagnostics_status.text if RS.win_config != null else str(c[2])
+		if not started or not arrived or diag.status_text != c[2] or label != c[2]:
+			bad.append("%d%s: started=%s arrived=%s status='%s' label='%s'" % [
+				c[0], " (Retry-After)" if not str(c[1]).is_empty() else "", started, arrived, diag.status_text, label])
+	var unit := {
+		"a": [429, PackedStringArray(["retry-after: 120"]), "Try again in 2 min"],
+		"b": [429, PackedStringArray(["Content-Type: application/json", "Retry-After: 1"]), "Try again in 1 min"],
+		"c": [429, PackedStringArray(["Retry-After: 0"]), "Try again in 1 min"],
+		"d": [429, PackedStringArray(["Retry-After: Wed, 21 Oct 2026 07:28:00 GMT"]), RSDiagnostics.STATUS_RETRY_LATER],
+		"e": [401, PackedStringArray(), RSDiagnostics.STATUS_TOKEN_REJECTED],
+		"f": [404, PackedStringArray(), "Failed: HTTP 404"],
+	}
+	for k: String in unit:
+		var u: Array = unit[k]
+		var got: String = RSDiagnostics.http_failure_text(u[0], u[1])
+		if got != u[2]:
+			bad.append("http_failure_text %s: '%s' (want '%s')" % [k, got, u[2]])
+	_diag_session_end(st)
+	if not _diag_cleanup_logs():
+		bad.append("scratch logs not removed")
+	_report(NAME, bad.is_empty(), "requests=%d problems=%s" % [fake.requests.size(), bad])
+
+
+## diagnostics_endpoint: RSDiagnostics.endpoint_from_relay_url (wss -> https,
+## ws -> http, same host and port, path /api/overlay/diagnostics, no query or
+## user info, blank -> the default, other schemes -> none), and endpoint_url()
+## on the live node: from RS.settings.nivek_relay_url, overridden by
+## NIVEK_DIAGNOSTICS_URL. Computed only: nothing is sent.
+func _test_diagnostics_endpoint() -> void:
+	_begin()
+	var cases := {
+		"wss://peanutbudderbot.com/api/overlay/connect": "https://peanutbudderbot.com/api/overlay/diagnostics",
+		"ws://127.0.0.1:8787/api/overlay/connect": "http://127.0.0.1:8787/api/overlay/diagnostics",
+		"WSS://Relay.Example.test:4443/x/y?token=abc#frag": "https://Relay.Example.test:4443/api/overlay/diagnostics",
+		"https://relay.example.test/foo": "https://relay.example.test/api/overlay/diagnostics",
+		"http://relay.example.test:8080": "http://relay.example.test:8080/api/overlay/diagnostics",
+		"wss://user:pw@relay.example.test/api/overlay/connect": "https://relay.example.test/api/overlay/diagnostics",
+		"relay.example.test/api/overlay/connect": "https://relay.example.test/api/overlay/diagnostics",
+		"  wss://peanutbudderbot.com/api/overlay/connect  ": "https://peanutbudderbot.com/api/overlay/diagnostics",
+		"": RSDiagnostics.DEFAULT_ENDPOINT,
+		"ftp://relay.example.test/x": "",
+		"wss://": "",
+		"wss:///api/overlay/connect": "",
+	}
+	var bad: PackedStringArray = []
+	for k: String in cases:
+		var got: String = RSDiagnostics.endpoint_from_relay_url(k)
+		if got != cases[k]:
+			bad.append("'%s' -> '%s' (want '%s')" % [k, got, cases[k]])
+	if RSDiagnostics.DEFAULT_ENDPOINT != "https://peanutbudderbot.com/api/overlay/diagnostics":
+		bad.append("default endpoint")
+	if RSDiagnostics.endpoint_from_relay_url(RSSettings.new().nivek_relay_url) != RSDiagnostics.DEFAULT_ENDPOINT:
+		bad.append("default relay url does not give the default endpoint")
+	var diag: RSDiagnostics = RS.diagnostics
+	var s: RSSettings = RS.settings
+	var endpoint0: String = diag.endpoint_override
+	var url0: String = s.nivek_relay_url
+	diag.endpoint_override = ""
+	s.nivek_relay_url = "ws://relay.example.test:8787/api/overlay/connect"
+	var from_settings: String = diag.endpoint_url()
+	OS.set_environment(RSDiagnostics.ENV_URL, "http://127.0.0.1:9/env-override")
+	var from_env: String = diag.endpoint_url()
+	OS.unset_environment(RSDiagnostics.ENV_URL)
+	var after_env: String = diag.endpoint_url()
+	s.nivek_relay_url = url0
+	diag.endpoint_override = endpoint0
+	if from_settings != "http://relay.example.test:8787/api/overlay/diagnostics":
+		bad.append("from settings '%s'" % from_settings)
+	if from_env != "http://127.0.0.1:9/env-override" or after_env != from_settings:
+		bad.append("env override '%s' / after '%s'" % [from_env, after_env])
+	_report("diagnostics_endpoint", bad.is_empty() and diag.request_attempts == _diag_attempts_before_start,
+		"cases=%d problems=%s" % [cases.size(), bad])
+
+
+## diagnostics_sanitize: RSDiagnostics.sanitize on fixed text with explicit
+## secrets and names: configured values (any case), JSON / key=value / header /
+## IRC / URL secrets, long token-like runs, chatter names in this app's log
+## lines and alert lines (follow / raid, localized display names), a display
+## name differing from the login, #channel names, IRC tag names, home folder
+## user names are all gone; ordinary text (error codes, numbers, messages,
+## user:// paths, colour codes) stays.
+func _test_diagnostics_sanitize() -> void:
+	_begin()
+	var secrets := PackedStringArray(["cfgSecretAbc", "smoke-client-id-xyz", "pw!"])
+	var names := PackedStringArray(["StreamerPerson", "chattyviewer", "ChattyDisplayX"])
+	var text := "\n".join(PackedStringArray([
+		"token CFGSECRETABC and smoke-client-id-xyz",
+		"broadcaster streamerperson went live; Chattyviewer said hi",
+		"{\"refresh_token\": \"r3fr3shT0k3nValue\", \"display_name\": \"SomeDisplay\", \"code\": 4003}",
+		"client_secret=abcSecret99 device_token: devTok77 api_key='k3yK3y'",
+		"Authorization: OAuth oauthTok55",
+		"< PASS oauth:ircTok123",
+		"wss://bob:hunter2@relay.example.test/api/overlay/connect",
+		"Power-up '%s' from bitsgiver9: duplicate id" % "jumpscare",
+		"C:\\\\Users\\\\WinPerson\\\\AppData and C:/Users/WinPerson2/x and /home/linuxperson/x",
+		"raw 0123456789abcdef0123456789abcdef here",
+		"\u001b[1mbold\u001b[0m KEEP_ME error 4003 volume 80",
+		# Display name differing from the login (both known), a localized
+		# display name, a #channel, alert lines, IRC tags.
+		"ChattyDisplayX cheered 100",
+		"Cheer: 100 bits from \u5c0f\u660e\u3061\u3083\u3093 (anon=false)",
+		"Joined #chanform_q now; log at user://logs/godot.log [color=#00ff00]ok[/color]",
+		"Follow alert: followed by followerz5",
+		"Raid alert: 3 viewers from raidfriend4",
+		"@badge-info=;display-name=IrcDisp2;login=irclogin2;user-id=4455667 :tmi.twitch.tv USERNOTICE #chanform_q",
+	]))
+	var out: String = RSDiagnostics.sanitize(text, secrets, names)
+	var gone := ["cfgsecretabc", "smoke-client-id-xyz", "streamerperson", "chattyviewer", "r3fr3sht0k3nvalue", "somedisplay",
+		"abcsecret99", "devtok77", "k3yk3y", "oauthtok55", "irctok123", "hunter2", "bob:", "bitsgiver9", "winperson",
+		"winperson2", "linuxperson", "0123456789abcdef0123456789abcdef", "\u001b[", "chattydisplayx",
+		"\u5c0f\u660e\u3061\u3083\u3093", "chanform_q", "followerz5", "raidfriend4", "ircdisp2", "irclogin2", "4455667"]
+	var bad: PackedStringArray = []
+	var lower := out.to_lower()
+	for g: String in gone:
+		if lower.contains(g):
+			bad.append("still has #%d" % gone.find(g))
+	for keep: String in ["KEEP_ME error 4003 volume 80", "4003", "relay.example.test/api/overlay/connect", "bold",
+			"user://logs/godot.log", "[color=#00ff00]"]:
+		if not out.contains(keep):
+			bad.append("lost '%s'" % keep)
+	# A 3-character secret (MIN_REPLACE_LEN) is still replaced verbatim.
+	if RSDiagnostics.sanitize("a pw! b", PackedStringArray(["pw!"])).contains("pw!"):
+		bad.append("3-char secret kept")
+	if RSDiagnostics.sanitize("") != "":
+		bad.append("empty text")
+	# Known names that are words of the patterns themselves ("home", "secret",
+	# "Users", "media", "token"): the patterns run first, so the home-folder
+	# user names and the client_secret values are still removed, and the names
+	# then go as whole words only (not inside "homework" or "client_secret").
+	var word_names := PackedStringArray(["home", "secret", "Users", "media", "token"])
+	var wtext := "\n".join(PackedStringArray([
+		"Data folder: /home/smokelinuxuser/.local/share/godot",
+		"Data folder: C:\\Users\\WinWordUser\\AppData",
+		"mounted /media/mediaperson/disk",
+		"POST https://id.twitch.tv/oauth2/token?client_secret=wordSecret42&grant_type=refresh_token",
+		"client_secret=wordSecret43 next",
+		"secret home media token stay home",
+		"keep homework secretly tokens",
+	]))
+	var wout: String = RSDiagnostics.sanitize(wtext, PackedStringArray(), word_names)
+	var wlower := wout.to_lower()
+	for g: String in ["smokelinuxuser", "winworduser", "mediaperson", "wordsecret42", "wordsecret43"]:
+		if wlower.contains(g):
+			bad.append("word names: still has '%s'" % g)
+	for keep: String in ["client_secret=" + RSDiagnostics.REDACTED + " next", "keep homework secretly tokens",
+			"<user> <user> <user> <user> stay <user>", "/<user>/<user>/.local/share/godot"]:
+		if not wout.contains(keep):
+			bad.append("word names: missing '%s'" % keep)
+	# Placeholders survive names "user" / "redacted"; an "<id>_<login>" word
+	# (users folder file) goes when a part is known; a longer word containing
+	# a name stays; a name with punctuation is bounded where it has word ends.
+	var ph: String = RSDiagnostics.replace_names("a <user> b <redacted> user", PackedStringArray(["user", "redacted"]))
+	if ph != "a <user> b <redacted> <user>":
+		bad.append("placeholders: '%s'" % ph)
+	var comp: String = RSDiagnostics.replace_names("users/778899001_cachedlogin_k.json", PackedStringArray(["cachedlogin_k"]))
+	if comp != "users/<user>.json":
+		bad.append("id_login file: '%s'" % comp)
+	var whole: String = RSDiagnostics.replace_names("chattyviewer2 Chattyviewer", PackedStringArray(["chattyviewer"]))
+	if whole != "chattyviewer2 <user>":
+		bad.append("whole words: '%s'" % whole)
+	var dotted: String = RSDiagnostics.replace_names("by first.last and xfirst.lastx and First.Last.", PackedStringArray(["first.last"]))
+	if dotted != "by <user> and xfirst.lastx and <user>.":
+		bad.append("punctuated name: '%s'" % dotted)
+	# The OS account names: a HOME folder only counts when it is the account
+	# name (CI: HOME=.../home, USER=runner gives no "home").
+	var ci_names: PackedStringArray = RSDiagnostics.account_names({"HOME": "/home/runner/work/_temp/rso/home", "USER": "runner"})
+	if ci_names != PackedStringArray(["runner"]):
+		bad.append("account names (CI) %s" % [ci_names])
+	var win_names: PackedStringArray = RSDiagnostics.account_names({"USERPROFILE": "C:\\Users\\Kev", "USERNAME": "kev"})
+	if not win_names.has("Kev") or not win_names.has("kev"):
+		bad.append("account names (Windows) %s" % [win_names])
+	_report("diagnostics_sanitize", bad.is_empty(), "problems=%s" % [bad])
+
+
+## settings_share_diagnostics_default: RSSettings.share_diagnostics_enabled is
+## false by default; a settings.tres from before the key loads it false and
+## keeps its other values, nothing migrated, and a save keeps them without
+## writing the key (default values are not stored).
+func _test_settings_share_diagnostics_default() -> void:
+	_begin()
+	const NAME := "settings_share_diagnostics_default"
+	var path := ProjectSettings.globalize_path("user://smoke_share_diagnostics_default.tres")
+	var resaved_path := ProjectSettings.globalize_path("user://smoke_share_diagnostics_default_resaved.tres")
+	if not (_in_smoke_dir(path) and _in_smoke_dir(resaved_path)):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		return
+	var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
+		+ '[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]\n\n' \
+		+ '[resource]\nscript = ExtResource("1_rsset")\nkevin_channel_extras = true\nchat_notifications_enabled = false\n' \
+		+ 'discord_url = "https://discord.gg/smokeDiagOld"\nthanks_min_bits = 9\n'
+	_write_test_file(path, text)
+	var check := func(r: RSSettings) -> bool:
+		return r != null and r.share_diagnostics_enabled == false and r.kevin_channel_extras == true \
+			and r.chat_notifications_enabled == false and r.discord_url == "https://discord.gg/smokeDiagOld" \
+			and r.thanks_min_bits == 9
+	var default_off: bool = RSSettings.new().share_diagnostics_enabled == false
+	var old: RSSettings = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var loaded_ok: bool = check.call(old) and old.migrated_keys.is_empty()
+	var resaved_ok := false
+	var key_not_written := false
+	if old != null and ResourceSaver.save(old, resaved_path) == OK:
+		var again: RSSettings = ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+		resaved_ok = check.call(again)
+		key_not_written = not _read_test_file(resaved_path).contains("share_diagnostics_enabled")
+	old = null
+	_remove_test_file(path)
+	_remove_test_file(resaved_path)
+	var cleaned: bool = not FileAccess.file_exists(path) and not FileAccess.file_exists(resaved_path)
+	_report(NAME, default_off and loaded_ok and resaved_ok and key_not_written and cleaned,
+		"default_off=%s old_file_loads_off_keeps_values=%s resaved=%s key_not_written=%s cleaned=%s" % [
+		default_off, loaded_ok, resaved_ok, key_not_written, cleaned])

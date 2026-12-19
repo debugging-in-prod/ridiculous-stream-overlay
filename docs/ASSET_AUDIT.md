@@ -197,7 +197,7 @@ reference), or decide on a scene edit separately.
 
 | Path | Format | Size | Referenced by | Provenance | Notes |
 |---|---|---|---|---|---|
-| `icon.png` | png | 1 KB | `project.godot` (`config/icon`), `instances/btn_floating_menu.tscn`, `instances/entries/entry_beans.tscn`, `instances/entries/entry_game_list.tscn`, `instances/welcome/pnl_welcome.tscn` (+ a few scenes by uid) | **upstream-iRad** | Project icon. (added 2024-11-01, bb7b640) |
+| `icon.png` | png | 1 KB | `project.godot` (`config/icon`), `instances/btn_floating_menu.tscn`, `instances/entries/entry_beans.tscn`, `instances/entries/entry_game_list.tscn` (+ a few scenes by uid) | **upstream-iRad** | Project icon. (added 2024-11-01, bb7b640) |
 | `icon.svg` | svg | 1 KB | **unreferenced** (the `icon.svg` hits are the add-ons' own icons) | **upstream-iRad** | Godot-style project icon (default Godot icon shape; Godot logo is CC BY 4.0). (added 2024-11-01, bb7b640) |
 | `lib/games_info/itchio_icon.svg` | svg | 2 KB | `instances/entries/entry_game_list.gd`, `lib/games_info/ItchIOService.gd`, `lib/games_info/pnl_itchio_app_info.tscn` | **third-party trademark** | itch.io logo. (added 2025-07-05, f9147ff) |
 | `lib/games_info/steam_icon.png` | png | 1 KB | `lib/games_info/SteamService.gd` | **third-party trademark** | Steam logo (Valve trademark). (added 2025-07-05, f9147ff) |

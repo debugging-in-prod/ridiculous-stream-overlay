@@ -33,9 +33,8 @@ a PR finishes an item here, remove the item. Checked against `main` @ 5eb1f90.
   change.
 - Startup, config window and overlay behaviour: see CLAUDE.md (startup rule,
   five-tab fixed-size config window, "Save & Start Overlay").
-- The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
-  code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
-  the opt-in Turn Stream Off Power-up uses `NoOBSWS` only to send
+- The OBS module (`NoOBSWS`) is disabled in code (`RSMain.start_everything`).
+  Exception: the opt-in Turn Stream Off Power-up uses `NoOBSWS` only to send
   `StopStream`. Not yet tried against a real OBS; the smoke test uses a fake
   OBS v5 server.
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel
@@ -141,7 +140,7 @@ that removes the need for users to bring their own Twitch client ID/secret.
   renamed keys go in `RSSettings.LEGACY_RENAMED_KEYS`; credential values are
   never printed or logged.
 - Open questions: the relay event shape and ordering for each Twitch event
-  and for chat, and which events (if any) stay local; how the streamer signs
+  and for chat; how the streamer signs
   in through nivek (browser consent stays with the streamer); what replaces
   "Connect with Twitcher" in the config window; what `RS.cheer_source()`
   falls back to without a relay token.
@@ -177,13 +176,6 @@ small, separate PR, covered by the smoke test, with no behaviour change unless
 stated.
 
 Candidates (pick what is cheap; skip anything that grows):
-- Commented-out code left on purpose until its feature is decided
-  (re-enabled, replaced or dropped): the disabled welcome flow
-  (`instances/welcome/*`, `instances/settings/pnl_twitch_auth_irc.gd`, the
-  `RSMain.welcome_panel_check` show path), the OBS panel (`pnl_obs_ws.gd`),
-  the wheel of random's raid call, `param_inspector.gd`'s shard
-  sub-inspector, the `!tts_*` locale map next to `RSCustom.tts()`. `lib/` is
-  third-party code; leave it.
 - Reward titles such as `Granades!` must match the Twitch reward, so leave
   those unless the reward is renamed too.
 
@@ -217,8 +209,7 @@ Done when:
 
 Work items:
 - New config menus and changed first-run flows are allowed; the current flows
-  can change. The disabled welcome flow can be dropped or replaced (its last
-  unique job, entering Twitch app credentials, is in the config window now).
+  can change. Twitch app credentials are entered in the config window.
 - Remove the need for users to bring their own Twitch client ID/secret: being
   done by "Near-term: replace Twitcher with nivek" at the top of this
   section.
@@ -363,25 +354,3 @@ Work items, in order:
   rate limits; the poll interval; how to detect touchdowns (score deltas or
   play data); how it reaches the overlay (likely a new relay kind); and the
   chat command shape for setting the team.
-- **Opt-in diagnostics upload (parked, needs Kevin's go-ahead).** Not
-  started. Idea: a "Share diagnostics" toggle in the overlay settings,
-  **default off**, that uploads error logs to a server endpoint
-  (peanutbudderbot.com or similar), so Kevin can pull logs from streamers who
-  opted in instead of asking non-technical users to find and send log files.
-  Privacy requirements: (a) explicit opt-in consent through the default-off
-  toggle; nothing is sent while it is off; (b) a one-sentence explanation in
-  the UI, next to the toggle, of what is sent; (c) channel names, usernames
-  and tokens/secrets (device token, Twitch client secret and OAuth tokens,
-  OBS password) are sanitized out before upload; (d) a manual "Send
-  diagnostics" button as the alternative, for a deliberate one-off report
-  after a crash or error. This is separate from the decision that user-added
-  content stays local (section 1): only sanitized logs are sent, never
-  sounds, videos or `settings.tres`. Current state: no upload path exists;
-  logs stay in the user data dir. Open questions: the endpoint, its auth and
-  retention; which log files and how much of them; how the toggle and button
-  fit in the config window's Advanced tab without resizing it once shown
-  (CLAUDE.md startup rule; the tab has room below Toggle Debug View); whether
-  the toggle uploads only after Start (`_start_sources`, as it opens a
-  connection) or the button may also send from config mode; and the settings
-  key (a new key with a default that is never written, so old
-  `settings.tres` files load unchanged).
