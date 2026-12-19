@@ -42,7 +42,7 @@ class SmokeLogger extends Logger:
 	var _errors: PackedStringArray = []
 	## While true, every error and warning (engine or script, with or without a
 	## backtrace) and every error message logged on the main thread is also kept
-	## in _all (settings_retired_max_messages: a load must log nothing).
+	## in _all (settings_retired_*: a load must log nothing).
 	var capture_all := false
 	var _all: PackedStringArray = []
 	## While true, every non-error message printed on the main thread (print,
@@ -493,6 +493,8 @@ func _run() -> void:
 	_test_discord_url_old_settings()
 	# Before config_shown_once, so it also covers the slider moves.
 	await _test_effects_volume_config()
+	# Before config_shown_once too: the preview sound adds nothing to the window.
+	await _test_effects_volume_preview()
 	_test_effects_volume_tts()
 	# M5 Task 2: the custom media drawer (agreement gate, add / remove); before
 	# config_shown_once, so its drawer toggles and list changes are covered too.
@@ -506,6 +508,7 @@ func _run() -> void:
 	_test_settings_tmp_fallback()
 	await _test_settings_tmp_fallback_only()
 	_test_settings_retired_max_messages()
+	_test_settings_retired_shut_down_stream_reward()
 	_test_settings_turn_stream_off_migration()
 	_test_thanks_position_spelling()
 	_test_settings_obs_port_invalid()
@@ -527,6 +530,8 @@ func _run() -> void:
 	# with the overlay started (through the primary button). ---
 	await _test_startup_start()
 	await _test_relay_only_start()
+	# The slider's release preview with the config reopened mid-stream.
+	await _test_effects_volume_preview_mid_stream()
 	# PR #74 low: a client ID change mid-stream keeps the live sign-in.
 	await _test_twitch_client_id_mid_stream()
 	# #76 low: a failed marker write keeps the pending reset for the next save.
@@ -556,8 +561,7 @@ func _run() -> void:
 	# The generic Extension SKU catalog needs no extras: run test_beans with them off.
 	await _test_relay_extension_beans()
 	# From here on the Kevin-specific triggers are under test (power-ups, Beer
-	# Nye!, smoke chirp), so turn the extras on. ("Shut down stream" has its own
-	# toggle now, see reward_shut_down_stream_alert.)
+	# Nye!, smoke chirp), so turn the extras on.
 	RS.settings.kevin_channel_extras = true
 	await _test_relay_cursor()
 	await _test_paid_dedupe()
@@ -933,6 +937,146 @@ func _test_effects_volume_config() -> void:
 		"default_100=%s fits_width=%s %s restored_100_on_disk=%s same_size=%s(%s -> %s natural %d -> %d shown_resizes +%d)" % [
 		default_ok, fits_w, " | ".join(steps), restored, same_size, size0, wc.size, natural0, wc.natural_height,
 		_config_resized_shown.size() - resizes0])
+
+
+## Release preview of the "Effects volume" slider, on the shown config window
+## before Start (first launch): see _effects_volume_preview_problem. The window
+## never changes size (config_shown_once covers the whole run too).
+func _test_effects_volume_preview() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	await _physics_frames(2)
+	var size0: Vector2i = wc.size
+	var resizes0: int = _config_resized_shown.size()
+	var pre_start: bool = not RS.overlay_active and wc.visible
+	var problem: String = await _effects_volume_preview_problem(wc)
+	var same_size: bool = wc.size == size0 and _config_resized_shown.size() == resizes0
+	_report("effects_volume_preview", pre_start and problem.is_empty() and same_size,
+		"pre_start_config_shown=%s same_size=%s %s" % [pre_start, same_size, problem if not problem.is_empty() else "gestures ok"])
+
+
+## The same release preview with the config window reopened mid-stream (after
+## Start); X then returns to the overlay as before.
+func _test_effects_volume_preview_mid_stream() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	RS.btn_floating_menu._on_btn_settings_v2_pressed()
+	await _physics_frames(2)
+	var reopened: bool = RS.overlay_active and wc.visible and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT
+	var problem: String = await _effects_volume_preview_problem(wc)
+	wc.close_requested.emit()
+	await _physics_frames(2)
+	var back: bool = not wc.visible and RS.overlay_active
+	_report("effects_volume_preview_mid_stream", reopened and problem.is_empty() and back,
+		"reopened_mid_stream=%s x_back=%s %s" % [reopened, back, problem if not problem.is_empty() else "gestures ok"])
+
+
+## Drives the slider's gestures through its own signals (what HSlider emits for
+## a mouse drag) and value changes (what keyboard steps do), recording every
+## preview (RSWinConfig.effects_volume_previewed) with the Effects bus state at
+## that moment. "" when all hold:
+## - drag: drag_started, three value changes, then a wait longer than the
+##   keyboard settle time: no preview at all while dragging; drag_ended(true):
+##   exactly one, at the last value, the Effects bus already at
+##   RSSfx.effects_db_for(that value), the setting holds it, played on the
+##   Effects bus by a brief (< 1 s) existing sound; nothing more afterwards.
+## - keyboard: three quick steps, no drag: no preview until they settle, then
+##   exactly one, at the last step.
+## - click on the track (value set just before drag_started, release reported
+##   as unchanged): exactly one, on release, none from the timer.
+## - press and release without a change: none.
+## Restores the slider and setting to their value at entry (no preview left
+## pending or playing) and flushes the save.
+func _effects_volume_preview_problem(wc: RSWinConfig) -> String:
+	var sl: HSlider = wc.sl_effects_volume
+	var player: AudioStreamPlayer = wc.sfx_effects_volume_preview
+	if sl == null or player == null:
+		return "slider=%s preview_player=%s" % [sl, player]
+	var fx := AudioServer.get_bus_index(RSSfx.EFFECTS_BUS)
+	var pct0: int = roundi(sl.value)
+	# Earlier checks moved the slider without a drag: drop what they left.
+	await _wait(RSWinConfig.EFFECTS_VOLUME_PREVIEW_SETTLE_S + 0.1)
+	wc.cancel_effects_volume_preview()
+	var plays: Array[Dictionary] = []
+	var rec := func(pct: int) -> void:
+		plays.append({"pct": pct, "db": AudioServer.get_bus_volume_db(fx), "mute": AudioServer.is_bus_mute(fx),
+			"setting": RS.settings.effects_volume_percent, "bus": player.bus, "playing": player.playing})
+	wc.effects_volume_previewed.connect(rec)
+	var count0: int = wc.effects_volume_preview_count
+	var problems: PackedStringArray = []
+	var settle := RSWinConfig.EFFECTS_VOLUME_PREVIEW_SETTLE_S + 0.2
+
+	# Brief existing sound on the Effects bus.
+	var stream := player.stream
+	if stream == null or stream.get_length() <= 0.0 or stream.get_length() >= 1.0 \
+			or player.bus != RSSfx.EFFECTS_BUS or not RSWinConfig.EFFECTS_VOLUME_PREVIEW_SFX.begins_with("res://local_res/") \
+			or not FileAccess.file_exists(RSWinConfig.EFFECTS_VOLUME_PREVIEW_SFX):
+		problems.append("sound: stream=%s length=%s bus=%s" % [stream, stream.get_length() if stream else -1.0, player.bus])
+
+	# Mouse drag.
+	sl.drag_started.emit()
+	for v: int in [80, 60, 40]:
+		sl.value = v
+		await _physics_frames(1)
+	await _wait(settle)
+	if not plays.is_empty() or player.playing:
+		problems.append("drag: %d preview(s) while dragging playing=%s" % [plays.size(), player.playing])
+	sl.drag_ended.emit(true)
+	await _physics_frames(1)
+	if plays.size() != 1:
+		problems.append("drag release: %d preview(s), want 1" % plays.size())
+	else:
+		var p: Dictionary = plays[0]
+		if p.pct != 40 or p.setting != 40 or p.bus != RSSfx.EFFECTS_BUS or p.mute \
+				or absf(p.db - RSSfx.effects_db_for(40)) > 0.01 or absf(p.db - linear_to_db(0.4)) > 0.01:
+			problems.append("drag release: %s (want 40%% at %.2f dB)" % [p, RSSfx.effects_db_for(40)])
+	await _wait(settle)
+	if plays.size() != 1:
+		problems.append("after release: %d preview(s), want 1" % plays.size())
+
+	# Keyboard steps (no drag): one preview once they settle.
+	plays.clear()
+	for v: int in [41, 42, 43]:
+		sl.value = v
+		await _physics_frames(1)
+	var early: int = plays.size()
+	await _wait(settle)
+	if early != 0 or plays.size() != 1 or plays[0].pct != 43 \
+			or absf(plays[0].db - RSSfx.effects_db_for(43)) > 0.01:
+		problems.append("keyboard: early=%d plays=%s" % [early, plays])
+
+	# Click on the track: value first, then drag_started, release unchanged.
+	plays.clear()
+	sl.value = 70
+	sl.drag_started.emit()
+	await _wait(settle)
+	var during: int = plays.size()
+	sl.drag_ended.emit(false)
+	await _physics_frames(1)
+	await _wait(settle)
+	if during != 0 or plays.size() != 1 or plays[0].pct != 70 \
+			or absf(plays[0].db - RSSfx.effects_db_for(70)) > 0.01:
+		problems.append("click_jump: during=%d plays=%s" % [during, plays])
+
+	# Press and release without a change.
+	plays.clear()
+	sl.drag_started.emit()
+	await _physics_frames(1)
+	sl.drag_ended.emit(false)
+	await _wait(settle)
+	if not plays.is_empty():
+		problems.append("no_change: %d preview(s)" % plays.size())
+
+	var total: int = wc.effects_volume_preview_count - count0
+	if total != 3:
+		problems.append("total previews %d, want 3" % total)
+	wc.effects_volume_previewed.disconnect(rec)
+	sl.value = pct0
+	wc.cancel_effects_volume_preview()
+	RS._flush_settings_save()
+	if RS.settings.effects_volume_percent != pct0 or RSSfx.effects_volume_percent != pct0:
+		problems.append("restore: setting=%d bus=%d want %d" % [RS.settings.effects_volume_percent, RSSfx.effects_volume_percent, pct0])
+	return " | ".join(problems)
 
 
 ## TTS skips the audio buses, so RSCustom.speak_tts scales the volume it passes
@@ -1715,13 +1859,26 @@ func _test_settings_tmp_fallback_only() -> void:
 ## cached-path reuse); the real boot path on such a file is covered by
 ## upgrade_preserve (tests/upgrade_check.gd, retired_key_*).
 func _test_settings_retired_max_messages() -> void:
+	_check_settings_retired_key("settings_retired_max_messages", "max_messages_in_chat", "100")
+
+
+## The same for the retired shut_down_stream_reward_enabled (the "Shut down
+## stream" channel-point reward toggle, removed: Turn Stream Off is the Bits
+## Power-up only), saved on (true) as a build with that toggle wrote it. The
+## real boot path on such a file is upgrade_turn_stream_off (the upgrade_v2
+## fixture holds it; tests/upgrade_check.gd, retired_key_*).
+func _test_settings_retired_shut_down_stream_reward() -> void:
+	_check_settings_retired_key("settings_retired_shut_down_stream_reward", "shut_down_stream_reward_enabled", "true")
+
+
+## One retired settings key `retired` (written as `value_text`), reported as
+## check `check_name`. See _test_settings_retired_max_messages.
+func _check_settings_retired_key(check_name: String, retired: String, value_text: String) -> void:
 	_begin()
-	const NAME := "settings_retired_max_messages"
-	const RETIRED := "max_messages_in_chat"
-	var path := ProjectSettings.globalize_path("user://smoke_retired_max_messages.tres")
-	var resaved_path := ProjectSettings.globalize_path("user://smoke_retired_max_messages_resaved.tres")
+	var path := ProjectSettings.globalize_path("user://smoke_%s.tres" % check_name)
+	var resaved_path := ProjectSettings.globalize_path("user://smoke_%s_resaved.tres" % check_name)
 	if not (_in_smoke_dir(path) and _in_smoke_dir(resaved_path)):
-		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		_report(check_name, false, "temp path not in the smoke data dir: %s" % path)
 		return
 	# key -> value text, as an old release wrote them (non-default values only).
 	var values := {
@@ -1732,7 +1889,7 @@ func _test_settings_retired_max_messages() -> void:
 		"thanks_position": '"lower_right"',
 		"thanks_min_bits": "77",
 		"goal_bar_position": '"mid_left"',
-		RETIRED: "100",
+		retired: value_text,
 		"obs_websocket_port": "4466",
 	}
 	var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
@@ -1741,7 +1898,7 @@ func _test_settings_retired_max_messages() -> void:
 	for key: String in values:
 		text += "%s = %s\n" % [key, values[key]]
 	_write_test_file(path, text)
-	var written: bool = FileAccess.get_file_as_string(path).contains("\n%s = 100\n" % RETIRED)
+	var written: bool = FileAccess.get_file_as_string(path).contains("\n%s = %s\n" % [retired, value_text])
 
 	_logger.take_all()
 	_logger.capture_all = true
@@ -1755,17 +1912,17 @@ func _test_settings_retired_max_messages() -> void:
 	var script: Script = RSSettings
 	for p: Dictionary in script.get_script_property_list():
 		script_props[p.name] = true
-	var gone: bool = not script_props.has(RETIRED) and (loaded == null or (not (RETIRED in loaded) and loaded.get(RETIRED) == null))
+	var gone: bool = not script_props.has(retired) and (loaded == null or (not (retired in loaded) and loaded.get(retired) == null))
 
-	var differs := _retired_settings_differs(loaded, values, RETIRED)
+	var differs := _retired_settings_differs(loaded, values, retired)
 	var resaved_ok := false
 	var dropped := false
 	var differs_after := PackedStringArray(["<not saved>"])
 	if is_settings and ResourceSaver.save(loaded, resaved_path) == OK:
 		resaved_ok = true
-		dropped = not FileAccess.get_file_as_string(resaved_path).contains(RETIRED)
+		dropped = not FileAccess.get_file_as_string(resaved_path).contains(retired)
 		differs_after = _retired_settings_differs(
-			ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings, values, RETIRED)
+			ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings, values, retired)
 	res = null
 	loaded = null
 	_remove_test_file(path)
@@ -1773,7 +1930,7 @@ func _test_settings_retired_max_messages() -> void:
 	var cleaned: bool = not FileAccess.file_exists(path) and not FileAccess.file_exists(resaved_path)
 	var ok: bool = written and is_settings and logged.is_empty() and gone and differs.is_empty() \
 		and resaved_ok and dropped and differs_after.is_empty() and cleaned
-	_report(NAME, ok,
+	_report(check_name, ok,
 		"written=%s loaded_as_RSSettings=%s logged_on_load=%d%s gone_from_RSSettings=%s differs=[%s] resaved=%s key_dropped_on_save=%s differs_after_save=[%s] cleaned=%s" % [
 		written, is_settings, logged.size(), "" if logged.is_empty() else " (first: %s)" % logged[0], gone,
 		", ".join(differs), resaved_ok, dropped, ", ".join(differs_after), cleaned])
@@ -1783,9 +1940,10 @@ func _test_settings_retired_max_messages() -> void:
 ## before the feature was named "Turn Stream Off" holds the Power-up toggle
 ## under its old key (LEGACY below). Loaded, its value is in
 ## turn_stream_off_power_up_enabled (true stays true, nothing reset), the OBS
-## fields and shut_down_stream_reward_enabled keep their values, the old key is
-## listed in migrated_keys, and a save writes only the new key (reloaded from
-## disk: still true). A file holding both keys keeps the new key's value, in
+## fields keep their values, the old key is listed in migrated_keys (the
+## retired shut_down_stream_reward_enabled the same file holds is not: it is
+## ignored), and a save writes only the new key (reloaded from disk: still
+## true) and drops the retired one. A file holding both keys keeps the new key's value, in
 ## either order; a file with neither loads false with nothing migrated. Temp
 ## files in the smoke data dir, removed afterwards; RS.settings and
 ## settings.tres are not touched. The real boot path is upgrade_turn_stream_off
@@ -1806,7 +1964,7 @@ func _test_settings_turn_stream_off_migration() -> void:
 	var load_text := func(lines: Array) -> RSSettings:
 		_write_test_file(path, header + "\n".join(lines) + "\n")
 		return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
-	# Old file: legacy key true, OBS fields and the reward toggle set.
+	# Old file: legacy key true, OBS fields and the retired reward toggle set.
 	var old: RSSettings = load_text.call([
 		'obs_websocket_url = "ws://127.0.0.1"',
 		"obs_websocket_port = 4466",
@@ -1818,15 +1976,16 @@ func _test_settings_turn_stream_off_migration() -> void:
 	var migrated: bool = old != null and old.turn_stream_off_power_up_enabled == true \
 		and old.migrated_keys == PackedStringArray([LEGACY]) and not (LEGACY in old)
 	var kept: bool = old != null and old.obs_websocket_url == "ws://127.0.0.1" and old.obs_websocket_port == 4466 \
-		and old.obs_websocket_password == "smoke-obs-password-not-real" and old.shut_down_stream_reward_enabled == true \
-		and old.kevin_channel_extras == true
+		and old.obs_websocket_password == "smoke-obs-password-not-real" \
+		and old.kevin_channel_extras == true and not ("shut_down_stream_reward_enabled" in old)
 	var resaved := false
 	if old != null and ResourceSaver.save(old, resaved_path) == OK:
 		var text := FileAccess.get_file_as_string(resaved_path)
 		var again: RSSettings = ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
 		resaved = text.contains("%s = true" % NEW) and not text.contains(LEGACY) \
+			and not text.contains("shut_down_stream_reward_enabled") \
 			and again != null and again.turn_stream_off_power_up_enabled == true and again.migrated_keys.is_empty() \
-			and again.obs_websocket_port == 4466 and again.shut_down_stream_reward_enabled == true
+			and again.obs_websocket_port == 4466
 	old = null
 	# Both keys: the new one wins, whichever comes first.
 	var both_a: RSSettings = load_text.call(["%s = false" % NEW, "%s = true" % LEGACY])
@@ -1843,7 +2002,7 @@ func _test_settings_turn_stream_off_migration() -> void:
 	_remove_test_file(resaved_path)
 	var cleaned: bool = not FileAccess.file_exists(path) and not FileAccess.file_exists(resaved_path)
 	_report(NAME, migrated and kept and resaved and new_wins and none_ok and cleaned,
-		"legacy_true_loads_new_true=%s obs_and_reward_kept=%s saved_with_new_key_only=%s new_key_wins=%s no_key_loads_false=%s cleaned=%s" % [
+		"legacy_true_loads_new_true=%s obs_kept_reward_ignored=%s saved_with_new_key_only=%s new_key_wins=%s no_key_loads_false=%s cleaned=%s" % [
 		migrated, kept, resaved, new_wins, none_ok, cleaned])
 
 
@@ -1992,7 +2151,8 @@ func _test_settings_obs_port_invalid() -> void:
 
 
 ## Turn Stream Off controls in the config window, on the shown window before
-## Start: both toggles exist and are off (RSSettings defaults false), the OBS
+## Start: the Power-up toggle exists and is off (RSSettings default false), the
+## retired "Shut down stream" reward toggle is gone, the OBS
 ## WebSocket drawer is collapsed by default, its password field is secret, and
 ## opening then closing the drawer (as a click does: btn_obs_drawer toggled)
 ## never changes the window size or natural_height and records no shown resize
@@ -2004,17 +2164,18 @@ func _test_config_obs_drawer() -> void:
 	var s: RSSettings = RS.settings
 	await _physics_frames(2)
 	var shown: bool = wc.visible
-	var built: bool = wc.ck_turn_stream_off_power_up != null and wc.ck_shut_down_stream_reward != null \
+	var built: bool = wc.ck_turn_stream_off_power_up != null and not ("ck_shut_down_stream_reward" in wc) \
+		and wc.find_child("ck_shut_down_stream_reward", true, false) == null \
 		and wc.btn_obs_drawer != null and wc.gc_obs != null and wc.ln_obs_host != null \
 		and wc.ln_obs_port != null and wc.ln_obs_password != null \
 		and wc.ck_turn_stream_off_power_up.is_inside_tree() and wc.btn_obs_drawer.is_inside_tree() \
 		and wc.ln_obs_password.is_inside_tree()
 	if not built:
-		_report("config_obs_drawer", false, "Turn Stream Off controls missing from the config window")
+		_report("config_obs_drawer", false, "Turn Stream Off controls missing from the config window (or the retired reward toggle is back)")
 		return
-	var defaults_off: bool = s.turn_stream_off_power_up_enabled == false and s.shut_down_stream_reward_enabled == false \
-		and not wc.ck_turn_stream_off_power_up.button_pressed and not wc.ck_shut_down_stream_reward.button_pressed \
-		and RSSettings.new().turn_stream_off_power_up_enabled == false and RSSettings.new().shut_down_stream_reward_enabled == false
+	var defaults_off: bool = s.turn_stream_off_power_up_enabled == false \
+		and not wc.ck_turn_stream_off_power_up.button_pressed \
+		and RSSettings.new().turn_stream_off_power_up_enabled == false
 	var collapsed: bool = not wc.is_obs_drawer_open() and not wc.gc_obs.visible \
 		and not wc.btn_obs_drawer.button_pressed and wc.btn_obs_drawer.toggle_mode
 	var secret: bool = wc.ln_obs_password.secret == true
@@ -3431,8 +3592,8 @@ func _test_kevin_extras_off() -> void:
 	# Channel-point rewards with Kevin-specific titles.
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Beer Nye!"))
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("smoke chirp"))
-	# Not a Kevin extra any more: off here through its own toggle
-	# (shut_down_stream_reward_enabled, default false). Still must stay silent.
+	# The retired "Shut down stream" reward title: no effect any more (Turn
+	# Stream Off is the Power-up only). Still must stay silent.
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Shut down stream", "smoke test"))
 	# Power-up titles. (Extension SKUs are the generic Bits catalog now, on with
 	# the extras off: see extension_sku_extras_off.)
@@ -3826,7 +3987,7 @@ func _test_extension_catalog_extras_off() -> void:
 		if k.contains("stream") or k.contains("turn") or k.contains("shut"):
 			tso_no_key = false
 	var tso0: int = c.turn_stream_off_started
-	for sku: String in ["turn_stream_off", RSCustom.TURN_STREAM_OFF_POWER_UP, RSCustom.SHUT_DOWN_STREAM_REWARD]:
+	for sku: String in ["turn_stream_off", RSCustom.TURN_STREAM_OFF_POWER_UP, "Shut down stream"]:
 		if x.find(sku) != null:
 			tso_no_key = false
 		_relay_frame("extension", {"product_sku": sku, "bits": 50, "user_login": SMOKE_USER}, "", "smoke-catalog-tso-%s" % sku.to_lower().replace(" ", "-"))
@@ -6206,18 +6367,21 @@ func _test_event_alerts_gift_bomb() -> void:
 		live.size(), RSCustom.EVENT_ALERT_MAX_SLOTS, offscreen, max_bottom, win_h, sfx_plays, freed])
 
 
-## "Shut down stream" with its own toggle on (shut_down_stream_reward_enabled;
-## no OBS host is set here, so nothing connects): the alert bar shows the 10 s
-## countdown with NO visible cancel button. The test cancels it in code before
-## the countdown would call OBS stop_stream (the full path, StopStream to a fake
-## OBS, is turn_stream_off_reward_stop_stream).
+## A fresh live "Turn Stream Off" Power-up with its toggle on
+## (turn_stream_off_power_up_enabled; no OBS host is set here, so nothing
+## connects): the alert bar shows the 10 s countdown with NO visible cancel
+## button. The test cancels it in code before the countdown would call OBS
+## stop_stream (the full path, StopStream to a fake OBS, is
+## turn_stream_off_power_up_stop_stream).
 func _test_alert_stop_streaming() -> void:
 	_begin()
 	var vb: VBoxContainer = RS.alert_scene.vb_cnt
 	var before := vb.get_child_count()
-	var saved_toggle: bool = RS.settings.shut_down_stream_reward_enabled
-	RS.settings.shut_down_stream_reward_enabled = true
-	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Shut down stream", "smoke test"))
+	var saved_toggle: bool = RS.settings.turn_stream_off_power_up_enabled
+	RS.settings.turn_stream_off_power_up_enabled = true
+	# Live (after "ready", relay_cursor), and not older than the newest relay event.
+	RS.nivek_relay._newest_ts = -1.0
+	_relay_frame("power_up", _turn_off_body(), _slots_time(0), "smoke-turnoff-alert-%d" % randi())
 	var shown: bool = await _until(func(): return vb.get_child_count() > before and RS.alert_scene.visible, 2.0)
 	var no_cancel := true
 	var bars := 0
@@ -6230,9 +6394,9 @@ func _test_alert_stop_streaming() -> void:
 			duration = child.progress_time_left.max_value
 			child.cancel()
 	await _physics_frames(3)
-	RS.settings.shut_down_stream_reward_enabled = saved_toggle
+	RS.settings.turn_stream_off_power_up_enabled = saved_toggle
 	var ten_s: bool = is_equal_approx(duration, RSAlertOverlay.DURATION) and RSAlertOverlay.DURATION == 10.0
-	_report("reward_shut_down_stream_alert", shown and bars == 1 and no_cancel and ten_s,
+	_report("turn_stream_off_alert", shown and bars == 1 and no_cancel and ten_s,
 		"alert bar shown=%s bars=%d cancel_button_hidden=%s countdown=%.1f s (cancelled in code before OBS call)" % [shown, bars, no_cancel, duration])
 
 
@@ -6247,19 +6411,19 @@ func _test_alert_stop_streaming() -> void:
 # the "Turn Stream Off" Power-up only (relay kind power_up); there is no
 # Extension SKU for it. The OBS host/port/password go through the config
 # window's drawer fields (apply_obs_fields) and are reset at the end. Checks:
-#   turn_stream_off_off_no_obs           both toggles off (the default): nothing
+#   turn_stream_off_off_no_obs           the toggle off (the default): nothing
 #                                        connected at Start, setting the OBS
 #                                        fields connects nothing, and a live
-#                                        "Turn Stream Off" Power-up and "Shut
-#                                        down stream" reward
+#                                        "Turn Stream Off" Power-up and a
+#                                        "Shut down stream" channel-point
+#                                        reward (retired, no effect)
 #                                        (kevin_channel_extras ON) do nothing.
 #   turn_stream_off_replay_stale_skipped Power-up toggle on and OBS connected:
 #                                        Power-ups replayed after a reconnect
 #                                        (fresh ts, and old ts), flagged
-#                                        backfill, an old ts, no ts, an
-#                                        unparseable ts, and a stale reward
-#                                        redemption never start the countdown
-#                                        and never send StopStream.
+#                                        backfill, an old ts, no ts and an
+#                                        unparseable ts never start the
+#                                        countdown and never send StopStream.
 #   turn_stream_off_no_extension_sku     Power-up toggle on, kevin_channel_extras
 #                                        ON: live Extension (Bits product) events
 #                                        named like the feature never start the
@@ -6274,14 +6438,20 @@ func _test_alert_stop_streaming() -> void:
 #                                        StopStream reaches the fake OBS
 #                                        (authenticated). The same message id
 #                                        again is a duplicate.
-#   turn_stream_off_overlap_one_countdown two Power-ups and a reward while the
-#                                        countdown bar is up: one bar, one
+#   turn_stream_off_overlap_one_countdown two more Power-ups (new ids) while
+#                                        the countdown bar is up: one bar, one
 #                                        StopStream, the others logged and
 #                                        counted as overlapping, not started.
-#   turn_stream_off_reward_stop_stream   reward toggle on, Power-up toggle off,
-#                                        kevin_channel_extras OFF: same, via the
-#                                        channel-point reward.
-#   turn_stream_off_obs_disconnect       both toggles off again: the OBS socket
+#   turn_stream_off_reward_retired       Power-up toggle on, kevin_channel_extras
+#                                        OFF: a live "Shut down stream"
+#                                        channel-point reward starts no
+#                                        countdown and sends no StopStream; no
+#                                        reward toggle, setting or effect entry
+#                                        exists.
+#   turn_stream_off_power_up_extras_off  kevin_channel_extras OFF: a fresh live
+#                                        Power-up still counts down and sends
+#                                        StopStream (not a Kevin extra).
+#   turn_stream_off_obs_disconnect       the toggle off again: the OBS socket
 #                                        is closed.
 #   turn_stream_off_no_secret_logged     with the NoOBSWS / RSCustom loggers on
 #                                        (debug), nothing printed or logged holds
@@ -6290,8 +6460,7 @@ func _test_alert_stop_streaming() -> void:
 #                                        capture did see the OBS log lines).
 const TURN_STREAM_OFF_TEST_DURATION_S := 0.25
 ## Countdown for turn_stream_off_overlap_one_countdown: long enough to send
-## the overlapping triggers while the bar is up (the reward waits on its user
-## lookup).
+## the overlapping triggers while the bar is up.
 const TURN_STREAM_OFF_OVERLAP_DURATION_S := 1.5
 ## On-stream wording that must never describe Bits on a Turn Stream Off banner.
 const TURN_STREAM_OFF_FORBIDDEN_WORDS: Array[String] = ["bought", "buy", "spend", "spent", "purchase", "donate"]
@@ -6398,11 +6567,11 @@ func _test_turn_stream_off() -> void:
 	RSCustom._log.debug = true
 	obs.tick_freq = 0.0
 	var listening: bool = fake.listen()
-	var defaults_off: bool = not s.turn_stream_off_power_up_enabled and not s.shut_down_stream_reward_enabled
+	var defaults_off: bool = not s.turn_stream_off_power_up_enabled
 	var started_off: bool = RS.overlay_active and obs.connect_attempts == 0 and not obs.has_socket()
 	var attempts0: int = obs.connect_attempts
 	# OBS settings through the drawer's fields (Enter): saved, and since the
-	# overlay runs this asks for a reconnect, which both toggles being off refuse.
+	# overlay runs this asks for a reconnect, which the toggle being off refuses.
 	wc.ln_obs_host.text = " 127.0.0.1 "
 	wc.ln_obs_port.text = str(fake.port)
 	wc.ln_obs_password.text = password
@@ -6410,7 +6579,7 @@ func _test_turn_stream_off() -> void:
 	obs.sync_turn_stream_off_connection()
 	var fields_saved: bool = s.obs_websocket_url == "127.0.0.1" and s.obs_websocket_port == fake.port \
 		and s.obs_websocket_password == password and obs.has_connection_settings()
-	# Live triggers while both toggles are off; kevin_channel_extras ON must not
+	# Live triggers while the toggle is off; kevin_channel_extras ON must not
 	# enable any of them.
 	s.kevin_channel_extras = true
 	relay._reset_connection_state()
@@ -6420,9 +6589,11 @@ func _test_turn_stream_off() -> void:
 	var ignored0: int = c.turn_stream_off_ignored
 	_relay_frame("power_up", _turn_off_body(), _slots_time(0), "smoke-turnoff-off-%d" % randi())
 	var pu_ignored: bool = c.turn_stream_off_ignored == ignored0 + 1
-	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body(RSCustom.SHUT_DOWN_STREAM_REWARD, "smoke off"))
-	# Both refused by their closed gate (the reward after its user lookup).
-	var all_ignored: bool = await _obs_until(fake, func(): return c.turn_stream_off_ignored >= ignored0 + 2, 1.0)
+	# The retired reward title: no gate to refuse it, it is simply not wired.
+	# Give it time past its user lookup so a wrongly started countdown would show.
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Shut down stream", "smoke off"))
+	await _obs_until(fake, func(): return c.turn_stream_off_started != started0, 1.0)
+	var all_ignored: bool = c.turn_stream_off_ignored == ignored0 + 1
 	var no_conn: bool = fake.connections == 0 and obs.connect_attempts == attempts0 and not obs.has_socket()
 	var nothing_fired: bool = pu_ignored and all_ignored and c.turn_stream_off_started == started0 \
 		and _new_alert_bars(bars0).is_empty() and fake.requests.is_empty() and obs.stop_stream_sent == 0
@@ -6457,19 +6628,14 @@ func _test_turn_stream_off() -> void:
 	_relay_frame("power_up", _turn_off_body(), "", "smoke-turnoff-no-ts-%d" % randi())
 	_relay_frame("power_up", _turn_off_body(), "yesterday-ish", "smoke-turnoff-bad-ts-%d" % randi())
 	var pu_refused: int = c.turn_stream_off_refused - refused0
-	# Reward: "Shut down stream" redeemed 2 min ago (reward toggle on for it).
-	s.shut_down_stream_reward_enabled = true
-	var stale_reward := _reward_body(RSCustom.SHUT_DOWN_STREAM_REWARD, "late")
-	stale_reward["redeemed_at"] = _slots_time(-120)
-	_eventsub("channel.channel_points_custom_reward_redemption.add", stale_reward)
-	await _obs_until(fake, func(): return c.turn_stream_off_refused >= refused0 + 7, 1.5)
-	s.shut_down_stream_reward_enabled = false
+	# Poll a little so a wrongly started countdown would show.
+	await _obs_until(fake, func(): return c.turn_stream_off_started != started0, 0.3)
 	var refused: int = c.turn_stream_off_refused - refused0
 	# StopStream only ever follows a countdown: no countdown = nothing sent.
 	var none_started: bool = c.turn_stream_off_started == started0 and _new_alert_bars(bars0).is_empty()
 	var none_sent: bool = obs.stop_stream_sent == sent0 and fake.requests.size() == req0
-	_report("turn_stream_off_replay_stale_skipped", connected and refused == 7 and pu_refused == 6 and none_started and none_sent,
-		"obs_connected+identified=%s refused=%d/7 (Power-up: replay fresh ts, replay old ts, backfill, old ts, no ts, bad ts = %d/6; stale reward) countdown_started=%s stop_stream_sent=%s" % [
+	_report("turn_stream_off_replay_stale_skipped", connected and refused == 6 and pu_refused == 6 and none_started and none_sent,
+		"obs_connected+identified=%s refused=%d/6 (Power-up: replay fresh ts, replay old ts, backfill, old ts, no ts, bad ts = %d/6) countdown_started=%s stop_stream_sent=%s" % [
 		connected, refused, pu_refused, not none_started, not none_sent])
 
 	# --- Bits come only through the Power-up: no Extension SKU, exact title ---
@@ -6516,7 +6682,6 @@ func _test_turn_stream_off() -> void:
 	# --- triggers while the countdown bar is up: one countdown, one StopStream ---
 	_begin()
 	RS.alert_scene.stop_streaming_duration_override = TURN_STREAM_OFF_OVERLAP_DURATION_S
-	s.shut_down_stream_reward_enabled = true
 	started0 = c.turn_stream_off_started
 	var overlap0: int = c.turn_stream_off_overlapping
 	bars0 = _alert_child_ids()
@@ -6524,9 +6689,9 @@ func _test_turn_stream_off() -> void:
 	req0 = fake.requests.size()
 	_relay_frame("power_up", _turn_off_body(), _slots_time(0), "smoke-turnoff-first-%d" % randi())
 	var first_up: bool = await _obs_until(fake, func(): return c.is_turn_stream_off_counting_down() and _new_alert_bars(bars0).size() == 1, 1.0)
-	# A second Power-up (new id) and the reward while the bar is up.
+	# A second and a third Power-up (new ids) while the bar is up.
 	_relay_frame("power_up", _turn_off_body(), _slots_time(0), "smoke-turnoff-second-%d" % randi())
-	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body(RSCustom.SHUT_DOWN_STREAM_REWARD, "smoke overlap"))
+	_relay_frame("power_up", _turn_off_body(), _slots_time(0), "smoke-turnoff-third-%d" % randi())
 	var overlapped: bool = await _obs_until(fake, func(): return c.turn_stream_off_overlapping >= overlap0 + 2, 1.0)
 	var one_bar: bool = _new_alert_bars(bars0).size() == 1 and c.turn_stream_off_started == started0 + 1
 	var got_stop: bool = await _obs_until(fake, func(): return fake.requests.size() > req0 and fake.responses_sent >= fake.requests.size(),
@@ -6535,31 +6700,45 @@ func _test_turn_stream_off() -> void:
 	await _obs_until(fake, func(): return fake.requests.size() > req0 + 1, 0.5)
 	var one_stop: bool = got_stop and fake.requests.size() == req0 + 1 and obs.stop_stream_sent == sent0 + 1 \
 		and not c.is_turn_stream_off_counting_down()
-	s.shut_down_stream_reward_enabled = false
 	RS.alert_scene.stop_streaming_duration_override = TURN_STREAM_OFF_TEST_DURATION_S
 	_report("turn_stream_off_overlap_one_countdown", first_up and overlapped and one_bar and one_stop,
 		"first_bar_up=%s overlapping_ignored=%d/2 one_bar_one_start=%s one_stop_stream=%s(requests +%d)" % [
 		first_up, c.turn_stream_off_overlapping - overlap0, one_bar, one_stop, fake.requests.size() - req0])
 
-	# --- "Shut down stream" reward, kevin_channel_extras OFF ---
+	# --- the retired "Shut down stream" reward, kevin_channel_extras OFF ---
 	_begin()
 	s.kevin_channel_extras = false
-	wc.ck_shut_down_stream_reward.button_pressed = true
-	wc.ck_turn_stream_off_power_up.button_pressed = false
-	# One toggle still on: the connection stays (sync is synchronous).
-	var kept: bool = obs.is_identified and obs.has_socket()
-	var send_reward := func(): _eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body(RSCustom.SHUT_DOWN_STREAM_REWARD, "smoke reward"))
-	var rr: Dictionary = await _turn_stream_off_fire_and_stop(fake, send_reward)
-	var r_text: bool = (rr["text"] as String).contains("RsoSmokeUser") and (rr["text"] as String).contains("smoke reward")
-	_report("turn_stream_off_reward_stop_stream", kept and rr["bar_up"] and rr["no_cancel"] and r_text and rr["stop"],
-		"kevin_extras=%s connection_kept=%s bar_shown=%s cancel_hidden=%s banner_text=%s stop_stream_received=%s" % [
-		s.kevin_channel_extras, kept, rr["bar_up"], rr["no_cancel"], r_text, rr["stop"]])
+	# Power-up toggle still on: the connection stays.
+	var kept: bool = s.turn_stream_off_power_up_enabled and obs.is_identified and obs.has_socket()
+	started0 = c.turn_stream_off_started
+	bars0 = _alert_child_ids()
+	sent0 = obs.stop_stream_sent
+	req0 = fake.requests.size()
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Shut down stream", "smoke reward"))
+	# Past its user lookup: a wrongly started countdown would show by then.
+	await _obs_until(fake, func(): return c.turn_stream_off_started != started0, 1.0)
+	var reward_silent: bool = c.turn_stream_off_started == started0 and _new_alert_bars(bars0).is_empty() \
+		and obs.stop_stream_sent == sent0 and fake.requests.size() == req0
+	var no_reward_toggle: bool = not ("ck_shut_down_stream_reward" in wc) and not ("shut_down_stream_reward_enabled" in s) \
+		and c.reward_effects.find("Shut down stream") == null and c.kevin_reward_effects.find("Shut down stream") == null
+	_report("turn_stream_off_reward_retired", kept and reward_silent and no_reward_toggle,
+		"kevin_extras=%s connection_kept=%s reward_started_nothing=%s no_reward_toggle_or_entry=%s" % [
+		s.kevin_channel_extras, kept, reward_silent, no_reward_toggle])
 
-	# --- both off again: disconnected ---
+	# --- the Power-up with kevin_channel_extras OFF: still ends the stream ---
 	_begin()
-	wc.ck_shut_down_stream_reward.button_pressed = false
+	var send_pu2 := func(): _relay_frame("power_up", _turn_off_body(), _slots_time(0), "smoke-turnoff-extras-off-%d" % randi())
+	var pr2: Dictionary = await _turn_stream_off_fire_and_stop(fake, send_pu2)
+	var pu2_wording: bool = (pr2["text"] as String).contains("RsoSmokeUser") and _turn_stream_off_wording_ok(pr2["text"])
+	_report("turn_stream_off_power_up_extras_off", pr2["bar_up"] and pr2["no_cancel"] and pu2_wording and pr2["stop"],
+		"kevin_extras=%s bar_shown=%s cancel_hidden=%s banner_text=%s stop_stream_received=%s" % [
+		s.kevin_channel_extras, pr2["bar_up"], pr2["no_cancel"], pu2_wording, pr2["stop"]])
+
+	# --- the toggle off again: disconnected ---
+	_begin()
+	wc.ck_turn_stream_off_power_up.button_pressed = false
 	var closed: bool = await _obs_until(fake, func(): return not obs.has_socket() and not obs.is_identified and fake.open_peers() == 0, 1.5)
-	_report("turn_stream_off_obs_disconnect", closed and not s.turn_stream_off_power_up_enabled and not s.shut_down_stream_reward_enabled,
+	_report("turn_stream_off_obs_disconnect", closed and not s.turn_stream_off_power_up_enabled,
 		"socket_closed=%s fake_open_peers=%d" % [closed, fake.open_peers()])
 
 	# --- secrets never logged ---

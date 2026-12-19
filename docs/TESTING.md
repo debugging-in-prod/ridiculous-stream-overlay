@@ -407,8 +407,8 @@ see its README) for `upgrade_turn_stream_off`; its other user files come from
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off toggles, not in the fixture, load as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and both toggles are still false on disk after the saves (`turn_stream_off_saved_off`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries and no `user://custom_media/` folder exists (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
-| 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and `shut_down_stream_reward_enabled = true`; the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the reward toggle stays true, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. The wrapper also greps the saved file for the new key, the reward toggle and the three OBS lines, and that the old key is gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries and no `user://custom_media/` folder exists (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and the since-removed reward toggle `shut_down_stream_reward_enabled = true` (now a retired key); the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the retired reward key loads without error, is not migrated and has no config toggle, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); the retired-key checks (`retired_key_in_fixture`, `retired_key_gone`, `retired_keys_dropped_*`) cover `shut_down_stream_reward_enabled` here; after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. The wrapper also greps the saved file for the new key and the three OBS lines, and that the old key and the retired reward key are gone. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, other files as in 04. |
 | 07 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 06. |
 | 08 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
@@ -572,13 +572,17 @@ data.
   drop the key and reload with the same values. `RS.settings` and
   `settings.tres` are not touched; the boot path on such a file is
   `upgrade_preserve`.
+- `settings_retired_shut_down_stream_reward`: the same check for the retired
+  `shut_down_stream_reward_enabled = true` (the removed `Shut down stream`
+  Channel Points reward toggle); the boot path on such a file is
+  `upgrade_turn_stream_off` (the `upgrade_v2` fixture holds the key).
 - `settings_turn_stream_off_migration`: a temp `settings.tres` with the
   Turn Stream Off Power-up toggle under its pre-rename key (=
-  true, see `RSSettings.LEGACY_RENAMED_KEYS`), the OBS fields and
-  `shut_down_stream_reward_enabled = true` loads with
-  `turn_stream_off_power_up_enabled` true, the old key in `migrated_keys`,
-  and the OBS fields and reward toggle unchanged; a save writes only the new
-  key (reloaded: still true). A file holding both keys keeps the new key's
+  true, see `RSSettings.LEGACY_RENAMED_KEYS`), the OBS fields and the
+  retired `shut_down_stream_reward_enabled = true` loads with
+  `turn_stream_off_power_up_enabled` true, only the old key in
+  `migrated_keys`, the OBS fields unchanged and no reward property; a save
+  writes only the new key (reloaded: still true) and drops the retired one. A file holding both keys keeps the new key's
   value in either order; a file with neither loads false with nothing
   migrated. `RS.settings` and `settings.tres` are not touched; the boot path
   is `upgrade_turn_stream_off`.
@@ -832,8 +836,8 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   that default and the checkbox.
 - `kevin_extras_off` then fires the gated triggers with the extras off: the
   `theyagich` `wb!` chat trigger, the rewards `Beer Nye!`, `smoke chirp` and
-  `Shut down stream` (now off through its own toggle, see Turn Stream Off
-  below) and the `jumpscare` power-up. It checks that nothing spawns, shows,
+  `Shut down stream` (a retired title that does nothing now, see Turn Stream
+  Off below) and the `jumpscare` power-up. It checks that nothing spawns, shows,
   plays or queues an alert. It also checks that the generic `fart` reward
   still plays. The `kiwi` trigger is deliberately not fired (it would open a
   browser). The Extension SKUs are no longer fired here: they are the generic
@@ -896,14 +900,15 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `RS.settings.kevin_channel_extras = true` (in memory only). Every later
   check, including the
   jumpscare, `reward_smoke_chirp`, `reward_beer_nye` and
-  `reward_shut_down_stream_alert` (which also turns on its own toggle,
-  `shut_down_stream_reward_enabled`, and checks the bar has no visible cancel
-  button and a 10 s countdown), runs with the extras on.
+  `turn_stream_off_alert` (which turns on the Power-up toggle,
+  `turn_stream_off_power_up_enabled`, sends a fresh live `Turn Stream Off`
+  Power-up and checks the bar has no visible cancel button and a 10 s
+  countdown), runs with the extras on.
 
-Turn Stream Off (`RSCustom` `Turn Stream Off` Power-up and `Shut down stream`
-reward, `NoOBSWS.sync_turn_stream_off_connection` / `stop_stream`, see
+Turn Stream Off (`RSCustom` `Turn Stream Off` Power-up, the only trigger,
+`NoOBSWS.sync_turn_stream_off_connection` / `stop_stream`, see
 [FEATURES.md](FEATURES.md#turn-stream-off-obs)). `_test_turn_stream_off` runs
-right after `reward_shut_down_stream_alert` against `FakeObsServer`, a fake OBS
+right after `turn_stream_off_alert` against `FakeObsServer`, a fake OBS
 WebSocket v5 server written in GDScript inside `smoke_all.gd` (TCPServer on
 127.0.0.1, port chosen by the OS, `WebSocketPeer.accept_stream`; Hello with an
 authentication challenge + salt, Identify checked against the password, then
@@ -916,16 +921,16 @@ nivek's real envelope: the time is the envelope `ts`, the payload has no
 fields go through the config window's drawer (`apply_obs_fields`) and are
 cleared again at the end; the NoOBSWS / RSCustom loggers are switched on
 (debug) for the block and restored.
-- `turn_stream_off_off_no_obs`: both toggles default off; nothing connected at
+- `turn_stream_off_off_no_obs`: the toggle defaults off; nothing connected at
   Start; setting the OBS fields connects nothing; a live `Turn Stream Off`
-  Power-up and a `Shut down stream` reward (with `kevin_channel_extras` on)
-  are refused by their gate (`turn_stream_off_ignored` +2).
+  Power-up (with `kevin_channel_extras` on) is refused by its gate
+  (`turn_stream_off_ignored` +1) and a `Shut down stream` reward (retired)
+  starts nothing.
 - `turn_stream_off_replay_stale_skipped`: Power-up toggle on (a click on the
   checkbox: connects and authenticates). `Turn Stream Off` Power-ups replayed
   after a simulated reconnect (fresh `ts` and 10 min old `ts`), one flagged
-  `backfill`, an old `ts`, no `ts` and an unparseable `ts` (6), and a stale
-  reward `redeemed_at` are all refused (`turn_stream_off_refused` +7): no
-  countdown, no `StopStream`.
+  `backfill`, an old `ts`, no `ts` and an unparseable `ts` are all refused
+  (`turn_stream_off_refused` +6): no countdown, no `StopStream`.
 - `turn_stream_off_no_extension_sku`: Power-up toggle on, extras on: there is
   no Extension entry for the feature (only the Power-up entry), live
   Extension events with SKUs `turn_stream_off` / `Turn Stream Off` and
@@ -937,13 +942,17 @@ cleared again at the end; the NoOBSWS / RSCustom loggers are switched on
   disabled) cancel button, Dario's sound, and `StopStream` reaches the fake
   OBS; the same message id again is a `paid_seen` duplicate.
 - `turn_stream_off_overlap_one_countdown`: countdown 1.5 s for this check; a
-  second Power-up (new id) and a reward while the first bar is up start
+  second and a third Power-up (new ids) while the first bar is up start
   nothing (`turn_stream_off_overlapping` +2, `turn_stream_off_started` +1):
   one bar and exactly one `StopStream`.
-- `turn_stream_off_reward_stop_stream`: reward toggle on, Power-up toggle off,
-  `kevin_channel_extras` off: the connection stays, the reward shows the bar
-  without cancel and `StopStream` reaches the fake OBS.
-- `turn_stream_off_obs_disconnect`: both toggles off again closes the socket.
+- `turn_stream_off_reward_retired`: Power-up toggle on, `kevin_channel_extras`
+  off: the connection stays; a live `Shut down stream` Channel Points reward
+  starts no countdown and sends no `StopStream`; there is no reward toggle,
+  setting or effect entry.
+- `turn_stream_off_power_up_extras_off`: `kevin_channel_extras` off: a fresh
+  live Power-up still shows the bar without cancel and `StopStream` reaches
+  the fake OBS (not a Kevin extra).
+- `turn_stream_off_obs_disconnect`: the toggle off again closes the socket.
 - `turn_stream_off_no_secret_logged`: no printed or logged line holds the
   password, the base64 secret or the Identify authentication string, the
   capture did see the OBS lines, and no Identify was rejected.
@@ -1227,7 +1236,8 @@ the event consumers are not bound there yet.
   (token caption line + separation + token field), i.e. how much taller the
   window was created because of the field.
 - `config_obs_drawer` (runs right after `discord_url_config`, before Start):
-  the Turn Stream Off toggles exist and are off (also `RSSettings` defaults),
+  the Turn Stream Off Power-up toggle exists and is off (also the `RSSettings`
+  default), the removed `Shut down stream` reward toggle does not,
   the "OBS WebSocket" drawer is collapsed by default, the password field is
   `secret`, and opening then closing the drawer (`btn_obs_drawer` toggled, as
   a click does) leaves the window size and `natural_height` unchanged with no
@@ -1305,6 +1315,21 @@ the event consumers are not bound there yet.
   keeps its size and every visible Control keeps its rect. The 50 % value is
   saved by the debounced autosave (flushed by the test) next to the other
   values; 100 % is saved again at the end.
+- `effects_volume_preview` (right after `effects_volume_config`, before Start)
+  and `effects_volume_preview_mid_stream` (after `relay_only_start`, config
+  reopened from the floating menu, X back to the overlay): the slider's release
+  preview (`RSWinConfig.play_effects_volume_preview`, sound
+  `EFFECTS_VOLUME_PREVIEW_SFX`, an existing < 1 s file on the Effects bus),
+  driven through the slider's own `drag_started` / `drag_ended` signals and
+  value changes, counted with `RSWinConfig.effects_volume_previewed`: no
+  preview while dragging (even past the keyboard settle time); exactly one on
+  release, at the last value, with the Effects bus already at
+  `RSSfx.effects_db_for` it; keyboard-style steps give one preview once they
+  settle (`EFFECTS_VOLUME_PREVIEW_SETTLE_S`); a click on the track (value set
+  just before `drag_started`, release reported unchanged) gives one on
+  release; press and release without a change gives none. The slider and
+  setting are restored afterwards and the window keeps its size. Both lines
+  are required by `tests/verify_isolation.sh` step 03.
 - `effects_volume_tts`: `RSCustom.speak_tts` passes the Effects volume as the
   `DisplayServer.tts_speak` volume (100/50/37/1 % -> 100/50/37/1) through
   `RSCustom.tts_hook` (nothing spoken), and skips the call at 0 %;
@@ -1336,11 +1361,15 @@ the event consumers are not bound there yet.
   probe node are left out.
 - Upgrade (`upgrade_preserve`): `effects_volume_default` (no key in the
   fixture: 100 %, slider and buses applied), `effects_volume_saved` /
-  `effects_volume_kept` (slider moved to 37 % with the debounced save, still on
-  disk after the later saves), then a second boot on the same data (case
+  `effects_volume_kept` (slider dragged to 37 % with the debounced save, still on
+  disk after the later saves), `effects_volume_release_preview` (that drag
+  plays no preview while dragging and exactly one on release, at 37 % on the
+  Effects bus), then a second boot on the same data (case
   `restart`, nothing restaged) checks `restart_fixture_values`,
   `restart_preserve_values` and `restart_effects_volume` (37 % loaded, Effects
-  bus applied at boot, Notifications at 0 dB).
+  bus applied at boot, Notifications at 0 dB). `tests/verify_isolation.sh`
+  requires `effects_volume_release_preview` (steps 04 and 05) and
+  `restart_effects_volume` (step 04).
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
   the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render

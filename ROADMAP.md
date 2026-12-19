@@ -76,13 +76,16 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   Still needs a look by eye on Kevin's Wayland/libdecor setup and on Windows.
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
-  Turn Stream Off (opt-in `Turn Stream Off` Power-up / `Shut down stream`
-  reward; Bits only through the Power-up, no Extension SKU) uses `NoOBSWS`
-  only to send `StopStream`, connecting after Start and only while one of its
-  toggles is on (`NoOBSWS.sync_turn_stream_off_connection`). The feature was
-  renamed in PR #66; the Power-up toggle's pre-rename settings key is migrated
-  on load (`RSSettings.LEGACY_RENAMED_KEYS`, upgrade case
-  `upgrade_turn_stream_off`). Not yet tried against a real OBS; the smoke test
+  Turn Stream Off (opt-in `Turn Stream Off` Power-up only, a premium Bits
+  effect; no Extension SKU, no Channel Points reward) uses `NoOBSWS` only to
+  send `StopStream`, connecting after Start and only while its toggle is on
+  (`NoOBSWS.sync_turn_stream_off_connection`). The feature was renamed in PR
+  #66; the Power-up toggle's pre-rename settings key is migrated on load
+  (`RSSettings.LEGACY_RENAMED_KEYS`, upgrade case `upgrade_turn_stream_off`).
+  The `Shut down stream` Channel Points reward toggle was removed; its key
+  `shut_down_stream_reward_enabled` is retired (ignored on load, dropped on
+  the next save; `RETIRED_KEYS` in `tests/upgrade_check.gd`, smoke
+  `settings_retired_shut_down_stream_reward`). Not yet tried against a real OBS; the smoke test
   uses a fake OBS v5 server.
 - Twitch Extension and nivek backend (tracked outside this repo): a Panel
   extension in `nivek/twitch-extension/`, in draft mode. The core-api endpoint

@@ -321,9 +321,9 @@ func _start_sources() -> void:
 	goal_unlock.start()
 	shoutout_mng.start()
 	summary_mng.start()
-	# OBS WebSocket for Turn Stream Off: connects only if at least one of the
-	# two Turn Stream Off toggles is on (RSSettings.turn_stream_off_power_up_enabled,
-	# shut_down_stream_reward_enabled) and the OBS host/port are set.
+	# OBS WebSocket for Turn Stream Off: connects only if the Turn Stream Off
+	# Power-up toggle is on (RSSettings.turn_stream_off_power_up_enabled) and
+	# the OBS host/port are set.
 	no_obs_ws.sync_turn_stream_off_connection()
 
 

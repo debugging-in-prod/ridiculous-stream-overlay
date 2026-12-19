@@ -14,7 +14,7 @@
                          (Effects volume included)
     upgrade_turn_stream_off  same with tests\fixtures\upgrade_v2's settings.tres (the
                          Turn Stream Off Power-up toggle under its pre-rename key):
-                         migrated to the new key, OBS fields and reward toggle kept
+                         migrated to the new key, OBS fields kept, retired reward key dropped
     upgrade_corrupt      settings.tres is garbage: kept byte-identical, one backup
                          copy, saves refused, config window warning
     upgrade_wrong_type   same with a valid Gradient resource
@@ -220,14 +220,16 @@ try {
             $rc = Boot-Case $src $(if ($migrate) { "turn_stream_off_migrate" } else { "preserve" })
             if ($rc -eq 0 -and $migrate) {
                 # The pre-rename key's value is saved under the new key; the old key
-                # is gone; the OBS fields and the reward toggle are kept.
+                # is gone; the OBS fields are kept; the retired "Shut down stream"
+                # reward toggle's key is dropped.
                 $text = Get-Content -Raw -LiteralPath (Join-Path $SettingsDir "settings.tres")
-                foreach ($l in @('turn_stream_off_power_up_enabled = true', 'shut_down_stream_reward_enabled = true',
+                foreach ($l in @('turn_stream_off_power_up_enabled = true',
                         'obs_websocket_url = "ws://127.0.0.1"', 'obs_websocket_port = 4466',
                         'obs_websocket_password = "fixture-obs-password-not-real"')) {
                     if (-not $text.Contains($l)) { Fail "saved settings.tres lacks: $(($l -split ' =')[0])" }
                 }
                 if ($text -match '(?m)^stream_blackout_bits_enabled') { Fail "saved settings.tres still holds the old key" }
+                if ($text -match '(?m)^shut_down_stream_reward_enabled') { Fail "saved settings.tres still holds the retired reward key" }
             }
             if ($rc -eq 0) {
                 $f = Join-Path $SettingsDir "settings.tres"

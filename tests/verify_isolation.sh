@@ -365,7 +365,8 @@ fi
 # kevin_channel_extras off, Kevin's extras gated (M2: his chat commands and
 # hardcoded OBS actions too, generic commands still on), the #75 marker fix,
 # the M5 local custom media store, UI and playback (+ #77 save failure, #78
-# no-frame fallback and closed-window pick), the #76 marker retry, and the
+# no-frame fallback and closed-window pick), the #76 marker retry, the Effects
+# volume slider's release preview (before Start and mid-stream), and the
 # config window never resized while shown.
 require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE extension_catalog_generic OK' \
@@ -385,6 +386,8 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE custom_media_playback OK' \
 	'^SMOKE custom_media_no_frame_fallback OK' \
 	'^SMOKE custom_media_pick_ignored_hidden OK' \
+	'^SMOKE effects_volume_preview OK' \
+	'^SMOKE effects_volume_preview_mid_stream OK' \
 	'^SMOKE config_shown_once OK resized_while_shown=\[\]' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
@@ -399,7 +402,8 @@ for s in "${UPGRADE_STEPS[@]}"; do
 	case "$s" in
 		upgrade_preserve|upgrade_turn_stream_off) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 				'^UPGRADE custom_media_defaults OK' '^UPGRADE custom_media_not_written OK' \
-			|| fail_step "$s" "UPGRADE_OK or a custom_media line missing" ;;
+				'^UPGRADE effects_volume_release_preview OK' \
+			|| fail_step "$s" "UPGRADE_OK, a custom_media or the effects_volume_release_preview line missing" ;;
 		upgrade_*) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 			|| fail_step "$s" "UPGRADE_OK missing" ;;
 		stale_cache_dry_run) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=\[RSGoalUnlock, RSThanks\] action=' \
@@ -407,6 +411,12 @@ for s in "${UPGRADE_STEPS[@]}"; do
 		stale_cache_*) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=' \
 			|| fail_step "$s" "RSBOOT decision line missing" ;;
 	esac
+	# upgrade_preserve also runs the restart boot: the Effects volume chosen
+	# with the slider (released after a drag) is back after the restart.
+	if [ "$s" = upgrade_preserve ]; then
+		require_lines "${LOGS[$s]}" "$s" '^UPGRADE restart_effects_volume OK' \
+			|| fail_step "$s" "restart_effects_volume line missing"
+	fi
 	n=$((n + 1))
 done
 

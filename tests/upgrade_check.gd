@@ -20,8 +20,9 @@
 #               absent from the fixture, load as false / empty, and no
 #               user://custom_media/ folder is created (custom_media_defaults).
 #               effects_volume_percent, absent from the fixture, loads as 100
-#               (slider 100 %, Effects bus at 0 dB); the slider is then moved to
-#               RESTART_EFFECTS_VOLUME and saved with the other values.
+#               (slider 100 %, Effects bus at 0 dB); the slider is then dragged
+#               to RESTART_EFFECTS_VOLUME (one preview sound on release, none
+#               while dragging) and saved with the other values.
 #               The Twitch app credentials drawer: the fixture's client ID shows
 #               (secret field secret and blank, drawer collapsed), blank fields
 #               keep both saved credentials, new dummy credentials save next to
@@ -42,12 +43,14 @@
 #               the same checks on tests/fixtures/upgrade_v2 (upgrade_v1 plus
 #               the Turn Stream Off settings as PR #66 saved them before the
 #               rename: the Power-up toggle under its old key, on, and the
-#               "Shut down stream" reward toggle on). Renamed keys
+#               since-removed "Shut down stream" reward toggle on). Renamed keys
 #               (RSSettings.LEGACY_RENAMED_KEYS) are compared under their new
 #               name: the old key's value loads into the new key (true, the
-#               config toggle shows it), the OBS values and the reward toggle
-#               keep theirs, OBS is not connected, and every save writes the
-#               new key and drops the old one.
+#               config toggle shows it), the OBS values keep theirs, OBS is not
+#               connected, and every save writes the new key and drops the old
+#               one. The reward toggle's key is retired (RETIRED_KEYS): the
+#               file still loads, the config window has no such toggle, and
+#               every save drops the key.
 #   restart     a second boot on the data the preserve case left (the wrapper
 #               runs it right after preserve, nothing restaged): every fixture
 #               value and the values preserve saved are loaded, the Effects
@@ -97,7 +100,14 @@ const PRESERVE_DISCORD := "https://discord.gg/fixtureUpgrade"
 ## other fixture key must still round-trip.
 ## - max_messages_in_chat: never used (RSPnlChat.max_display_messages applies),
 ##   removed in M1.5 (ROADMAP.md).
-const RETIRED_KEYS: Array[String] = ["max_messages_in_chat"]
+## - shut_down_stream_reward_enabled: the "Shut down stream" channel-point
+##   reward toggle; Turn Stream Off is the Bits Power-up only now (ROADMAP.md).
+##   Only formats from upgrade_v2 on hold it (RETIRED_KEYS_FROM_V2).
+const RETIRED_KEYS: Array[String] = ["max_messages_in_chat", "shut_down_stream_reward_enabled"]
+## Retired keys the upgrade_v1 format never had: retired_key_in_fixture only
+## requires them in the upgrade_v2 fixture (case turn_stream_off_migrate). They
+## are still checked as gone from RSSettings and dropped from disk in every case.
+const RETIRED_KEYS_FROM_V2: Array[String] = ["shut_down_stream_reward_enabled"]
 
 ## Dummy credentials the preserve case types into the Twitch credentials
 ## drawer (never real ones); the fixture's are entered back afterwards.
@@ -283,24 +293,27 @@ func _check_preserve() -> void:
 	var obs_idle: bool = not RS.no_obs_ws.has_socket() and RS.no_obs_ws.connect_attempts == 0
 	if migrate:
 		# The pre-rename keys: the Power-up toggle's old key (true) loads into
-		# turn_stream_off_power_up_enabled and the toggle shows it; the reward
-		# toggle keeps its value; the old key was recorded as migrated.
+		# turn_stream_off_power_up_enabled and the toggle shows it; the old key
+		# was recorded as migrated. The retired reward toggle's key (true in the
+		# fixture) is ignored: no such setting or config toggle any more, and it
+		# is not a migrated (renamed) key either.
 		var pu_on: bool = renamed.get("stream_blackout_bits_enabled", "") == "turn_stream_off_power_up_enabled" \
 			and expected.get("turn_stream_off_power_up_enabled") == true \
 			and RS.settings.turn_stream_off_power_up_enabled == true and wc.ck_turn_stream_off_power_up.button_pressed \
 			and RS.settings.migrated_keys.has("stream_blackout_bits_enabled")
-		var reward_kept: bool = expected.get("shut_down_stream_reward_enabled") == true \
-			and RS.settings.shut_down_stream_reward_enabled == true and wc.ck_shut_down_stream_reward.button_pressed
-		_report("turn_stream_off_migrated", pu_on and reward_kept and obs_fields and obs_idle,
-			"power_up_toggle_migrated_on=%s reward_toggle_kept=%s obs_fields_shown=%s obs_not_connected=%s" % [
-			pu_on, reward_kept, obs_fields, obs_idle])
+		var reward_retired: bool = retired.get("shut_down_stream_reward_enabled") == true \
+			and not ("ck_shut_down_stream_reward" in wc) \
+			and not RS.settings.migrated_keys.has("shut_down_stream_reward_enabled")
+		_report("turn_stream_off_migrated", pu_on and reward_retired and obs_fields and obs_idle,
+			"power_up_toggle_migrated_on=%s reward_toggle_retired=%s obs_fields_shown=%s obs_not_connected=%s" % [
+			pu_on, reward_retired, obs_fields, obs_idle])
 	else:
-		# Turn Stream Off toggles are newer than the fixture: both load as false,
-		# even though the fixture has kevin_channel_extras = true (they are not
-		# Kevin extras), and nothing is migrated.
-		var tso_off: bool = not expected.has("turn_stream_off_power_up_enabled") and not expected.has("shut_down_stream_reward_enabled") \
-			and RS.settings.turn_stream_off_power_up_enabled == false and RS.settings.shut_down_stream_reward_enabled == false \
-			and not wc.ck_turn_stream_off_power_up.button_pressed and not wc.ck_shut_down_stream_reward.button_pressed \
+		# The Turn Stream Off toggle is newer than the fixture: it loads as false,
+		# even though the fixture has kevin_channel_extras = true (it is not a
+		# Kevin extra), and nothing is migrated.
+		var tso_off: bool = not expected.has("turn_stream_off_power_up_enabled") \
+			and RS.settings.turn_stream_off_power_up_enabled == false \
+			and not wc.ck_turn_stream_off_power_up.button_pressed \
 			and RS.settings.migrated_keys.is_empty()
 		_report("turn_stream_off_defaults", tso_off and obs_fields and obs_idle,
 			"toggles_off=%s obs_fields_shown=%s obs_not_connected=%s" % [tso_off, obs_fields, obs_idle])
@@ -311,8 +324,29 @@ func _check_preserve() -> void:
 	# the fixture format and not in it: it proves the file was rewritten and
 	# that new fields sit next to the old ones. The Effects volume slider is
 	# moved in the same burst (the restart case loads it back).
+	# The slider is moved the way a mouse drag does (drag_started, value
+	# changes, drag_ended): exactly one preview sound, on release, at the new
+	# level on the Effects bus; none while dragging.
 	wc._on_sp_thanks_min_bits_changed(7)
+	var previews: Array[int] = []
+	var preview_db: Array[float] = []
+	var fx_bus := AudioServer.get_bus_index(RSSfx.EFFECTS_BUS)
+	var rec := func(pct: int) -> void:
+		previews.append(pct)
+		preview_db.append(AudioServer.get_bus_volume_db(fx_bus))
+	wc.effects_volume_previewed.connect(rec)
+	wc.sl_effects_volume.drag_started.emit()
+	wc.sl_effects_volume.value = 90
 	wc.sl_effects_volume.value = RESTART_EFFECTS_VOLUME
+	await _wait(RSWinConfig.EFFECTS_VOLUME_PREVIEW_SETTLE_S + 0.2)
+	var none_while_dragging: bool = previews.is_empty()
+	wc.sl_effects_volume.drag_ended.emit(true)
+	var one_on_release: bool = previews.size() == 1 and previews[0] == RESTART_EFFECTS_VOLUME and preview_db.size() == 1 \
+		and is_equal_approx(preview_db[0], RSSfx.effects_db_for(RESTART_EFFECTS_VOLUME)) \
+		and wc.sfx_effects_volume_preview.bus == RSSfx.EFFECTS_BUS
+	wc.effects_volume_previewed.disconnect(rec)
+	_report("effects_volume_release_preview", none_while_dragging and one_on_release,
+		"none_while_dragging=%s previews=%s db=%s" % [none_while_dragging, previews, preview_db])
 	var fx_live: bool = RS.settings.effects_volume_percent == RESTART_EFFECTS_VOLUME \
 		and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
 	var pending: bool = RS._settings_dirty
@@ -358,12 +392,11 @@ func _check_preserve() -> void:
 	_report("custom_media_not_written", not cm_text.is_empty() and not cm_text.contains("custom_media"),
 		"settings.tres holds a custom_media key after saving defaults")
 	if migrate:
-		# The rewritten file holds the new key (true), not the old one, and the
-		# reward toggle (true). Both are also in `expected`, so _diff above
-		# already compared every save.
+		# The rewritten file holds the new key (true), not the old one. It is
+		# also in `expected`, so _diff above already compared every save. The
+		# retired reward key is gone (retired_keys_dropped_* above and below).
 		var text := FileAccess.get_file_as_string(path)
 		var new_on_disk: bool = after_discord != null and after_discord.turn_stream_off_power_up_enabled == true \
-			and after_discord.shut_down_stream_reward_enabled == true \
 			and text.contains("\nturn_stream_off_power_up_enabled = true")
 		var old_gone: bool = true
 		for old_key: String in renamed:
@@ -371,10 +404,9 @@ func _check_preserve() -> void:
 		_report("turn_stream_off_saved_migrated", new_on_disk and old_gone,
 			"new_key_on_disk=%s old_key_dropped=%s" % [new_on_disk, old_gone])
 	else:
-		# The rewritten file still has both Turn Stream Off toggles off.
-		var tso_disk: bool = after_discord != null and after_discord.turn_stream_off_power_up_enabled == false \
-			and after_discord.shut_down_stream_reward_enabled == false
-		_report("turn_stream_off_saved_off", tso_disk, "toggles off on disk after the saves=%s" % tso_disk)
+		# The rewritten file still has the Turn Stream Off toggle off.
+		var tso_disk: bool = after_discord != null and after_discord.turn_stream_off_power_up_enabled == false
+		_report("turn_stream_off_saved_off", tso_disk, "toggle off on disk after the saves=%s" % tso_disk)
 	_report("retired_keys_dropped_discord", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	# After all three saves the banner position read back from disk is still
 	# bottom_center (written or left at its default, either way the same place).
@@ -596,8 +628,9 @@ func _effects_volume_state() -> String:
 		("%.2f dB mute=%s" % [AudioServer.get_bus_volume_db(nt), AudioServer.is_bus_mute(nt)]) if nt != -1 else "<missing>"]
 
 
-## Retired keys: each is in the fixture (the old-format proof), absent from
-## RSSettings (script and loaded instance), and the file loaded anyway. One
+## Retired keys: each is in the fixture (the old-format proof; keys in
+## RETIRED_KEYS_FROM_V2 only in the upgrade_v2 one), absent from RSSettings
+## (script and loaded instance), and the file loaded anyway. One
 ## "UPGRADE retired_key <name> ..." line per key names it in the log.
 func _check_retired_loaded(retired: Dictionary) -> void:
 	var script_props: Dictionary = {}
@@ -609,7 +642,8 @@ func _check_retired_loaded(retired: Dictionary) -> void:
 		var gone: bool = not script_props.has(key) and not (key in RS.settings) and RS.settings.get(key) == null
 		print("UPGRADE retired_key %s fixture_value=%s in_fixture=%s gone_from_RSSettings=%s loaded_as_RSSettings=%s (ignored on load, not compared)" % [
 			key, retired.get(key, "<absent>"), in_fixture, gone, RS.settings is RSSettings])
-		_report("retired_key_in_fixture", in_fixture, "%s is not in %s; keep it there as the old-format proof" % [key, _fixture_path()])
+		if _case == "turn_stream_off_migrate" or not RETIRED_KEYS_FROM_V2.has(key):
+			_report("retired_key_in_fixture", in_fixture, "%s is not in %s; keep it there as the old-format proof" % [key, _fixture_path()])
 		_report("retired_key_gone", gone, "%s is still a property of RSSettings" % key)
 
 

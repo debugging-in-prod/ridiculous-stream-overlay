@@ -21,9 +21,9 @@
 #   upgrade_turn_stream_off  Same as upgrade_preserve with tests/fixtures/upgrade_v2's
 #                         settings.tres (the PR #66 settings before the rename: the
 #                         Power-up toggle under its old key, on): the value must load
-#                         into turn_stream_off_power_up_enabled, the OBS fields and the
-#                         reward toggle keep theirs, and the saved file holds the new
-#                         key and not the old one.
+#                         into turn_stream_off_power_up_enabled, the OBS fields keep
+#                         theirs, and the saved file holds the new key and neither
+#                         the old one nor the retired shut_down_stream_reward_enabled.
 #   upgrade_corrupt       Same, but settings.tres is garbage text: it must stay
 #                         byte-identical, one backup copy with the same bytes must
 #                         exist, all saves are refused, the config window warns.
@@ -427,21 +427,25 @@ restart_boot() {
 }
 
 # The pre-rename Turn Stream Off keys (upgrade_v2): the saved file holds the
-# new key with the old value and not the old key; the OBS fields and the reward
-# toggle are still there (independent of Godot's loader).
+# new key with the old value and not the old key; the OBS fields are still
+# there; the retired "Shut down stream" reward toggle's key is dropped
+# (independent of Godot's loader).
 case_turn_stream_off() {
 	local f="$SETTINGS_DIR/settings.tres" line
 	grep -qxF 'stream_blackout_bits_enabled = true' "$FIXTURE_V2/data/settings.tres" \
 		|| fail "the upgrade_v2 fixture lacks the old key"
 	boot_case "$FIXTURE_V2/data/settings.tres" turn_stream_off_migrate
 	check_settings_rewritten
-	for line in 'turn_stream_off_power_up_enabled = true' 'shut_down_stream_reward_enabled = true' \
+	grep -qxF 'shut_down_stream_reward_enabled = true' "$FIXTURE_V2/data/settings.tres" \
+		|| fail "the upgrade_v2 fixture lacks the retired reward key"
+	for line in 'turn_stream_off_power_up_enabled = true' \
 			'obs_websocket_url = "ws://127.0.0.1"' 'obs_websocket_port = 4466' \
 			'obs_websocket_password = "fixture-obs-password-not-real"'; do
 		grep -qxF "$line" "$f" || fail "saved settings.tres lacks: ${line%% =*}"
 	done
 	grep -q '^stream_blackout_bits_enabled' "$f" && fail "saved settings.tres still holds the old key"
-	echo "run_upgrade: settings.tres migrated (new key written, old key dropped, OBS fields and reward toggle kept)"
+	grep -q '^shut_down_stream_reward_enabled' "$f" && fail "saved settings.tres still holds the retired reward key"
+	echo "run_upgrade: settings.tres migrated (new key written, old and retired keys dropped, OBS fields kept)"
 }
 
 case_blocked() {
