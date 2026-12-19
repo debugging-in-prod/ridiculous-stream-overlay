@@ -74,6 +74,23 @@ starts, unless Kevin decides otherwise. Checked against `main` @ e069f57.
   the window and the button rect equal the fresh ones in what Godot renders;
   with `CAPTURE_HOLD=<s>` a compositor screenshot can show the real frame.
   Still needs a look by eye on Kevin's Wayland/libdecor setup and on Windows.
+  Tabbed config window (`feat/win-config-tabs`): the ~27-row single page
+  (about 1094 px tall at runtime) is now five tabs above the pinned "Save &
+  Start Overlay" / "Save & Return" button, at a fixed 600 x 560
+  (`RSWinConfig.CONFIG_WINDOW_HEIGHT`; taller only if the tallest tab with
+  every drawer collapsed needs it, decided before the window is shown): Start
+  (Twitch app credentials & channel drawer, Connect, device token, chat /
+  names / alerts toggles, Effects volume), Widgets & Banners (slots, roulette,
+  thanks banner, goal bar, goal unlock), Media & Chat (Discord invite, custom
+  sounds & videos drawer), Interactions (Turn Stream Off Power-up, Kevin
+  channel extras; beans are not split out of Kevin extras, deferred) and
+  Advanced (OBS WebSocket v5 drawer, Toggle Debug View; kept short so opt-in
+  diagnostics can go there later). Each tab is its own scroll area; only an
+  open drawer can make a tab scroll, and switching tabs or opening a drawer
+  never resizes the window. Hiding the window also cancels the Effects volume
+  slider's pending 0.35 s keyboard preview. Smoke `config_tabs`. Still needs a
+  look by eye on Wayland and on Windows (the tab bar width depends on the
+  theme's font).
 - The OBS module (`NoOBSWS`) and the first-run welcome flow are disabled in
   code (`RSMain.start_everything`, `RSMain.welcome_panel_check`). Exception:
   Turn Stream Off (opt-in `Turn Stream Off` Power-up only, a premium Bits
@@ -400,7 +417,7 @@ Work items:
   (`feat/twitch-credentials-drawer`, #73): the Twitch client ID/secret, the
   welcome flow's only remaining unique job, are entered in a collapsed
   "Twitch app credentials" drawer in the config window (right above Connect
-  with Twitcher; same pattern as the OBS drawer, built before
+  with Twitcher, now on the Start tab and also holding the channel; same pattern as the OBS drawer, built before
   `fit_to_content`, no resize when toggled). Secret field masked and never
   filled with the saved secret; a blank field keeps the saved value, "Forget
   saved" is the explicit clear; neither value is logged. Checks:
@@ -697,8 +714,8 @@ Work items, in order:
    `custom_media_unsupported_ffmpeg_hint`, `custom_media_path_guard`,
    `custom_media_persist_remove`.
    **Config UI and playback done** (M5 Task 2, `feat/m5-custom-media-ui`): the
-   config window's "Custom sounds & videos" drawer (collapsed, below the OBS
-   drawer, built before `fit_to_content`, so the shown window is never
+   config window's "Custom sounds & videos" drawer (collapsed, now on the
+   Media & Chat tab below the Discord invite, built before `fit_to_content`, so the shown window is never
    resized) has the copyright agreement checkbox, "Add sound" / "Add video"
    (native file dialog, `ACCESS_FILESYSTEM`, format filters; disabled with an
    inline hint until the agreement is ticked), the ffmpeg command, a status
@@ -806,8 +823,9 @@ retries (smoke `sign_in_reset_marker_retry`).
   sanitized logs are sent, never sounds, videos or `settings.tres`. Current
   state: no upload path exists; logs stay in the user data dir. Open
   questions: the endpoint, its auth and retention; which log files and how
-  much of them; how the toggle and button fit in the config window without
-  resizing it once shown (CLAUDE.md startup rule); whether the toggle uploads
+  much of them; how the toggle and button fit in the config window's Advanced
+  tab without resizing it once shown (CLAUDE.md startup rule; the tab has room
+  below Toggle Debug View); whether the toggle uploads
   only after Start (`_start_sources`, as it opens a connection) or the button
   may also send from config mode; and the settings key (a new key with a
   default that is never written, so old `settings.tres` files load

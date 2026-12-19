@@ -2,12 +2,18 @@
 
 [ext_resource type="Script" uid="uid://bgan2qbmvgb8n" path="res://instances/settings/win_config.gd" id="1_fkr7n"]
 
+[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_page"]
+content_margin_left = 8.0
+content_margin_top = 8.0
+content_margin_right = 8.0
+content_margin_bottom = 8.0
+
 [node name="WinConfig" type="Window" unique_id=1731052049 groups=["UIWindows"]]
 oversampling_override = 1.0
 title = "Overlay Configuration"
 position = Vector2i(0, 36)
-size = Vector2i(460, 526)
-min_size = Vector2i(420, 486)
+size = Vector2i(600, 560)
+min_size = Vector2i(420, 420)
 script = ExtResource("1_fkr7n")
 
 [node name="pnl_config" type="PanelContainer" parent="." unique_id=1848332733]
@@ -28,32 +34,53 @@ theme_override_constants/margin_bottom = 16
 layout_mode = 2
 theme_override_constants/separation = 8
 
-[node name="lb_twitch_login" type="Label" parent="pnl_config/mrg/vb"]
+[node name="tabs" type="TabContainer" parent="pnl_config/mrg/vb"]
 unique_name_in_owner = true
 layout_mode = 2
-text = "Twitch chat: (not configured)"
+size_flags_vertical = 3
+current_tab = 0
+clip_tabs = false
+use_hidden_tabs_for_min_size = true
 
-[node name="btn_connect_twitch" type="Button" parent="pnl_config/mrg/vb"]
+[node name="tab_start" type="ScrollContainer" parent="pnl_config/mrg/vb/tabs"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxEmpty_page")
+horizontal_scroll_mode = 0
+metadata/_tab_index = 0
+
+[node name="vb_start" type="VBoxContainer" parent="pnl_config/mrg/vb/tabs/tab_start"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="lb_twitch_login" type="Label" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "(not configured)"
+
+[node name="btn_connect_twitch" type="Button" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
 unique_name_in_owner = true
 layout_mode = 2
 text = "Connect with Twitcher"
 
-[node name="hs_twitch" type="HSeparator" parent="pnl_config/mrg/vb"]
+[node name="hs_twitch" type="HSeparator" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
 layout_mode = 2
 
-[node name="gc_fields" type="GridContainer" parent="pnl_config/mrg/vb"]
+[node name="gc_fields" type="GridContainer" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/h_separation = 8
 theme_override_constants/v_separation = 8
 columns = 2
 
-[node name="lb_connection" type="Label" parent="pnl_config/mrg/vb/gc_fields" unique_id=588188275]
+[node name="lb_connection" type="Label" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start/gc_fields" unique_id=588188275]
 layout_mode = 2
 text = "Device token"
 vertical_alignment = 1
 
-[node name="ln_device_token" type="LineEdit" parent="pnl_config/mrg/vb/gc_fields" unique_id=1065070836]
+[node name="ln_device_token" type="LineEdit" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start/gc_fields" unique_id=1065070836]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
@@ -61,12 +88,88 @@ placeholder_text = "Paste from peanutbudder.com"
 caret_blink = true
 secret = true
 
-[node name="lb_discord_url" type="Label" parent="pnl_config/mrg/vb/gc_fields"]
+[node name="hs_1" type="HSeparator" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start" unique_id=696002908]
+layout_mode = 2
+
+[node name="ck_chat_notifications" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start" unique_id=165687912]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "Play a sound and particle burst when someone chats."
+button_pressed = true
+text = "Chat notifications"
+
+[node name="ck_names_on_screen" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start" unique_id=155779669]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "Drop chatter names into the physics scene."
+button_pressed = true
+text = "Names on screen"
+
+[node name="ck_event_alerts" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start" unique_id=1739204517]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "Show a text alert with a sound for follows, raids and subs."
+button_pressed = true
+text = "Follow / raid / sub alerts"
+
+[node name="tab_widgets" type="ScrollContainer" parent="pnl_config/mrg/vb/tabs"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxEmpty_page")
+horizontal_scroll_mode = 0
+metadata/_tab_index = 1
+
+[node name="vb_widgets" type="VBoxContainer" parent="pnl_config/mrg/vb/tabs/tab_widgets"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="ck_slots_widget" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets" unique_id=1918374652]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "Show the slot machine widget in the top-right corner for spins from the nivek relay. Off only hides the animation; spins are settled by nivek either way."
+button_pressed = true
+text = "Slot machine widget"
+
+[node name="ck_roulette_widget" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets" unique_id=1402718356]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "Show the roulette wheel on the right edge for spins from the nivek relay. Off only hides the animation; spins are settled by nivek either way."
+button_pressed = true
+text = "Roulette wheel widget"
+
+[node name="hs_widgets" type="HSeparator" parent="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets"]
+layout_mode = 2
+
+[node name="tab_media" type="ScrollContainer" parent="pnl_config/mrg/vb/tabs"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxEmpty_page")
+horizontal_scroll_mode = 0
+metadata/_tab_index = 2
+
+[node name="vb_media" type="VBoxContainer" parent="pnl_config/mrg/vb/tabs/tab_media"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="gc_media_fields" type="GridContainer" parent="pnl_config/mrg/vb/tabs/tab_media/vb_media"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/h_separation = 8
+theme_override_constants/v_separation = 8
+columns = 2
+
+[node name="lb_discord_url" type="Label" parent="pnl_config/mrg/vb/tabs/tab_media/vb_media/gc_media_fields"]
 layout_mode = 2
 text = "Discord invite"
 vertical_alignment = 1
 
-[node name="ln_discord_url" type="LineEdit" parent="pnl_config/mrg/vb/gc_fields"]
+[node name="ln_discord_url" type="LineEdit" parent="pnl_config/mrg/vb/tabs/tab_media/vb_media/gc_media_fields"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
@@ -74,54 +177,47 @@ tooltip_text = "Link the !discord chat command posts (\"Join Discord: <link>\").
 placeholder_text = "Blank: !discord stays silent"
 caret_blink = true
 
-[node name="hs_1" type="HSeparator" parent="pnl_config/mrg/vb" unique_id=696002908]
+[node name="tab_interactions" type="ScrollContainer" parent="pnl_config/mrg/vb/tabs"]
+unique_name_in_owner = true
+visible = false
 layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxEmpty_page")
+horizontal_scroll_mode = 0
+metadata/_tab_index = 3
 
-[node name="ck_chat_notifications" type="CheckButton" parent="pnl_config/mrg/vb" unique_id=165687912]
+[node name="vb_interactions" type="VBoxContainer" parent="pnl_config/mrg/vb/tabs/tab_interactions"]
 unique_name_in_owner = true
 layout_mode = 2
-tooltip_text = "Play a sound and particle burst when someone chats."
-button_pressed = true
-text = "Chat notifications"
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
 
-[node name="ck_names_on_screen" type="CheckButton" parent="pnl_config/mrg/vb" unique_id=155779669]
-unique_name_in_owner = true
+[node name="hs_interactions" type="HSeparator" parent="pnl_config/mrg/vb/tabs/tab_interactions/vb_interactions"]
 layout_mode = 2
-tooltip_text = "Drop chatter names into the physics scene."
-button_pressed = true
-text = "Names on screen"
 
-[node name="ck_event_alerts" type="CheckButton" parent="pnl_config/mrg/vb" unique_id=1739204517]
-unique_name_in_owner = true
-layout_mode = 2
-tooltip_text = "Show a text alert with a sound for follows, raids and subs."
-button_pressed = true
-text = "Follow / raid / sub alerts"
-
-[node name="ck_slots_widget" type="CheckButton" parent="pnl_config/mrg/vb" unique_id=1918374652]
-unique_name_in_owner = true
-layout_mode = 2
-tooltip_text = "Show the slot machine widget in the top-right corner for spins from the nivek relay. Off only hides the animation; spins are settled by nivek either way."
-button_pressed = true
-text = "Slot machine widget"
-
-[node name="ck_roulette_widget" type="CheckButton" parent="pnl_config/mrg/vb" unique_id=1402718356]
-unique_name_in_owner = true
-layout_mode = 2
-tooltip_text = "Show the roulette wheel on the right edge for spins from the nivek relay. Off only hides the animation; spins are settled by nivek either way."
-button_pressed = true
-text = "Roulette wheel widget"
-
-[node name="ck_kevin_channel_extras" type="CheckButton" parent="pnl_config/mrg/vb" unique_id=482915731]
+[node name="ck_kevin_channel_extras" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_interactions/vb_interactions" unique_id=482915731]
 unique_name_in_owner = true
 layout_mode = 2
 tooltip_text = "Kevin's own channel triggers: chat words, first-message handler, channel-specific rewards, power-ups and extension SKUs. Leave off on other channels."
 text = "Kevin channel extras"
 
-[node name="hs_2" type="HSeparator" parent="pnl_config/mrg/vb" unique_id=377492678]
+[node name="tab_advanced" type="ScrollContainer" parent="pnl_config/mrg/vb/tabs"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxEmpty_page")
+horizontal_scroll_mode = 0
+metadata/_tab_index = 4
+
+[node name="vb_advanced" type="VBoxContainer" parent="pnl_config/mrg/vb/tabs/tab_advanced"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="hs_2" type="HSeparator" parent="pnl_config/mrg/vb/tabs/tab_advanced/vb_advanced" unique_id=377492678]
 layout_mode = 2
 
-[node name="btn_debug" type="Button" parent="pnl_config/mrg/vb" unique_id=775346233]
+[node name="btn_debug" type="Button" parent="pnl_config/mrg/vb/tabs/tab_advanced/vb_advanced" unique_id=775346233]
 unique_name_in_owner = true
 layout_mode = 2
 text = "Toggle Debug View"
@@ -135,14 +231,14 @@ layout_mode = 2
 tooltip_text = "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
 text = "Save & Start Overlay"
 
-[connection signal="pressed" from="pnl_config/mrg/vb/btn_connect_twitch" to="." method="_on_btn_connect_twitch_pressed"]
-[connection signal="text_submitted" from="pnl_config/mrg/vb/gc_fields/ln_device_token" to="." method="_on_ln_device_token_text_submitted"]
-[connection signal="text_submitted" from="pnl_config/mrg/vb/gc_fields/ln_discord_url" to="." method="_on_ln_discord_url_text_submitted"]
+[connection signal="pressed" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/btn_connect_twitch" to="." method="_on_btn_connect_twitch_pressed"]
+[connection signal="text_submitted" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/gc_fields/ln_device_token" to="." method="_on_ln_device_token_text_submitted"]
+[connection signal="text_submitted" from="pnl_config/mrg/vb/tabs/tab_media/vb_media/gc_media_fields/ln_discord_url" to="." method="_on_ln_discord_url_text_submitted"]
 [connection signal="pressed" from="pnl_config/mrg/vb/btn_primary" to="." method="_on_btn_primary_pressed"]
-[connection signal="toggled" from="pnl_config/mrg/vb/ck_chat_notifications" to="." method="_on_ck_chat_notifications_toggled"]
-[connection signal="toggled" from="pnl_config/mrg/vb/ck_names_on_screen" to="." method="_on_ck_names_on_screen_toggled"]
-[connection signal="toggled" from="pnl_config/mrg/vb/ck_event_alerts" to="." method="_on_ck_event_alerts_toggled"]
-[connection signal="toggled" from="pnl_config/mrg/vb/ck_slots_widget" to="." method="_on_ck_slots_widget_toggled"]
-[connection signal="toggled" from="pnl_config/mrg/vb/ck_roulette_widget" to="." method="_on_ck_roulette_widget_toggled"]
-[connection signal="toggled" from="pnl_config/mrg/vb/ck_kevin_channel_extras" to="." method="_on_ck_kevin_channel_extras_toggled"]
-[connection signal="pressed" from="pnl_config/mrg/vb/btn_debug" to="." method="_on_btn_debug_pressed"]
+[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/ck_chat_notifications" to="." method="_on_ck_chat_notifications_toggled"]
+[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/ck_names_on_screen" to="." method="_on_ck_names_on_screen_toggled"]
+[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/ck_event_alerts" to="." method="_on_ck_event_alerts_toggled"]
+[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets/ck_slots_widget" to="." method="_on_ck_slots_widget_toggled"]
+[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets/ck_roulette_widget" to="." method="_on_ck_roulette_widget_toggled"]
+[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_interactions/vb_interactions/ck_kevin_channel_extras" to="." method="_on_ck_kevin_channel_extras_toggled"]
+[connection signal="pressed" from="pnl_config/mrg/vb/tabs/tab_advanced/vb_advanced/btn_debug" to="." method="_on_btn_debug_pressed"]

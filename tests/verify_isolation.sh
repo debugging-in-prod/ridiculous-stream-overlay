@@ -366,8 +366,10 @@ fi
 # hardcoded OBS actions too, generic commands still on), the #75 marker fix,
 # the M5 local custom media store, UI and playback (+ #77 save failure, #78
 # no-frame fallback and closed-window pick), the #76 marker retry, the Effects
-# volume slider's release preview (before Start and mid-stream), and the
-# config window never resized while shown.
+# volume slider's release preview (before Start and mid-stream), the tabbed
+# config window (five tabs, fixed height, every tab and drawer shown with no
+# resize, one setting per tab persisted, preview timer cancelled on hide), and
+# the config window never resized while shown.
 require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE extension_catalog_generic OK' \
 	'^SMOKE extension_sku_extras_off OK' \
@@ -388,6 +390,7 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE custom_media_pick_ignored_hidden OK' \
 	'^SMOKE effects_volume_preview OK' \
 	'^SMOKE effects_volume_preview_mid_stream OK' \
+	'^SMOKE config_tabs OK' \
 	'^SMOKE config_shown_once OK resized_while_shown=\[\]' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"

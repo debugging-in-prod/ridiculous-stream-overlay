@@ -257,7 +257,8 @@ What it adds on top of the wrapper:
   `config_custom_media_drawer`, `custom_media_persist_failure`,
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
-  gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`) and
+  gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
+  the tabbed config window (`config_tabs`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
   ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`
@@ -999,9 +1000,9 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   button shows a banner, and switching to `lower_right` moves the banner on
   screen to `region(lower_right)`. Layout: the config panel's minimum width is
   no wider than the window and its x is >= 0 (no left-clipped rows), and the
-  window's natural height (`natural_height`, measured by `fit_to_content()`
-  before the window was first shown) is at least `content_height()` as laid
-  out now. The scroll container scrolls horizontally on AUTO
+  window's fixed height (`natural_height`, set by `fit_to_content()` before
+  the window was first shown) is at least `content_height()` (the tallest tab)
+  as laid out now. The outer scroll container scrolls horizontally on AUTO
   (wider content from display or font scaling stays reachable), and the
   content's minimum width fits the scroll viewport width, so the normal size
   shows no horizontal scrollbar (and the horizontal scrollbar is not visible).
@@ -1166,6 +1167,29 @@ overlay, because they need it still not started (startup rule, see the
 STARTUP RULE notes in `RSMain.gd`). They end with the overlay started. The
 checks before them (`config_window`, `settings_*`) also run before Start, so
 the event consumers are not bound there yet.
+- `config_tabs` (before `config_shown_once`, on the shown window before
+  Start): the config window is five tabs titled `RSWinConfig.TAB_TITLES`
+  ("Start", "Widgets & Banners", "Media & Chat", "Interactions", "Advanced"),
+  Start selected at launch, every title uncut (`clip_tabs` off, the tab bar
+  fits the window, no horizontal scrollbar). Every control is on its tab
+  (`RSWinConfig.tab_index_of`) and the primary button is outside the tabs.
+  `natural_height` is between `CONFIG_WINDOW_HEIGHT` (560) and
+  `CONFIG_WINDOW_MAX_HEIGHT` (640). Each tab is shown in turn (as a click
+  does): the page is visible with no vertical scrollbar and its rows fit
+  (`tab_page_needed_height` <= page height), the primary button is visible,
+  and nothing outside the pages moves; on the Start, Media & Chat and
+  Advanced tabs the drawer is opened and closed with nothing outside the page
+  moving. The window size and `natural_height` never change and no shown
+  resize is recorded. One setting per tab changed through its own control
+  (names on screen, slot machine widget, Discord invite, Turn Stream Off
+  Power-up, OBS host) is in `RS.settings` and in `settings.tres` re-read from
+  disk with every other stored setting unchanged; the Power-up turned on
+  before Start opens no OBS connection; all restored (the file matches the
+  starting snapshot again). A keyboard change of the Effects volume starts
+  the 0.35 s preview timer; hiding the window cancels it
+  (`is_effects_volume_preview_pending`) and no preview plays after the settle
+  time. The detail prints the window size, `natural_height`, the tallest tab
+  and every tab's needed height.
 - `config_shown_once` (runs right after `config_twitch_button`): regression
   check for the see-through strip under the config window's title bar on
   Wayland. From launch on (the smoke scene connects `win_config.size_changed`
@@ -1178,9 +1202,10 @@ the event consumers are not bound there yet.
   if it reports a different size: showing a window emits one `size_changed`
   with an unchanged size (Godot's `Viewport::_set_size` fires when the viewport
   gets allocated), which is not a resize. The window is created hidden
-  (`RSWinConfig._init`), sized to its content by `fit_to_content()`, then shown
+  (`RSWinConfig._init`), sized by `fit_to_content()`, then shown
   once. It is visible and its height is `natural_height` (capped to the usable
-  screen when there is one). On 4dc6453 (before the fix) it fails: the shown
+  screen when there is one). It runs after `config_tabs`, so switching across
+  all five tabs and opening / closing every drawer is covered too. On 4dc6453 (before the fix) it fails: the shown
   window grew by the per-row estimates in `start()` and was resized again by
   the late height fit. Headless the window is embedded, so this proves what
   the scripts do; what a compositor draws next to a native title bar needs a
@@ -1225,27 +1250,27 @@ the event consumers are not bound there yet.
 - `discord_url_config` (runs right after `config_twitch_button`, before
   `config_shown_once`, on the shown window): the "Discord invite" field
   (`ln_discord_url`, `RSSettings.discord_url`) shows the default link on a clean
-  data dir and sits with the device token in the two-column `gc_fields` grid;
+  data dir and sits in the two-column `gc_media_fields` grid on the Media &
+  Chat tab (the device token keeps its `gc_fields` grid on the Start tab);
   Enter trims and saves it (`settings.tres` re-read from disk: the new value,
   the other values unchanged); blank is saved as blank; `discard_unsaved` drops
   an unsaved edit and `_take_discord_url` (the primary button's save) takes
   one; then the default is put back. The window keeps its size and
   `natural_height` throughout and no shown resize is recorded (and
   `config_shown_once` checks the whole run after it); the grid's minimum width
-  fits the window. The detail prints `grid_h` against `old_caption_layout_h`
-  (token caption line + separation + token field), i.e. how much taller the
-  window was created because of the field.
+  fits the window. The detail prints `grid_h`.
 - `config_obs_drawer` (runs right after `discord_url_config`, before Start):
   the Turn Stream Off Power-up toggle exists and is off (also the `RSSettings`
-  default), the removed `Shut down stream` reward toggle does not,
-  the "OBS WebSocket" drawer is collapsed by default, the password field is
-  `secret`, and opening then closing the drawer (`btn_obs_drawer` toggled, as
-  a click does) leaves the window size and `natural_height` unchanged with no
+  default), the removed `Shut down stream` reward toggle does not, the toggle
+  is on the Interactions tab and the "OBS WebSocket v5 connection" drawer on
+  the Advanced tab, the drawer is collapsed by default, the password field is
+  `secret`, and showing the Advanced tab and opening then closing the drawer
+  (`btn_obs_drawer` toggled, as a click does; Start tab shown again after) leaves the window size and `natural_height` unchanged with no
   shown resize recorded (`config_shown_once` checks the whole run after it);
   open, the content still fits the width.
 - `config_twitch_credentials_drawer` (right after `config_obs_drawer`, before
-  Start, on the shown window): the "Twitch app credentials" drawer sits right
-  above "Connect with Twitcher" (`hs_twitch` is still the row under that
+  Start, on the shown window): the "Twitch app credentials & channel" drawer
+  sits right above "Connect with Twitcher" on the Start tab (`hs_twitch` is still the row under that
   button), is collapsed by default, the secret field is `secret` and blank;
   opening then closing it (`btn_twitch_credentials_drawer` toggled, as a
   click does) leaves the window size and `natural_height` unchanged with no
@@ -1371,15 +1396,16 @@ the event consumers are not bound there yet.
   requires `effects_volume_release_preview` (steps 04 and 05) and
   `restart_effects_volume` (step 04).
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
-  hidden, empty and **not** inside the content VBox, and "Twitch chat:" is
-  the first visible row at the top (|y| <= 2 px; a real 4.6.1 desktop render
-  puts it at y -1, a rounding quirk of the fractional label height that main
-  has too), so nothing reserves an empty band under the title bar. The window
-  height set before it was shown also matches the visible content as laid out
-  now: `natural_height`
-  equals `content_height()` (skipped only while the vertical scrollbar shows,
-  when rows may re-wrap) and `size.y` equals it capped to the usable screen
-  (all +-2 px), so no empty strip sits at the top or bottom of the window. The
+  hidden, empty and **not** inside the outer content VBox (above the tabs),
+  the tabs are that box's first visible row, and the Start tab's first row
+  (the Twitch app credentials drawer button) sits at the top of its page
+  (+-2 px of the page padding), so nothing reserves an empty band under the
+  title bar. The window height set before it was shown also matches the
+  content as laid out now: `natural_height` equals the larger of
+  `CONFIG_WINDOW_HEIGHT` and `content_height()` (the tallest tab, drawers
+  collapsed; skipped only while the outer vertical scrollbar shows, when rows
+  may re-wrap) and `size.y` equals it capped to the usable screen (all +-2
+  px), so no empty strip sits at the top or bottom of the window. The
   warning case (shown, first row) is `ui_warning` in the `upgrade_corrupt` /
   `upgrade_wrong_type` steps.
 - `config_top_edge`: the band under the config window's title bar is drawn
@@ -1532,7 +1558,8 @@ source folder and imported by absolute path.
 - `config_custom_media_drawer` (before `config_shown_once`, so that check
   covers it too): on the shown window before Start, with `RS.custom_media`
   pointed at the scratch folder (restored after; `user://custom_media/` is
-  never created): the drawer sits below the OBS drawer, collapsed; with the
+  never created): the drawer sits on the Media & Chat tab below the Discord
+  invite, collapsed (the check shows that tab and the Start tab again after); with the
   agreement off (default) "Add sound" / "Add video" are disabled, the status
   line shows the gate hint, `open_custom_media_picker` refuses (no dialog) and
   an import through the drawer is refused (`not_agreed`). Opened and the
@@ -1599,10 +1626,11 @@ less `config_late_fit` (removed with the late height fit), plus
 unchanged).
 
 The config window lost the Twitch status label and the relay status label
-(one to two lines each) and has no spacer or note under the Twitch button, so
-its natural height, and the heights `thanks_settings` prints, are smaller than
-before. Its height never changes after it is shown: the connect result is the
-button's own text.
+(one to two lines each) and has no spacer or note under the Twitch button.
+It is now five tabs with a fixed height (600 x 560, `CONFIG_WINDOW_HEIGHT`;
+the old single page was about 1094 px tall), checked by `config_tabs`. Its
+height never changes after it is shown: the connect result is the button's
+own text, and drawers scroll inside their tab.
 
 ### Config window capture on a real display
 
