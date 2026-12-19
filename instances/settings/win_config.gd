@@ -291,6 +291,8 @@ func refresh_twitch_button() -> void:
 	btn_connect_twitch.text = twitch_result_text if showing else twitch_button_label()
 	var tip: String = "Reconnects Twitch chat and events." if RS.overlay_active \
 		else "Signs in to Twitch. Chat and events connect when the overlay starts."
+	if RS.twitcher.sign_in_reset_pending:
+		tip += "\nThe Twitch application changed: this signs in again with the new one."
 	if showing and not twitch_result_ok:
 		tip = twitch_result_text + "\n" + tip
 	btn_connect_twitch.tooltip_text = tip
@@ -1199,11 +1201,17 @@ func _on_ck_shut_down_stream_reward_toggled(toggled_on: bool) -> void:
 # secret: it stays blank, its placeholder says whether one is saved. Neither
 # value is ever logged or printed. The credentials baked into rs_main.tscn are
 # never read here.
-# When a save changes the client ID (another application, or "Forget saved"),
-# the old application's saved sign-in is cleared (RSTwitcher.forget_saved_sign_in)
-# and the new credentials are applied in memory at once
-# (RSTwitcher.apply_credentials), before any sign-in: a token can't be used or
-# refreshed with another application. A secret-only change keeps the sign-in.
+# When a save changes the client ID (another application, or "Forget saved")
+# before Start, the old application's saved sign-in is cleared
+# (RSTwitcher.forget_saved_sign_in) and the new credentials are applied in
+# memory at once (RSTwitcher.apply_credentials), before any sign-in: a token
+# can't be used or refreshed with another application. A secret-only change
+# keeps the sign-in.
+# While the overlay runs (RS.overlay_active) a client ID change is saved but
+# not applied: EventSub and chat stay up on the current sign-in, whose token is
+# not wiped, until the next "Reconnect with Twitcher" or restart, which clear
+# it and sign in with the new application (RSTwitcher.defer_sign_in_reset; the
+# client ID tooltip says so). Changing it back cancels that.
 # The drawer also shows, read-only, the OAuth redirect URL the sign-in uses
 # (RSSettings.TWITCH_REDIRECT_URL_DEFAULT), to register in the Twitch
 # application. No other Twitch value needs typing: the broadcaster is read from
@@ -1215,6 +1223,7 @@ const TWITCH_CLIENT_ID_KEPT_PLACEHOLDER := "Blank keeps the saved ID"
 const TWITCH_SECRET_PLACEHOLDER := "Client secret from dev.twitch.tv"
 const TWITCH_SECRET_SAVED_PLACEHOLDER := "Saved (hidden). Type to replace"
 const TWITCH_FORGET_PENDING_PLACEHOLDER := "Cleared on save"
+const TWITCH_CLIENT_ID_TOOLTIP := "Your Twitch application's client ID. Blank keeps the saved one. Enter or the primary button saves it.\nWhile the overlay runs, a new ID is saved but chat and events keep the current sign-in until you press \"Reconnect with Twitcher\" or restart; then you sign in again with the new application."
 var btn_twitch_credentials_drawer: Button
 ## The drawer body (hidden = collapsed).
 var gc_twitch_credentials: GridContainer
@@ -1240,7 +1249,7 @@ func _build_twitch_credentials_controls() -> void:
 	btn_twitch_credentials_drawer.clip_text = true
 	btn_twitch_credentials_drawer.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	btn_twitch_credentials_drawer.text = TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
-	btn_twitch_credentials_drawer.tooltip_text = "Shows or hides your Twitch application's client ID and secret (dev.twitch.tv/console > Applications)."
+	btn_twitch_credentials_drawer.tooltip_text = "Shows or hides your Twitch application's client ID and secret (dev.twitch.tv/console > Applications).\nWhile the overlay runs, a new client ID takes effect at the next \"Reconnect with Twitcher\" or restart; the current sign-in keeps chat and events up until then."
 	btn_twitch_credentials_drawer.toggled.connect(_on_btn_twitch_credentials_drawer_toggled)
 
 	gc_twitch_credentials = GridContainer.new()
@@ -1249,8 +1258,7 @@ func _build_twitch_credentials_controls() -> void:
 	gc_twitch_credentials.add_theme_constant_override(&"h_separation", 8)
 	gc_twitch_credentials.add_theme_constant_override(&"v_separation", 8)
 	gc_twitch_credentials.visible = false
-	ln_twitch_client_id = _twitch_credential_field(&"ln_twitch_client_id",
-		"Your Twitch application's client ID. Blank keeps the saved one. Enter or the primary button saves it.")
+	ln_twitch_client_id = _twitch_credential_field(&"ln_twitch_client_id", TWITCH_CLIENT_ID_TOOLTIP)
 	ln_twitch_client_secret = _twitch_credential_field(&"ln_twitch_client_secret",
 		"Your Twitch application's client secret. Never shown. Blank keeps the saved one. Enter or the primary button saves it.")
 	ln_twitch_client_secret.secret = true
@@ -1401,9 +1409,16 @@ func _take_twitch_credentials() -> bool:
 	s.client_secret = new_secret
 	load_twitch_credential_fields()
 	if changed and is_instance_valid(RS.twitcher):
-		if id_changed:
-			RS.twitcher.forget_saved_sign_in()
-		RS.twitcher.apply_credentials()
+		if RS.overlay_active and (id_changed or RS.twitcher.sign_in_reset_pending):
+			# Mid-stream: don't pull the token out from under the running
+			# EventSub/chat session. Applied at the next reconnect or restart.
+			# Changed back to the live application cancels it; the saved secret
+			# is applied at the next sign-in/connect either way.
+			RS.twitcher.defer_sign_in_reset()
+		else:
+			if id_changed:
+				RS.twitcher.forget_saved_sign_in()
+			RS.twitcher.apply_credentials()
 		refresh_twitch_button()
 	return changed
 #endregion

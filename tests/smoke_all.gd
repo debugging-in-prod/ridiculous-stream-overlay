@@ -487,6 +487,9 @@ func _run() -> void:
 	# Zero hand-editing (M3 Task 2): before config_shown_once, so its drawer
 	# toggles and connect results are covered by it too.
 	await _test_twitch_zero_setup()
+	# PR #74 low: a stalled signed-in user lookup times out (also before
+	# config_shown_once, which then covers its connect result).
+	await _test_twitch_user_lookup_timeout()
 	_test_discord_url_old_settings()
 	# Before config_shown_once, so it also covers the slider moves.
 	await _test_effects_volume_config()
@@ -510,6 +513,8 @@ func _run() -> void:
 	# with the overlay started (through the primary button). ---
 	await _test_startup_start()
 	await _test_relay_only_start()
+	# PR #74 low: a client ID change mid-stream keeps the live sign-in.
+	await _test_twitch_client_id_mid_stream()
 	await _test_overlay_mode()
 	await _test_panels()
 	await _test_chat_context_menu(user)
@@ -2413,6 +2418,289 @@ func _test_twitch_zero_setup() -> void:
 		shown, redirect_ok, broadcaster_ok, forget_ok, switch_ok, skip_ok, not_logged, leaks, logged.size(), restored,
 		same_size, size0, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0,
 		"" if bad.is_empty() else " | " + "; ".join(bad)])
+
+
+## PR #74 low (fetch_signed_in_user could hang): a Get Users lookup that
+## stalls (a 403 the add-on retries, a hang) must fail the sign-in after
+## RSTwitcher.signed_in_user_timeout_s instead of leaving "Connect with
+## Twitcher" busy (_twitch_connecting) until restart. Pre-Start, on the shown
+## config window; the sign-in and the lookup are stubbed (authorize_hook /
+## current_user_hook, no network) and the timeout is cut to 0.2 s so this
+## stays fast. Reports twitch_user_lookup_timeout:
+## - fails_cleanly: the button press returns before the lookup answers, the
+##   button is enabled again, its result is "Connect failed: signed in, but
+##   could not read your Twitch account", broadcaster_id stays blank, one
+##   timeout counted.
+## - late_ignored: the lookup's answer, arriving after the timeout, changes
+##   nothing (no broadcaster_id, nothing resolved, no connect signal, same
+##   error).
+## - fast_ok: a lookup that answers in time still fills the (dummy) id and
+##   counts no timeout.
+## - same_size: no resize of the shown window. Everything is restored.
+func _test_twitch_user_lookup_timeout() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var tw: RSTwitcher = RS.twitcher
+	var s: RSSettings = RS.settings
+	await _physics_frames(2)
+	const TIMEOUT_S := 0.2
+	const LATE_S := 0.8
+	var shown: bool = wc.visible
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+	var saved_bid: String = s.broadcaster_id
+	var saved_bname: String = s.broadcaster_name
+	var saved_timeout: float = tw.signed_in_user_timeout_s
+	var chat_broadcaster: TwitchUser = tw.twitch_chat.broadcaster_user
+	var chat_sender: TwitchUser = tw.twitch_chat.sender_user
+	s.broadcaster_id = ""
+	s.broadcaster_name = ""
+	tw.signed_in_user_timeout_s = TIMEOUT_S
+	var answered := [0]
+	var connected := [0]
+	var failed := [0]
+	var on_connected := func() -> void: connected[0] += 1
+	var on_failed := func(_reason: String) -> void: failed[0] += 1
+	tw.authorize_hook = func() -> bool: return true
+	tw.current_user_hook = func() -> Dictionary:
+		await get_tree().create_timer(LATE_S).timeout
+		answered[0] += 1
+		return {"id": SMOKE_ZERO_BROADCASTER_ID, "login": SMOKE_ZERO_BROADCASTER_LOGIN}
+	var timeouts0: int = tw.signed_in_user_timeouts
+	var resolved0: int = tw.broadcaster_ids_resolved
+	var t0 := Time.get_ticks_msec()
+	await wc._on_btn_connect_twitch_pressed()
+	var took_s: float = (Time.get_ticks_msec() - t0) / 1000.0
+	var err0: String = tw.last_connect_error
+	var fails_cleanly: bool = took_s < LATE_S and answered[0] == 0 and not wc._twitch_connecting \
+		and not wc.btn_connect_twitch.disabled and err0 == "signed in, but could not read your Twitch account" \
+		and wc.twitch_result_text == RSWinConfig.twitch_error_text(err0) and not wc.twitch_result_ok \
+		and s.broadcaster_id.is_empty() and tw.signed_in_user_timeouts == timeouts0 + 1
+
+	# The stalled lookup answers late: dropped.
+	tw.connected_to_twitch.connect(on_connected)
+	tw.connect_failed.connect(on_failed)
+	var late_arrived: bool = await _until(func(): return answered[0] == 1, LATE_S + 2.0)
+	await _physics_frames(3)
+	var late_ignored: bool = late_arrived and s.broadcaster_id.is_empty() and s.broadcaster_name.is_empty() \
+		and tw.broadcaster_ids_resolved == resolved0 \
+		and connected[0] == 0 and failed[0] == 0 and tw.last_connect_error == err0 \
+		and tw.signed_in_user_timeouts == timeouts0 + 1 and not wc._twitch_connecting
+	tw.connected_to_twitch.disconnect(on_connected)
+	tw.connect_failed.disconnect(on_failed)
+
+	# A lookup that answers in time still works.
+	tw.current_user_hook = func() -> Dictionary:
+		return {"id": SMOKE_ZERO_BROADCASTER_ID, "login": SMOKE_ZERO_BROADCASTER_LOGIN}
+	var ok_fast: bool = await tw.authorize()
+	await _wait(TIMEOUT_S + 0.1) # its timer fires after the answer: ignored
+	var fast_ok: bool = ok_fast and s.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
+		and tw.broadcaster_ids_resolved == resolved0 + 1 and tw.signed_in_user_timeouts == timeouts0 + 1 \
+		and tw.last_connect_error.is_empty()
+
+	# --- restore ---
+	tw.authorize_hook = Callable()
+	tw.current_user_hook = Callable()
+	tw.signed_in_user_timeout_s = saved_timeout
+	tw.is_authorized = false
+	tw.last_connect_error = ""
+	s.broadcaster_id = saved_bid
+	s.broadcaster_name = saved_bname
+	tw.twitch_chat.broadcaster_user = chat_broadcaster
+	tw.twitch_chat.sender_user = chat_sender
+	tw.apply_broadcaster_id(saved_bid)
+	RS.save_settings()
+	wc.clear_twitch_result()
+	wc.refresh_twitch_button()
+	await _physics_frames(2)
+	var restored: bool = s.broadcaster_id == saved_bid and tw.signed_in_user_timeout_s == RSTwitcher.SIGNED_IN_USER_TIMEOUT_S \
+		and not tw.started and not tw.is_connected_to_twitch
+	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
+	_report("twitch_user_lookup_timeout", shown and fails_cleanly and late_ignored and fast_ok and restored and same_size,
+		"shown=%s fails_cleanly=%s(took %.2f s, timeout %.1f s, error '%s') late_ignored=%s(arrived=%s) fast_ok=%s restored=%s same_size=%s(%s -> %s shown_resizes +%d)" % [
+		shown, fails_cleanly, took_s, TIMEOUT_S, err0, late_ignored, late_arrived, fast_ok, restored,
+		same_size, size0, wc.size, _config_resized_shown.size() - resizes0])
+
+
+## Dummy live sign-in for twitch_client_id_mid_stream (never a real value).
+## Only the refresh token and expiry are faked: assigning OAuthToken's access
+## token emits `authorized`, which TwitchIRC answers by (re)connecting.
+const SMOKE_LIVE_REFRESH := "smoke-live-refresh-not-real"
+
+
+## PR #74 low (client ID changed while RS.overlay_active): a client ID change
+## saved while the overlay runs must not wipe the live sign-in under the
+## running EventSub/chat session; it is applied at the next "Reconnect with
+## Twitcher" or restart (RSTwitcher.defer_sign_in_reset). After Start, on the
+## config window reopened mid-stream, with application A "signed in" (dummy
+## refresh token + expiry in memory, a fake section in the throwaway
+## user://auth.conf).
+## Reports twitch_client_id_mid_stream:
+## - deferred: B typed + Enter is saved (on disk too) but the in-memory token,
+##   the in-memory application (A, its secret) and the saved sign-in are kept;
+##   a reset is pending (marker file written); the connect button's tooltip and
+##   the drawer's tooltips say so.
+## - secret_deferred: a secret change while pending applies nothing either.
+## - cancelled: back to A cancels the pending reset (marker gone), live kept.
+## - save_return: "Save & Return" with B defers the same way.
+## - reconnect: "Reconnect with Twitcher" (stubbed sign-in, fails, no network)
+##   clears the old sign-in and applies B before the sign-in runs; nothing
+##   pending afterwards, the button is free again.
+## - restart: a marker left by a previous run clears the saved sign-in at
+##   launch (RSTwitcher._ready).
+## - same_size: no resize of the shown window (shown_resizes +0).
+## - not_logged: no dummy value logged. Everything is restored.
+func _test_twitch_client_id_mid_stream() -> void:
+	_begin()
+	var wc: RSWinConfig = RS.win_config
+	var tw: RSTwitcher = RS.twitcher
+	var s: RSSettings = RS.settings
+	var path := RSSettings.get_settings_filepath()
+	var setting: OAuthSetting = tw.auth.oauth_setting
+	var token: OAuthToken = tw.auth.token
+	var cache: String = token._cache_path
+	var ident: String = token._identifier
+	var marker: String = RSTwitcher.SIGN_IN_RESET_MARKER
+	var cache_existed: bool = FileAccess.file_exists(cache)
+	var cache_before: PackedByteArray = FileAccess.get_file_as_bytes(cache) if cache_existed else PackedByteArray()
+	var saved := {"broadcaster_id": s.broadcaster_id, "broadcaster_name": s.broadcaster_name,
+		"client_id": s.client_id, "client_secret": s.client_secret}
+	var saved_tok := [token._refresh_token, token._expire_date]
+	var chat_broadcaster: TwitchUser = tw.twitch_chat.broadcaster_user
+	var chat_sender: TwitchUser = tw.twitch_chat.sender_user
+	var fake_sign_in := func() -> void:
+		var cfg := ConfigFile.new()
+		cfg.load(cache)
+		cfg.set_value(ident, "access_token", "not-a-token")
+		cfg.set_value(ident, "expire_date", 1)
+		cfg.save(cache)
+	_logger.take_all()
+	_logger.take_prints()
+	_logger.capture_all = true
+	_logger.capture_prints = true
+
+	RS.btn_floating_menu._on_btn_settings_v2_pressed()
+	await _physics_frames(2)
+	var active: bool = RS.overlay_active and wc.visible and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT
+	var size0: Vector2i = wc.size
+	var resizes0: int = _config_resized_shown.size()
+	# The live session: application A, signed in.
+	s.client_id = SMOKE_ZERO_CLIENT_ID_A
+	s.client_secret = SMOKE_ZERO_SECRET
+	s.broadcaster_id = ""
+	tw.apply_credentials()
+	token._refresh_token = SMOKE_LIVE_REFRESH
+	token._expire_date = int(Time.get_unix_time_from_system()) + 3600
+	fake_sign_in.call()
+	wc.load_twitch_credential_fields()
+	wc.set_twitch_credentials_drawer_open(true)
+	await _physics_frames(2)
+	var forgotten0: int = tw.sign_ins_forgotten
+	var live_kept := func() -> bool:
+		return token._refresh_token == SMOKE_LIVE_REFRESH \
+			and token.is_token_valid() and setting.client_id == SMOKE_ZERO_CLIENT_ID_A \
+			and setting.get_client_secret() == SMOKE_ZERO_SECRET and RSTwitcher.cache_has_sign_in(cache, ident) \
+			and tw.sign_ins_forgotten == forgotten0
+
+	# --- deferred ---
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
+	wc.apply_twitch_credentials()
+	var disk := _reload_settings(path)
+	var deferred: bool = s.client_id == SMOKE_ZERO_CLIENT_ID_B and disk != null and disk.client_id == SMOKE_ZERO_CLIENT_ID_B \
+		and live_kept.call() and tw.sign_in_reset_pending and FileAccess.file_exists(marker) \
+		and wc.btn_connect_twitch.tooltip_text.contains("signs in again") \
+		and wc.ln_twitch_client_id.tooltip_text.contains("Reconnect with Twitcher") \
+		and wc.btn_twitch_credentials_drawer.tooltip_text.contains("restart")
+	# --- secret_deferred ---
+	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET_2
+	wc.apply_twitch_credentials()
+	var secret_deferred: bool = s.client_secret == SMOKE_ZERO_SECRET_2 and live_kept.call() and tw.sign_in_reset_pending
+	# --- cancelled ---
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
+	wc.apply_twitch_credentials()
+	var cancelled: bool = s.client_id == SMOKE_ZERO_CLIENT_ID_A and not tw.sign_in_reset_pending \
+		and not FileAccess.file_exists(marker) and live_kept.call()
+	# --- save_return ---
+	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
+	wc.btn_primary.pressed.emit()
+	await _physics_frames(2)
+	var save_return: bool = not wc.visible and RS.overlay_active and s.client_id == SMOKE_ZERO_CLIENT_ID_B \
+		and live_kept.call() and tw.sign_in_reset_pending and FileAccess.file_exists(marker)
+	RS.btn_floating_menu._on_btn_settings_v2_pressed()
+	await _physics_frames(2)
+	var size1: Vector2i = wc.size
+	# --- reconnect ---
+	var seen := [false]
+	tw.authorize_hook = func() -> bool:
+		seen[0] = not token.has_refresh_token() and not token.is_token_valid() and not RSTwitcher.cache_has_sign_in(cache, ident) \
+			and setting.client_id == SMOKE_ZERO_CLIENT_ID_B and not tw.sign_in_reset_pending
+		return false
+	await wc._on_btn_connect_twitch_pressed()
+	var reconnected: bool = wc.visible and seen[0] and tw.sign_ins_forgotten == forgotten0 + 1 \
+		and not tw.sign_in_reset_pending and not FileAccess.file_exists(marker) and not wc._twitch_connecting \
+		and not wc.btn_connect_twitch.disabled and not tw.is_connected_to_twitch
+	# --- restart ---
+	fake_sign_in.call()
+	var mf := FileAccess.open(marker, FileAccess.WRITE)
+	if mf != null:
+		mf.store_line("smoke")
+		mf.close()
+	tw.sign_in_reset_pending = false
+	tw._ready()
+	var restart_ok: bool = not RSTwitcher.cache_has_sign_in(cache, ident) and not FileAccess.file_exists(marker) \
+		and tw.sign_ins_forgotten == forgotten0 + 2 and not tw.sign_in_reset_pending
+
+	# --- restore ---
+	tw.authorize_hook = Callable()
+	tw.is_authorized = false
+	tw.last_connect_error = ""
+	tw.sign_in_reset_pending = false
+	if FileAccess.file_exists(marker):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(marker))
+	token._refresh_token = str(saved_tok[0])
+	token._expire_date = int(saved_tok[1])
+	if cache_existed:
+		var f := FileAccess.open(cache, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(cache_before)
+			f.close()
+	elif FileAccess.file_exists(cache):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(cache))
+	for k: String in saved:
+		s.set(k, saved[k])
+	tw.twitch_chat.broadcaster_user = chat_broadcaster
+	tw.twitch_chat.sender_user = chat_sender
+	tw.apply_broadcaster_id(str(saved["broadcaster_id"]))
+	tw.apply_credentials()
+	RS.save_settings()
+	wc.load_twitch_credential_fields()
+	wc.clear_twitch_result()
+	wc.refresh_twitch_button()
+	wc.set_twitch_credentials_drawer_open(false)
+	await _physics_frames(2)
+	var resized: int = _config_resized_shown.size() - resizes0
+	RS.enter_overlay_mode()
+	await _physics_frames(2)
+	_logger.capture_all = false
+	_logger.capture_prints = false
+	var logged := _logger.take_all()
+	logged.append_array(_logger.take_prints())
+	var leaks := 0
+	for line: String in logged:
+		for v: String in [SMOKE_ZERO_CLIENT_ID_A, SMOKE_ZERO_CLIENT_ID_B, SMOKE_ZERO_SECRET, SMOKE_ZERO_SECRET_2,
+				SMOKE_LIVE_REFRESH, "not-a-token"]:
+			if line.contains(v):
+				leaks += 1
+	var not_logged: bool = leaks == 0
+	var restored: bool = s.client_id == str(saved["client_id"]) and not wc.visible and RS.overlay_active \
+		and not tw.sign_in_reset_pending and not FileAccess.file_exists(marker)
+	var same_size: bool = resized == 0
+	_report("twitch_client_id_mid_stream", active and deferred and secret_deferred and cancelled and save_return \
+			and reconnected and restart_ok and not_logged and restored and same_size,
+		"active=%s deferred=%s secret_deferred=%s cancelled=%s save_return=%s reconnect=%s restart=%s not_logged=%s(%d hit(s) in %d line(s)) restored=%s same_size=%s(%s, reopened %s, shown_resizes +%d)" % [
+		active, deferred, secret_deferred, cancelled, save_return, reconnected, restart_ok, not_logged, leaks,
+		logged.size(), restored, same_size, size0, size1, resized])
 
 
 ## Relay-only launch (M3): after "Save & Start Overlay" (startup_after_start)

@@ -8,6 +8,9 @@
 #      4 upgrade_preserve, 5 upgrade_turn_stream_off, 6 upgrade_corrupt,
 #      7 upgrade_wrong_type, 8 stale_cache_dry_run, 9 stale_cache_repair,
 #      10 stale_cache_no_godot.
+#   11. self_check     (tests/self_check.sh, offline; see run_self_check_step:
+#      PASS/FAIL/SKIP lines and exit codes on throwaway user dirs with fake
+#      sentinel values, no network use, no sentinel in the output).
 # Steps 1-3 go through tests/run_smoke.sh, which supplies the throwaway user
 # data dir, clears the relay env vars inside the Godot environment and checks
 # the pass marker under a watchdog. The test scenes apply the in-process stubs
@@ -100,7 +103,7 @@ DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null | wc
 
 UPGRADE_STEPS=(upgrade_preserve upgrade_turn_stream_off upgrade_corrupt upgrade_wrong_type
 	stale_cache_dry_run stale_cache_repair stale_cache_no_godot)
-STEPS=(isolation_check laser_stress smoke_all "${UPGRADE_STEPS[@]}")
+STEPS=(isolation_check laser_stress smoke_all "${UPGRADE_STEPS[@]}" self_check)
 declare -A RESULT=()
 for s in "${STEPS[@]}"; do RESULT[$s]="not run"; done
 declare -A LOGS=()
@@ -174,6 +177,169 @@ fail_step() {
 	exit 1
 }
 
+# run_self_check_step NN : tests/self_check.sh, offline, against throwaway user
+# dirs and env files holding fake sentinel values (never real ones):
+#   ready     every setup step done (split layout: settings.ini -> a data dir
+#             with a space; device token from the env var): exit 0, PASS for
+#             godot_version, class_cache (RSBoot dry run on this checkout),
+#             device_token, twitch_app, twitch_ready, twitch_sign_in; SKIP for
+#             both reachability checks.
+#   fresh     nothing set up: exit 1, FAIL device_token and twitch_app.
+#   relay     only a device token in an env file: exit 0, PASS device_token
+#             (nivek_relay.env), SKIP twitch_app (relay-only).
+#   no_bc     app credentials but no broadcaster / sign-in yet: exit 1.
+#   bad_godot a Godot path that does not exist: exit 1, FAIL godot_binary.
+#   online    --online with a fake curl first on PATH (no real request): PASS
+#             relay_reachable / twitch_reachable; curl never got a sentinel.
+# Offline means no network: in every case but "online", fake curl / wget / nc
+# first on PATH must not be called, and the proxy variables point at a closed
+# port. When unprivileged network namespaces work (unshare -rn), the "fresh"
+# case also runs with no network at all.
+# Every line must start with PASS / FAIL / SKIP or "self_check:", and no
+# sentinel may appear in stdout or stderr of any case.
+run_self_check_step() {
+	local n="$1" name=self_check
+	local log="$LOG_DIR/$n-$name.log"
+	LOGS[$name]="$log"
+	echo
+	echo "verify_isolation: step $n: $name"
+	: >"$log"
+	local T
+	T="$(mktemp -d "${TMPDIR:-/tmp}/rso-self-check-test.XXXXXX")"
+	local sfx="$RANDOM$RANDOM$RANDOM"
+	local S_TOKEN="rso-sentinel-env-token-$sfx" S_FILE_TOKEN="rso-sentinel-file-token-$sfx"
+	local S_TRES_TOKEN="rso-sentinel-tres-token-$sfx" S_CID="rso-sentinel-client-id-$sfx"
+	local S_SECRET="rso-sentinel-client-secret-$sfx" S_BID="$(printf '9%09d%09d' "$RANDOM" "$RANDOM")" S_OBS="rso-sentinel-obs-pw-$sfx"
+	local S_ACCESS="rso-sentinel-access-$sfx" S_REFRESH="rso-sentinel-refresh-$sfx"
+	local sentinels=("$S_TOKEN" "$S_FILE_TOKEN" "$S_TRES_TOKEN" "$S_CID" "$S_SECRET" "$S_BID" "$S_OBS" "$S_ACCESS" "$S_REFRESH")
+	local problems=()
+
+	# Fake network tools: record a call and answer like a server that says 401.
+	mkdir -p "$T/bin"
+	local tool
+	for tool in curl wget nc; do
+		printf '#!/bin/sh\necho "%s $*" >> "%s/net-calls.log"\n[ "%s" = curl ] && printf 401\nexit 0\n' \
+			"$tool" "$T" "$tool" >"$T/bin/$tool"
+		chmod +x "$T/bin/$tool"
+	done
+
+	# ready: split layout, every value a sentinel.
+	local U="$T/user ready" D="$T/data dir ready"
+	mkdir -p "$U" "$D" "$T/user fresh" "$T/user relay" "$T/user no_bc"
+	printf '[RSSettings]\n\ndata_dir="%s"\n' "$D" >"$U/settings.ini"
+	cat >"$D/settings.tres" <<EOF_TRES
+[gd_resource type="Resource" script_class="RSSettings" format=3]
+
+[ext_resource type="Script" path="res://classes/RSSettings.gd" id="1_rsset"]
+
+[resource]
+script = ExtResource("1_rsset")
+obs_websocket_password = "$S_OBS"
+nivek_device_token = "$S_TRES_TOKEN"
+broadcaster_id = "$S_BID"
+broadcaster_name = "rso_sentinel_login"
+client_id = "$S_CID"
+client_secret = "$S_SECRET"
+EOF_TRES
+	printf '[Auth-%s]\n\nexpire_date=1\ntype=&"User Access Token"\naccess_token="%s"\nrefresh_token="%s"\n' \
+		"$sfx" "$S_ACCESS" "$S_REFRESH" >"$U/auth.conf"
+	# no_bc: the app only (no broadcaster, no auth.conf).
+	cat >"$T/user no_bc/settings.tres" <<EOF_TRES
+[gd_resource type="Resource" script_class="RSSettings" format=3]
+
+[resource]
+client_id = "$S_CID"
+client_secret = "$S_SECRET"
+EOF_TRES
+	printf '# sentinel\nNIVEK_DEVICE_TOKEN="%s"\n' "$S_FILE_TOKEN" >"$T/relay.env"
+	local before_user after_user
+	before_user="$(cd "$T" && find . -type f ! -name 'net-calls.log' -exec sha256sum {} + | sort)"
+
+	# sc CASE EXPECTED_RC ARGS... : runs one case; output in $T/CASE.out.
+	sc() {
+		local c="$1" want="$2"; shift 2
+		local out="$T/$c.out"
+		env -u NIVEK_DEVICE_TOKEN -u NIVEK_RELAY_URL -u GODOT PATH="$T/bin:$PATH" \
+			http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 \
+			HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+			"$@" >"$out" 2>&1
+		local rc=$?
+		{ echo "=== case $c (want exit $want, got $rc)"; cat "$out"; } >>"$log"
+		(( rc == want )) || problems+=("$c: exit $rc, want $want")
+		if grep -vqE '^(PASS|FAIL|SKIP) [a-z_]+( |$)|^self_check: (PASS|FAIL) \(' "$out"; then
+			# Line number only: the line itself could hold a leaked value.
+			problems+=("$c: line $(grep -nvE '^(PASS|FAIL|SKIP) [a-z_]+( |$)|^self_check: (PASS|FAIL) \(' "$out" | head -n1 | cut -d: -f1) not in PASS/FAIL/SKIP format")
+		fi
+	}
+	# need CASE REGEX... : every regex must match a line of the case output.
+	need() {
+		local c="$1"; shift
+		local p
+		for p in "$@"; do
+			grep -qE "$p" "$T/$c.out" || problems+=("$c: missing line /$p/")
+		done
+	}
+	no_net() {
+		[[ ! -s "$T/net-calls.log" ]] || problems+=("$1: offline run called $(cut -d' ' -f1 "$T/net-calls.log" | sort -u | tr '\n' ' ')")
+	}
+	local SC="$SCRIPT_DIR/self_check.sh"
+
+	sc ready 0 NIVEK_DEVICE_TOKEN="$S_TOKEN" "$SC" --godot "$GODOT_BIN" --user-dir "$U" --env-file "$T/none.env"
+	need ready '^PASS godot_binary ' '^PASS godot_version 4\.6' '^PASS class_cache up to date' '^PASS data_dir ' \
+		'^PASS device_token set \(source: env NIVEK_DEVICE_TOKEN\)' '^PASS twitch_app .*default http://localhost:18297' \
+		'^PASS twitch_ready ' '^PASS twitch_sign_in ' '^SKIP relay_reachable ' '^SKIP twitch_reachable ' '^self_check: PASS '
+	no_net ready
+
+	sc fresh 1 "$SC" --no-godot --user-dir "$T/user fresh" --env-file "$T/none.env"
+	need fresh '^SKIP godot_version ' '^FAIL device_token ' '^FAIL twitch_app ' '^SKIP twitch_ready ' '^self_check: FAIL '
+	no_net fresh
+
+	sc relay 0 "$SC" --no-godot --user-dir "$T/user relay" --env-file "$T/relay.env"
+	need relay '^PASS device_token set \(source: nivek_relay.env\)' '^SKIP twitch_app .*relay-only' '^self_check: PASS '
+	no_net relay
+
+	sc no_bc 1 "$SC" --no-godot --user-dir "$T/user no_bc" --env-file "$T/relay.env"
+	need no_bc '^PASS twitch_app ' '^FAIL twitch_ready ' '^FAIL twitch_sign_in ' '^self_check: FAIL '
+	no_net no_bc
+
+	sc bad_godot 1 "$SC" --godot "$T/no such godot" --user-dir "$U" --env-file "$T/none.env"
+	need bad_godot '^FAIL godot_binary ' '^SKIP godot_version '
+	no_net bad_godot
+
+	local netns=no
+	if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
+		netns=yes
+		sc fresh_netns 1 unshare -rn "$SC" --no-godot --user-dir "$T/user fresh" --env-file "$T/none.env"
+		need fresh_netns '^FAIL device_token ' '^self_check: FAIL '
+	fi
+	echo "self_check: network namespace case: $netns" >>"$log"
+
+	sc online 0 NIVEK_DEVICE_TOKEN="$S_TOKEN" "$SC" --no-godot --online --user-dir "$U" --env-file "$T/none.env"
+	need online '^PASS relay_reachable peanutbudderbot\.com answered HTTP 401' '^PASS twitch_reachable ' '^self_check: PASS '
+	grep -q '^curl ' "$T/net-calls.log" 2>/dev/null || problems+=("online: fake curl was not called")
+
+	# No sentinel anywhere: case outputs and what the fake tools were given.
+	local f s
+	for f in "$T"/*.out "$T/net-calls.log"; do
+		[[ -f "$f" ]] || continue
+		for s in "${sentinels[@]}"; do
+			if grep -qF -- "$s" "$f"; then problems+=("$(basename "$f"): leaked a sentinel value"); fi
+		done
+	done
+	# Nothing in the user dirs or env files changed.
+	after_user="$(cd "$T" && find . -type f ! -name 'net-calls.log' ! -name '*.out' -exec sha256sum {} + | sort)"
+	before_user="$(grep -v '\.out$' <<<"$before_user")"
+	[[ "$before_user" == "$after_user" ]] || problems+=("user data or env files changed")
+
+	rm -rf "$T"
+	if (( ${#problems[@]} > 0 )); then
+		printf 'verify_isolation: self_check: %s\n' "${problems[@]}" | tee -a "$log"
+		fail_step "$name" "${#problems[@]} problem(s), see log"
+	fi
+	echo "verify_isolation: self_check: all cases OK (netns=$netns)"
+	RESULT[$name]="PASS"
+}
+
 echo "verify_isolation: commit=$COMMIT godot=$GODOT_VERSION host=$HOST_SHORT logs=$LOG_DIR"
 
 # 1. Isolation check. ISOLATION_OK already requires every check, but require
@@ -213,6 +379,9 @@ for s in "${UPGRADE_STEPS[@]}"; do
 	esac
 	n=$((n + 1))
 done
+
+# 11. Setup self-check, offline.
+run_self_check_step 11
 
 summary
 echo "verify_isolation: PASS"

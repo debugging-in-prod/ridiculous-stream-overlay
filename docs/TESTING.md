@@ -9,6 +9,7 @@ There are four automated headless tests and one manual checklist:
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
 | `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
 | `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (Xvfb with X11, or Wayland with `CAPTURE_DRIVER=wayland`), optionally in a Twitch state (`fresh`, `saved`, `connected`, `error`, `settled`); fails if any captured pixel is not opaque, or if the window size or the Twitch button's rect differ from the plain fresh layout. See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
+| `tests/self_check.sh` / `tests/self_check.ps1` | Not a Godot test scene: the one-command setup self-check (Godot version, class cache, device token, Twitch settings and sign-in; `--online` / `-Online` adds reachability). Offline by default. Its own offline test is step 11 of `tests/verify_isolation.sh`. See [Setup self-check](#setup-self-check). | `self_check: PASS` | a few seconds |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
 All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
@@ -224,8 +225,9 @@ prefer the wrapper.
 `tests/verify_isolation.sh` runs `isolation_check`, `laser_stress` and the
 smoke suite in that order, each through `tests/run_smoke.sh`, then the seven
 upgrade and stale-cache cases through `tests/run_upgrade.sh` (steps 04-10, see
-[below](#upgrade-and-stale-import-cache-tests)), and stops at the first
-failure. Use it on a machine other than co1n, from a fresh clone:
+[below](#upgrade-and-stale-import-cache-tests)), then the offline setup
+self-check test (step 11, see [Setup self-check](#setup-self-check)), and
+stops at the first failure. Use it on a machine other than co1n, from a fresh clone:
 
 ```bash
 git clone https://github.com/debugging-in-prod/ridiculous-stream-overlay.git rso-verify
@@ -254,9 +256,10 @@ What it adds on top of the wrapper:
   own checks.
 - Writes one log per step (`00-godot-version.log`, `01-isolation_check.log`,
   `02-laser_stress.log`, `03-smoke_all.log`, `04-upgrade_preserve.log` ...
-  `10-stale_cache_no_godot.log`) to a new temp dir, or to `VERIFY_LOG_DIR` if
-  set (must be empty). It ends with a summary: commit, Godot version, platform
-  and each step's result. Exit code is 0 only if all nine steps pass;
+  `10-stale_cache_no_godot.log`, `11-self_check.log`) to a new temp dir, or to
+  `VERIFY_LOG_DIR` if set (must be empty). It ends with a summary: commit,
+  Godot version, platform and each step's result. Exit code is 0 only if all
+  eleven steps pass;
   otherwise nonzero, and later steps are not run.
 
 Like the tests themselves, it covers the nivek relay and Twitch startup only.
@@ -294,6 +297,69 @@ process tree (`taskkill /T /F`).
 
 > `run_smoke.ps1` hasn't been run yet. It was written on Linux without
 > PowerShell available. Please report the first Windows run, pass or fail.
+
+## Setup self-check
+
+`tests/self_check.sh` (Linux, macOS) and `tests/self_check.ps1` (Windows) are
+the one-command install check from [SETUP.md](../SETUP.md#5-self-check). They
+print `PASS|FAIL|SKIP <check> <detail>` lines and
+`self_check: PASS|FAIL (...)`; exit 0 when nothing failed, 1 otherwise (2 for
+a usage error in the bash version).
+
+```bash
+tests/self_check.sh --godot /path/to/Godot_v4.6.1-stable_linux.x86_64
+tests/self_check.sh --online            # also relay / Twitch reachability
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Godot C:\Godot\Godot_v4.6.1-stable_win64_console.exe
+powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Online
+```
+
+Options: `--godot PATH` / `-Godot` (else `$GODOT`, then `godot4` / `godot` on
+PATH; the ps1 also tries `godot_console`), `--online` / `-Online`,
+`--no-godot` / `-NoGodot`, `--user-dir DIR` / `-UserDir` (default: Godot's
+`app_userdata/Ridiculous Stream` for the OS), `--env-file FILE` / `-EnvFile`
+(default `<repo>/nivek_relay.env`).
+
+| Check | PASS when | Otherwise |
+|---|---|---|
+| `godot_binary`, `godot_version` | the binary runs and reports 4.6 (4.6.1 is what CI pins; another 4.6.x passes with a note) | FAIL |
+| `class_cache` | `.godot/global_script_class_cache.cfg` exists and RSBoot's dry run (`RSO_BOOT_REPAIR_DRY_RUN=1`: no import, no restart, RS loads nothing) prints `RSBOOT missing=[]` | FAIL with the import command; SKIP (file exists, freshness unchecked) without a usable Godot |
+| `data_dir` | `settings.tres` found (the folder `settings.ini`'s `data_dir` names, else user://) | SKIP when there is no user data yet; FAIL when `settings.ini` names a missing folder |
+| `settings_file` | (only printed on failure) | FAIL when `settings.tres` is not an RSSettings text resource |
+| `device_token` | set in `NIVEK_DEVICE_TOKEN`, `nivek_relay.env` or `settings.tres` (`RSNivekRelay` order; the source is named, never the value) | SKIP when a Twitch application is set (relay off); else FAIL |
+| `twitch_app` | `RSSettings.is_twitch_app_setup()`: client ID, secret, redirect URL (blank = `http://localhost:18297`), redirect port | SKIP for a relay-only install (device token, no credentials); else FAIL naming what is missing |
+| `twitch_ready` | `RSSettings.is_twitcher_setup()`: also a `broadcaster_id` | FAIL (press Connect with Twitcher once); SKIP without an application |
+| `twitch_sign_in` | `user://auth.conf` holds a sign-in (a section with an access token and a non-zero expiry, as `RSTwitcher.cache_has_sign_in` checks) and no `twitch_sign_in_reset.pending` marker | FAIL; SKIP without an application |
+| `relay_reachable`, `twitch_reachable` | `--online` only: the relay host (from the URL `RSNivekRelay` would use, `wss` probed as `https`) and `id.twitch.tv` / `api.twitch.tv` answer any HTTP status. No token is sent, so this is reachability, not a login. | SKIP offline; FAIL when nothing answers |
+
+Safety: values are only tested for presence (in awk / PowerShell helpers;
+the bash version never holds a token in a shell variable), so no token,
+secret, client ID or broadcaster ID is printed. It reads `settings.ini`,
+`settings.tres`, `auth.conf` and `nivek_relay.env` and writes nothing there.
+Godot runs with a throwaway `HOME` / `XDG_*` (bash) or `APPDATA` /
+`LOCALAPPDATA` (ps1) and the relay env vars unset, so its user:// is empty.
+The settings checks read the text of `settings.tres` (a key that is absent has
+its default) instead of running the app, so they must be kept in step with
+`RSSettings.is_twitch_app_setup()` / `is_twitcher_setup()`.
+
+Step 11 of `tests/verify_isolation.sh` (`run_self_check_step`, so CI runs it)
+tests the bash version offline on throwaway user dirs holding fake sentinel
+values: `ready` (every step done, split `settings.ini` layout with a space in
+the path: exit 0, PASS for every offline check including the real
+`godot_version` and `class_cache` on the checkout), `fresh` (nothing set: exit
+1), `relay` (token in an env file only: exit 0, `twitch_app` SKIP),
+`no_bc` (credentials, no broadcaster or sign-in: exit 1), `bad_godot` (exit 1,
+`godot_binary` FAIL), `online` (`--online` against a fake `curl`: both
+reachability checks PASS, no real request). Offline proof: fake `curl` /
+`wget` / `nc` first on PATH must not be called outside `online`, the proxy
+variables point at a closed port, and where unprivileged network namespaces
+work (`unshare -rn`) the `fresh` case also runs with no network. Every line
+must be in the PASS/FAIL/SKIP format, no sentinel may appear in any output or
+in what the fake tools were given, and the user dirs and env files must be
+unchanged. `self_check.ps1` has no automated run (no Windows CI) and was
+written without PowerShell available; please report its first Windows run.
 
 ## Upgrade and stale import cache tests
 
@@ -1139,6 +1205,18 @@ the event consumers are not bound there yet.
   resizes unchanged through all of it, drawer opened and closed), and
   `not_logged` (no dummy value in anything logged or printed). Settings,
   seams, chat identity and sign-in state are restored and saved.
+- `twitch_user_lookup_timeout` (right after `twitch_zero_setup`, before Start,
+  on the shown window; PR #74 low): the signed-in user lookup
+  (`RSTwitcher.fetch_signed_in_user`) races a timeout
+  (`signed_in_user_timeout_s`, 15 s in the app, cut to 0.2 s here). Stubbed
+  sign-in and a lookup that answers after 0.8 s: `fails_cleanly` (the Connect
+  press returns before the answer, `_twitch_connecting` is false and the
+  button enabled again, its result is "Connect failed: signed in, but could
+  not read your Twitch account", `broadcaster_id` stays blank, one timeout
+  counted), `late_ignored` (the late answer fills, resolves and emits nothing and
+  leaves the error as it was), `fast_ok` (an answer in time still fills the
+  dummy id, no timeout counted), `same_size` (no shown resize). Restored and
+  saved after.
 - `discord_url_old_settings`: a probe `settings.tres` in the smoke data dir
   written without `discord_url` (older format) loads with every value it holds
   and the default link; saved and re-read it keeps them all plus the new
@@ -1261,6 +1339,24 @@ the event consumers are not bound there yet.
   (dummy token, relay URL set; `RSNivekRelay.start` is not called again, no
   socket): the relay is the cheer source, `RSTwitcher.start()` again stays
   off for the relay-only reason, nothing raises an error. Restored after.
+- `twitch_client_id_mid_stream` (right after `relay_only_start`, overlay
+  running, config reopened mid-stream; PR #74 low): application A is "signed
+  in" (a dummy refresh token and expiry in memory, a fake section under the
+  token's identifier in the throwaway `user://auth.conf`; the access token is
+  not faked because assigning it emits `authorized`, which TwitchIRC answers by
+  connecting). `deferred` (client ID B + Enter is saved, also on disk, but the
+  in-memory token, the in-memory application A and its secret and the saved
+  sign-in are all kept; `RSTwitcher.sign_in_reset_pending` and the marker
+  `user://twitch_sign_in_reset.pending` are set; the Connect button tooltip
+  and the drawer tooltips say what happens), `secret_deferred` (a secret change
+  while pending applies nothing), `cancelled` (A again cancels it, marker
+  gone), `save_return` ("Save & Return" with B defers the same way),
+  `reconnect` ("Reconnect with Twitcher", stubbed sign-in that fails, no
+  network: the old sign-in is cleared and B applied before the sign-in runs,
+  nothing pending afterwards, the button is free), `restart` (a marker left by
+  a previous run clears the saved sign-in in `RSTwitcher._ready`),
+  `same_size` (shown resizes +0), `not_logged`. Token, `auth.conf`, settings
+  and window state are restored.
 
 `config_warning_band` fails on 4441eec on `warning_outside_container` (the
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec

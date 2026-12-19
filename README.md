@@ -9,6 +9,11 @@ This is a GDScript fork of
 Upstream has moved to Godot 4.7 with C#. This fork stays on Godot 4.6 and
 GDScript; see [ROADMAP.md](ROADMAP.md).
 
+**New install? Follow [SETUP.md](SETUP.md)** (Godot 4.6.1, Twitch sign-in,
+device token, the one-command self-check `tests/self_check.sh` /
+`tests/self_check.ps1`, and what "working" looks like). It is written for
+people and for coding agents.
+
 Channel-specific behaviour of the author's channel is off by default (see
 [Kevin channel extras](docs/FEATURES.md#kevin-channel-extras-kevin_channel_extras-off-by-default)).
 
@@ -88,7 +93,11 @@ Nothing else needs editing by hand:
 
 Changing the client ID (another application, or **Forget saved**) also clears
 the saved Twitch sign-in, because a token only works with the application that
-issued it; sign in again afterwards.
+issued it; sign in again afterwards. While the overlay is running, the new ID
+is saved but the current sign-in keeps chat and events up until the next
+**Reconnect with Twitcher** or restart, which then clears it. If reading your
+account after the sign-in stalls, the connect fails after 15 s with "signed in,
+but could not read your Twitch account" instead of hanging.
 
 Without a Twitch application the overlay runs relay-only: with just a
 peanutbudder device token, **Save & Start Overlay** starts the relay and leaves
@@ -160,6 +169,8 @@ reward and the floating-menu test button, which uses PowerShell).
 ## Testing
 
 - Feature inventory and manual checklist: [docs/FEATURES.md](docs/FEATURES.md).
+- Setup self-check (offline unless `--online`):
+  `tests/self_check.sh` / `tests/self_check.ps1`, see [SETUP.md](SETUP.md#5-self-check).
 - Headless smoke test, laser stress test and isolation check:
   [docs/TESTING.md](docs/TESTING.md).
   Use the wrappers (`tests/run_smoke.sh`, `tests/run_smoke.ps1`); they use a

@@ -60,6 +60,34 @@ var sign_ins_forgotten := 0
 ## How often ensure_broadcaster_id() filled a blank broadcaster_id (tests).
 var broadcaster_ids_resolved := 0
 
+## How long fetch_signed_in_user() waits for the Get Users lookup before it
+## gives up with {} (the sign-in then fails with "signed in, but could not read
+## your Twitch account"). A stalled request (a 403 the add-on retries, a hang)
+## would otherwise keep the config window's connect button busy until restart.
+const SIGNED_IN_USER_TIMEOUT_S := 15.0
+## The timeout fetch_signed_in_user() uses (tests set a short one; <= 0 = none).
+var signed_in_user_timeout_s: float = SIGNED_IN_USER_TIMEOUT_S
+## How often a signed-in user lookup timed out (tests).
+var signed_in_user_timeouts := 0
+
+## A saved client ID change made while the overlay runs: the old application's
+## sign-in is kept live (EventSub and chat keep using it) and cleared at the
+## next sign-in/connect ("Reconnect with Twitcher"), or at the next launch
+## (SIGN_IN_RESET_MARKER). See defer_sign_in_reset().
+var sign_in_reset_pending := false
+## Written while a sign-in reset is pending so a restart clears the old
+## application's saved sign-in too (_ready). Holds no value, only a fixed line.
+const SIGN_IN_RESET_MARKER := "user://twitch_sign_in_reset.pending"
+
+
+func _ready() -> void:
+	if Engine.is_editor_hint():
+		return
+	# A client ID change mid-stream in the previous run: clear the old sign-in
+	# now, before anything can use it (nothing connects at launch).
+	if FileAccess.file_exists(SIGN_IN_RESET_MARKER):
+		apply_pending_sign_in_reset()
+
 
 ## Starts EventSub and chat. Called once, by RSMain when the overlay starts
 ## (never at launch): until then nothing receives Twitch events.
@@ -105,6 +133,7 @@ static func start_skip_reason(s: RSSettings, will_connect: bool) -> String:
 ## (service.setup) runs the same authorize first, then opens EventSub and
 ## subscribes to chat; start() does that once the overlay starts.
 func authorize() -> bool:
+	apply_pending_sign_in_reset()
 	apply_credentials()
 	apply_chat_identity()
 	apply_broadcaster_id(RS.settings.broadcaster_id)
@@ -161,12 +190,57 @@ func ensure_broadcaster_id() -> bool:
 ## The signed-in account as {"id", "login"} ({} when it can't be read). Uses
 ## the Twitch API (Get Users with no filter = the token's own user) unless
 ## current_user_hook is set; makes no request for a stubbed sign-in.
+## Gives up after signed_in_user_timeout_s with {}; a response that arrives
+## after that is dropped (nothing is filled or saved, no signal fires).
 func fetch_signed_in_user() -> Dictionary:
+	var lookup: Callable
 	if current_user_hook.is_valid():
-		var hooked: Variant = await current_user_hook.call()
-		return hooked if hooked is Dictionary else {}
-	if authorize_hook.is_valid() or api == null:
+		lookup = current_user_hook
+	elif authorize_hook.is_valid() or api == null:
 		return {}
+	else:
+		lookup = _lookup_signed_in_user_api
+	var race := _LookupRace.new()
+	_run_lookup(lookup, race) # not awaited: it settles the race when it returns
+	if not race.settled and signed_in_user_timeout_s > 0.0:
+		var tree: SceneTree = get_tree() if is_inside_tree() else (Engine.get_main_loop() as SceneTree)
+		if tree != null:
+			tree.create_timer(signed_in_user_timeout_s).timeout.connect(_on_lookup_timeout.bind(race))
+	if not race.settled:
+		await race.finished
+	return race.result
+
+
+## One fetch_signed_in_user() call: settled once, by the lookup or the timeout,
+## whichever comes first; the other one is ignored.
+class _LookupRace extends RefCounted:
+	signal finished
+	var settled := false
+	var result: Dictionary = {}
+
+	func settle(value: Dictionary) -> void:
+		if settled:
+			return
+		settled = true
+		result = value
+		finished.emit()
+
+
+func _run_lookup(lookup: Callable, race: _LookupRace) -> void:
+	var hooked: Variant = await lookup.call()
+	race.settle(hooked if hooked is Dictionary else {})
+
+
+func _on_lookup_timeout(race: _LookupRace) -> void:
+	if race.settled:
+		return
+	signed_in_user_timeouts += 1
+	_log.w("Reading the signed-in Twitch account timed out after %.1f s" % signed_in_user_timeout_s)
+	race.settle({})
+
+
+## Get Users with no filter = the token's own user.
+func _lookup_signed_in_user_api() -> Dictionary:
 	var res: TwitchGetUsers.Response = await api.get_users(null)
 	if res == null or res.data.is_empty():
 		return {}
@@ -178,10 +252,11 @@ func fetch_signed_in_user() -> Dictionary:
 
 ## Drops the saved Twitch sign-in (the token section in user://auth.conf and
 ## the token in memory), so the next sign-in starts fresh. RSWinConfig calls it
-## when the saved client ID changes: a token belongs to the application that
-## issued it and can't be refreshed or used with another one. A running
-## connection is not torn down; the next connect or "Reconnect with Twitcher"
-## signs in again. Never reads or logs a token value.
+## when the saved client ID changes before Start: a token belongs to the
+## application that issued it and can't be refreshed or used with another one.
+## While the overlay runs RSWinConfig defers it instead (defer_sign_in_reset), so
+## the live EventSub/chat session keeps its token until the next reconnect or
+## restart. Never reads or logs a token value.
 func forget_saved_sign_in() -> void:
 	sign_ins_forgotten += 1
 	is_authorized = false
@@ -192,6 +267,52 @@ func forget_saved_sign_in() -> void:
 		token.remove_tokens()
 	token.invalidate()
 	_log.i("Cleared the saved Twitch sign-in (the Twitch application changed)")
+
+
+## RSWinConfig calls this instead of forget_saved_sign_in() + apply_credentials()
+## when the saved client ID changes while the overlay runs: EventSub and chat
+## keep running on the current sign-in (its token stays in memory and in
+## user://auth.conf, the in-memory application is not swapped, so a token
+## refresh still uses the application that issued it). The reset is applied at
+## the next sign-in/connect (authorize / connect_to_twitch, i.e. "Reconnect with
+## Twitcher") or at the next launch (SIGN_IN_RESET_MARKER, read in _ready).
+## Changing the ID back to the live application's cancels it. Returns whether
+## a reset is pending afterwards. Compares IDs only; never logs one.
+func defer_sign_in_reset() -> bool:
+	var setting: OAuthSetting = auth.oauth_setting if auth != null else null
+	var live_id: String = setting.client_id if setting != null else ""
+	if RS.settings.client_id == live_id:
+		if sign_in_reset_pending:
+			_log.i("Twitch application changed back; the pending sign-in reset is cancelled")
+		sign_in_reset_pending = false
+		_remove_sign_in_reset_marker()
+		return false
+	if not sign_in_reset_pending:
+		_log.i("Twitch application changed while the overlay runs; the current sign-in stays until the next reconnect or restart")
+	sign_in_reset_pending = true
+	var f := FileAccess.open(SIGN_IN_RESET_MARKER, FileAccess.WRITE)
+	if f != null:
+		f.store_line("Twitch client ID changed while the overlay ran; sign in again.")
+		f.close()
+	return true
+
+
+## Applies a deferred sign-in reset (defer_sign_in_reset, or the marker a
+## previous run left): forgets the saved sign-in and removes the marker. The
+## caller applies the new credentials (authorize / connect_to_twitch do so right
+## after). Returns whether a reset ran.
+func apply_pending_sign_in_reset() -> bool:
+	if not sign_in_reset_pending and not FileAccess.file_exists(SIGN_IN_RESET_MARKER):
+		return false
+	sign_in_reset_pending = false
+	forget_saved_sign_in()
+	_remove_sign_in_reset_marker()
+	return true
+
+
+func _remove_sign_in_reset_marker() -> void:
+	if FileAccess.file_exists(SIGN_IN_RESET_MARKER):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SIGN_IN_RESET_MARKER))
 
 
 ## The redirect URL the sign-in actually uses (rs_main.tscn's OAuthSetting,
@@ -249,6 +370,9 @@ static func cache_has_sign_in(cache_path: String, identifier: String) -> bool:
 
 ## Returns whether it connected. On failure emits connect_failed.
 func connect_to_twitch() -> bool:
+	# A client ID change made mid-stream: the old sign-in goes now, before the
+	# new application signs in (defer_sign_in_reset).
+	apply_pending_sign_in_reset()
 	apply_credentials()
 	if RS.settings.broadcaster_id.is_empty():
 		# EventSub subscribes with the broadcaster's id during service.setup(), so

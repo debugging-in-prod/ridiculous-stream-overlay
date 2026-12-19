@@ -375,15 +375,40 @@ Work items:
   Open: no field to change `broadcaster_id` to another channel (edit
   `settings.tres`); signing in with a different Twitch account keeps the saved
   broadcaster.
+  Task 3, this branch (`feat/setup-self-check`): `SETUP.md` (linked from
+  README and CLAUDE.md) and the one-command self-check below, plus #74's two
+  lows: `RSTwitcher.fetch_signed_in_user` races the Get Users lookup against
+  `signed_in_user_timeout_s` (15 s), so a stalled lookup fails the connect with
+  "signed in, but could not read your Twitch account" instead of leaving the
+  Connect button busy until restart, and a late answer is dropped; a client ID
+  saved while the overlay runs no longer wipes the live sign-in under
+  EventSub/chat: `RSTwitcher.defer_sign_in_reset` keeps it until the next
+  "Reconnect with Twitcher" (or restart, via the marker
+  `user://twitch_sign_in_reset.pending`), changing the ID back cancels it, and
+  the drawer tooltips say so. Before Start nothing changed (the old sign-in is
+  cleared at once). Checks: `twitch_user_lookup_timeout`,
+  `twitch_client_id_mid_stream` (smoke), step 11 `self_check` of
+  `tests/verify_isolation.sh`. Written without running Godot here: none of
+  these checks has run yet; `tests/self_check.ps1` has no automated run and
+  was written without PowerShell available.
 - Remove the need for users to bring their own Twitch client ID/secret where
   the relay can cover it.
 - Agent-friendly setup, so Grok Bot, Claude Code, Gemini and other agents can
   set up the overlay and peanutbudder:
-  - An `AGENTS.md`/`SETUP.md` written for agents: install Godot, the Twitcher
-    first auth, where the peanutbudder device token goes, running the
-    stress/smoke tests, and what "working" looks like.
-  - A one-command self-check for install, token, relay connection and Twitch
-    connection, printing plain pass/fail lines.
+  - Done (Task 3): `SETUP.md`, written for agents and people: install Godot
+    4.6.1, the Twitcher first auth, where the peanutbudder device token goes,
+    running the self-check and the stress/smoke tests, and what "working"
+    looks like.
+  - Done (Task 3): `tests/self_check.sh` / `tests/self_check.ps1`: plain
+    PASS / FAIL / SKIP lines for Godot version, class cache (RSBoot dry run),
+    device token presence, Twitch application / broadcaster / saved sign-in,
+    and with `--online` / `-Online` relay and Twitch reachability (hosts
+    answer; no token sent, so not a real relay login or Twitch connection).
+    Offline by default, values never printed, exit 1 on any FAIL. The
+    settings checks read `settings.tres` as text, mirroring
+    `RSSettings.is_twitch_app_setup()` / `is_twitcher_setup()`; keep them in
+    step. Open: an authenticated relay check (hello with the device token)
+    and a real Twitch token validation, both opt-in.
   - Later: an MCP server or small API on the peanutbudder side to create the
     device token, list redeems and trigger a test effect (also useful for
     test automation).
