@@ -32,27 +32,22 @@ const JUMPSCARE_GAP_S := 0.3
 
 # Turn Stream Off: ends the stream through OBS StopStream after the alert
 # overlay's 10 s countdown banner (RSAlertOverlay.initialize_stop_streaming;
-# no cancel button). Two opt-in triggers, each with its own gate (an
-# RSSettings bool, both default false, NOT kevin_channel_extras):
-# - Bits: the custom Power-up TURN_STREAM_OFF_POWER_UP via the nivek relay,
-#   wired like the other Power-ups (power_up_effects, on_power_up; paid:
-#   paid_seen dedupe by EventSub message id), behind
-#   turn_stream_off_power_up_enabled, and only for a fresh live event
-#   (turn_stream_off_stale_reason): a replayed, flagged replay/backfill, stale
-#   or untimestamped event never ends the stream.
-# - Channel points: reward SHUT_DOWN_STREAM_REWARD (reward_effects; a
-#   redeemed_at older than TURN_STREAM_OFF_MAX_AGE_S is refused,
-#   reward_stale_reason).
+# no cancel button). A premium Bits effect only, with one opt-in gate (an
+# RSSettings bool, default false, NOT kevin_channel_extras): the custom
+# Power-up TURN_STREAM_OFF_POWER_UP via the nivek relay, wired like the other
+# Power-ups (power_up_effects, on_power_up; paid: paid_seen dedupe by EventSub
+# message id), behind turn_stream_off_power_up_enabled, and only for a fresh
+# live event (turn_stream_off_stale_reason): a replayed, flagged
+# replay/backfill, stale or untimestamped event never ends the stream. No
+# channel-point reward, chat command or Extension SKU triggers it.
 # Only one countdown at a time: a trigger while the countdown bar is up is
 # ignored (turn_stream_off_overlapping), so one StopStream is sent.
-# OBS is connected only while one of the gates is on
+# OBS is connected only while the gate is on
 # (NoOBSWS.sync_turn_stream_off_connection).
 ## Custom Power-up (Bits) that ends the stream. Matched exactly
 ## (case-sensitive, no trimming) against power_up_title.
 const TURN_STREAM_OFF_POWER_UP := "Turn Stream Off"
-const SHUT_DOWN_STREAM_REWARD := "Shut down stream"
 const GATE_TURN_STREAM_OFF_POWER_UP := &"turn_stream_off_power_up_enabled"
-const GATE_SHUT_DOWN_STREAM_REWARD := &"shut_down_stream_reward_enabled"
 ## Public Twitch Extension Bits catalog (M4): SKU -> [banner label, suggested
 ## Bits]. Every entry is generic (no channel names, OBS sources, local programs
 ## or channel-specific text), not behind kevin_channel_extras, paid (paid_seen
@@ -212,8 +207,7 @@ var _slots_seen: Dictionary:
 
 ## Effect tables (see RSEffects), built by _build_effects() in start().
 ## Generic channel-point rewards: no channel names, OBS sources, local programs
-## or channel-specific assets. Always on, except the opt-in "Shut down stream"
-## (Turn Stream Off, own gate shut_down_stream_reward_enabled, default off).
+## or channel-specific assets. Always on (GATE_NONE).
 var reward_effects: RSEffects
 ## The Cheer! reward. Its title is a setting (cheer_reward_title()), so it is a
 ## single entry matched after reward_effects rather than a table key.
@@ -259,7 +253,7 @@ var jumpscare_seconds_override: float = 0.0
 var _jumpscare_gen: int = 0
 ## Scares hidden by abort_jumpscare() (the queue's watchdog gave up on them).
 var jumpscare_aborts: int = 0
-## Turn Stream Off countdowns started (Power-up or reward), and triggers
+## Turn Stream Off countdowns started (Power-up), and triggers
 ## refused as replayed / stale / untimestamped (read by the smoke test).
 var turn_stream_off_started: int = 0
 var turn_stream_off_refused: int = 0
@@ -311,8 +305,6 @@ func _build_effects() -> void:
 	r.add("Change Stream Title", change_stream_title, true)
 	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade())
 	r.add("fart", func(_u, _d): play_fart())
-	# Turn Stream Off reward: its own gate (default off), not kevin_channel_extras.
-	r.add(SHUT_DOWN_STREAM_REWARD, func(u, d): alert_on_stop_streaming(u, d), false, GATE_SHUT_DOWN_STREAM_REWARD)
 	reward_effects = r
 
 	_cheer_effect = RSEffects.Entry.new(CHEER_REWARD_TITLE, func(_u, _d): cheer())
@@ -536,12 +528,9 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 	# do nothing.
 	var title: String = data.reward_title
 	var e: RSEffects.Entry = reward_effects.find(title)
-	# Generic entries are open (GATE_NONE) except the opt-in ones ("Shut down
-	# stream"): a closed one does nothing.
+	# Generic entries are open (GATE_NONE); a closed one does nothing.
 	if e != null and not RSEffects.gate_open(e.gate):
 		_log.i("Reward '%s' ignored: %s is off" % [title, e.gate])
-		if title == SHUT_DOWN_STREAM_REWARD:
-			turn_stream_off_ignored += 1
 		return
 	if e == null and title == cheer_reward_title():
 		e = _cheer_effect
@@ -1261,19 +1250,6 @@ func suggest_no_ads(on_cig_break_activation := true) -> void:
 	_chat(msg)
 
 
-## "Shut down stream" channel-point reward (gate shut_down_stream_reward_enabled).
-func alert_on_stop_streaming(user: RSUser, data: RSTwitchEventData):
-	var why := reward_stale_reason(data.created_at, Time.get_unix_time_from_system())
-	if not why.is_empty():
-		turn_stream_off_refused += 1
-		_log.w("Shut down stream NOT started: the redemption %s." % why)
-		return
-	var message: String = data.user_input.strip_edges()
-	if message.is_empty():
-		message = "they redeemed %s" % SHUT_DOWN_STREAM_REWARD
-	_start_turn_stream_off(turn_stream_off_name(user, data), message)
-
-
 # Live only: a replayed / stale "Turn Stream Off" Power-up must never end the
 # stream. True (logged, counted) when refused. Its id stays in paid_seen, so a
 # resend is refused the same way.
@@ -1368,24 +1344,6 @@ static func turn_stream_off_stale_reason(data: RSTwitchEventData, now: float) ->
 	var t := created if created >= 0.0 else ts
 	if data.relay_newest_ts >= 0.0 and data.relay_newest_ts - t > TURN_STREAM_OFF_MAX_AGE_S:
 		return "is %.0f s older than the newest relay event" % (data.relay_newest_ts - t)
-	if now - t > TURN_STREAM_OFF_MAX_AGE_S:
-		return "is %.0f s old" % (now - t)
-	if t - now > TURN_STREAM_OFF_MAX_FUTURE_S:
-		return "is timestamped %.0f s in the future" % (t - now)
-	return ""
-
-
-## Why a "Shut down stream" redemption must NOT end the stream, or "". These
-## come live from Twitch EventSub (no replay; twitcher drops repeated message
-## ids), so a redemption without redeemed_at is accepted; one whose redeemed_at
-## can't be parsed, is older than TURN_STREAM_OFF_MAX_AGE_S or more than
-## TURN_STREAM_OFF_MAX_FUTURE_S in the future (local clock `now`) is refused.
-static func reward_stale_reason(redeemed_at: String, now: float) -> String:
-	if redeemed_at.strip_edges().is_empty():
-		return ""
-	var t := RSSlots.slots_parse_time(redeemed_at)
-	if t < 0.0:
-		return "has an unparseable redeemed_at"
 	if now - t > TURN_STREAM_OFF_MAX_AGE_S:
 		return "is %.0f s old" % (now - t)
 	if t - now > TURN_STREAM_OFF_MAX_FUTURE_S:

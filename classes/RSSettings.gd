@@ -175,10 +175,10 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var obs_websocket_password : String
 
 # Turn Stream Off: ends the stream through OBS (StopStream) after the 10 s
-# countdown banner (RSAlertOverlay.initialize_stop_streaming, no cancel). Two
-# separate opt-ins, both off by default; NoOBSWS only connects while at least
-# one is on (NoOBSWS.turn_stream_off_wanted). A settings.tres written before
-# these existed has no key for them and loads them as false.
+# countdown banner (RSAlertOverlay.initialize_stop_streaming, no cancel). A
+# premium Bits effect only: one opt-in, off by default; NoOBSWS only connects
+# while it is on (NoOBSWS.turn_stream_off_wanted). A settings.tres written
+# before it existed has no key for it and loads it as false.
 ## The custom Power-up "Turn Stream Off" (RSCustom.TURN_STREAM_OFF_POWER_UP)
 ## via the nivek relay. Only fresh live events can fire it.
 ## Renamed from an earlier key (LEGACY_RENAMED_KEYS): an older settings.tres
@@ -187,9 +187,12 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 	set(value):
 		turn_stream_off_power_up_enabled = value
 		_explicit_keys[&"turn_stream_off_power_up_enabled"] = true
-## Channel-point reward "Shut down stream" (RSCustom.SHUT_DOWN_STREAM_REWARD).
-## Gated by this toggle only (not kevin_channel_extras).
-@export var shut_down_stream_reward_enabled := false
+# shut_down_stream_reward_enabled (default false) was removed: the "Shut down
+# stream" channel-point reward no longer ends the stream (Turn Stream Off is
+# the Power-up only). Older settings.tres files may still contain it; like
+# max_messages_in_chat above, the loader ignores the unknown key and the next
+# save drops it (tests: upgrade_turn_stream_off retired_key_*, smoke
+# settings_retired_shut_down_stream_reward).
 
 # Custom media (M5): sounds and videos the streamer adds. They are copied into
 # user://custom_media/ on this PC and never uploaded or hosted anywhere
@@ -228,7 +231,8 @@ var _explicit_keys: Dictionary = {}
 
 # Called by the resource loader (Object.set) for properties the script doesn't
 # declare, i.e. old keys. Unknown keys other than LEGACY_RENAMED_KEYS are still
-# ignored (retired keys, see max_messages_in_chat above).
+# ignored (retired keys, see max_messages_in_chat and
+# shut_down_stream_reward_enabled above).
 func _set(property: StringName, value: Variant) -> bool:
 	if not LEGACY_RENAMED_KEYS.has(property):
 		return false

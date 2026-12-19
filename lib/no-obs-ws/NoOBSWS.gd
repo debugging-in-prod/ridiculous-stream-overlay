@@ -31,17 +31,16 @@ var is_identified := false
 
 # ============================ Turn Stream Off =================================
 # The OBS connection is used for Turn Stream Off only (RSCustom: the "Turn
-# Stream Off" Power-up and the "Shut down stream" reward, both ending in
+# Stream Off" Power-up, a premium Bits effect via the nivek relay, ending in
 # stop_stream after the 10 s countdown). The rest of this module (start(),
 # start_connection(), the floating-menu OBS buttons) stays disabled, see
 # RSMain.start_everything.
 # Connection rule: connect only after the overlay was started (RSMain startup
-# rule: nothing opens a connection at launch) and only while at least one of
-# RSSettings.turn_stream_off_power_up_enabled / shut_down_stream_reward_enabled
-# is on (turn_stream_off_wanted). sync_turn_stream_off_connection() applies
-# that: RSMain calls it from _start_sources, the config window when a toggle or
-# the OBS fields change. With both toggles off nothing connects and an open
-# socket is closed.
+# rule: nothing opens a connection at launch) and only while
+# RSSettings.turn_stream_off_power_up_enabled is on (turn_stream_off_wanted).
+# sync_turn_stream_off_connection() applies that: RSMain calls it from
+# _start_sources, the config window when the toggle or the OBS fields change.
+# With the toggle off nothing connects and an open socket is closed.
 # Secrets: the password and anything derived from it (the Identify
 # authentication string, the base64 secret) are never logged.
 
@@ -56,9 +55,9 @@ var stop_stream_sent: int = 0
 var stop_stream_failed: int = 0
 
 
-## True when at least one Turn Stream Off trigger is switched on.
+## True when the Turn Stream Off Power-up toggle is switched on.
 static func turn_stream_off_wanted(s: RSSettings) -> bool:
-	return s != null and (s.turn_stream_off_power_up_enabled or s.shut_down_stream_reward_enabled)
+	return s != null and s.turn_stream_off_power_up_enabled
 
 
 ## ws:// URL for an OBS host and port, or "" when either is unusable. A host
@@ -82,7 +81,7 @@ func has_socket() -> bool:
 	return _ws != null
 
 
-## Connects or disconnects to match the Turn Stream Off toggles (see the notes
+## Connects or disconnects to match the Turn Stream Off toggle (see the notes
 ## above). `reconnect`: drop an existing socket and connect again (the host,
 ## port or password changed). A no-op before the overlay is started.
 func sync_turn_stream_off_connection(reconnect: bool = false) -> void:
@@ -90,7 +89,7 @@ func sync_turn_stream_off_connection(reconnect: bool = false) -> void:
 		return
 	if not turn_stream_off_wanted(RS.settings):
 		if _ws != null:
-			_log.i("Turn Stream Off toggles are off: closing the OBS connection.")
+			_log.i("Turn Stream Off toggle is off: closing the OBS connection.")
 			disconnect_obs()
 		return
 	if not has_connection_settings():
@@ -289,15 +288,15 @@ func toggle_brave_mute() -> void:
 
 
 ## Sends OBS StopStream (the end of the Turn Stream Off countdown). If OBS is
-## not connected yet, connects first (only while a Turn Stream Off toggle is
+## not connected yet, connects first (only while the Turn Stream Off toggle is
 ## on) and waits up to STOP_STREAM_CONNECT_WAIT_S for Identified. So turning
-## both toggles off, or clearing the OBS host/port and saving it, during the
+## the toggle off, or clearing the OBS host/port and saving it, during the
 ## countdown closes the socket and no StopStream is sent when it ends.
 func stop_stream() -> void:
 	if not is_identified:
 		if not RS.overlay_active or not turn_stream_off_wanted(RS.settings):
 			stop_stream_failed += 1
-			_log.w("StopStream not sent: OBS is not connected and both Turn Stream Off toggles are off (or the overlay is not started).")
+			_log.w("StopStream not sent: OBS is not connected and the Turn Stream Off toggle is off (or the overlay is not started).")
 			return
 		if _ws == null:
 			connect_to_obsws(RS.settings.obs_websocket_port, RS.settings.obs_websocket_password)

@@ -932,11 +932,36 @@ func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 # height. The slider scales the Effects bus only (RSSfx.set_effects_volume); the
 # Notifications bus (chat and follow / raid / sub alert sounds) stays at full
 # volume. Like the toggles: applied at once and saved by the debounced autosave.
+# Audible feedback: once a change is finished, a very brief existing sound plays
+# once on the Effects bus at the new level (play_effects_volume_preview). A
+# mouse drag plays it on release (drag_ended), never while dragging; any other
+# change (keyboard arrows / Home / End, held keys too) plays it once
+# EFFECTS_VOLUME_PREVIEW_SETTLE_S after the last step. Works the same before
+# Start and mid-stream (same window, the audio server runs either way). Adds no
+# Control, so the window's size never depends on it.
 const EFFECTS_VOLUME_LABEL := "Effects volume"
+## Existing ~0.2 s sound already used by effects (no new asset).
+const EFFECTS_VOLUME_PREVIEW_SFX := "res://local_res/sfx_can_01.ogg"
+## Quiet time after a non-drag change (keyboard) before the one preview plays.
+const EFFECTS_VOLUME_PREVIEW_SETTLE_S := 0.35
+## Emitted right after the preview sound is started, with the slider percent
+## now applied to the Effects bus (tests listen to it).
+signal effects_volume_previewed(percent: int)
 var sl_effects_volume: HSlider
 ## The "NN%" readout right of the slider. Fixed minimum width (fits "100%"), so
 ## a new value never changes the row's size.
 var lb_effects_volume_value: Label
+## The preview player (Effects bus), a child of this window (not a Control).
+var sfx_effects_volume_preview: AudioStreamPlayer
+## How many previews have played (tests).
+var effects_volume_preview_count: int = 0
+## One-shot timer for non-drag changes (EFFECTS_VOLUME_PREVIEW_SETTLE_S).
+var _effects_volume_preview_timer: Timer
+## A mouse drag on the slider is in progress (drag_started .. drag_ended).
+var _effects_volume_dragging := false
+## The value changed during the current drag (or right before it: the change a
+## click on the track makes, whichever order the engine reports it in).
+var _effects_volume_drag_changed := false
 
 
 func _build_effects_volume_controls() -> void:
@@ -964,6 +989,9 @@ func _build_effects_volume_controls() -> void:
 	sl_effects_volume.tooltip_text = row.tooltip_text
 	sl_effects_volume.set_value_no_signal(pct)
 	sl_effects_volume.value_changed.connect(_on_sl_effects_volume_changed)
+	sl_effects_volume.value_changed.connect(_on_sl_effects_volume_value_changed_for_preview)
+	sl_effects_volume.drag_started.connect(_on_sl_effects_volume_drag_started)
+	sl_effects_volume.drag_ended.connect(_on_sl_effects_volume_drag_ended)
 	lb_effects_volume_value = Label.new()
 	lb_effects_volume_value.name = &"lb_effects_volume_value"
 	lb_effects_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -978,6 +1006,19 @@ func _build_effects_volume_controls() -> void:
 	var font_size: int = lb_effects_volume_value.get_theme_font_size(&"font_size")
 	lb_effects_volume_value.custom_minimum_size.x = ceili(font.get_string_size(effects_volume_text(100),
 		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x) + 2
+	# The preview player and its settle timer: plain Nodes on the window itself,
+	# outside the content tree, so they take no space.
+	var stream := RSSfx.load_stream(EFFECTS_VOLUME_PREVIEW_SFX)
+	if stream == null:
+		push_warning("RSWinConfig: Effects volume preview sound missing: %s" % EFFECTS_VOLUME_PREVIEW_SFX)
+	sfx_effects_volume_preview = RSSfx.make_player("sfx_effects_volume_preview", stream, 0.0, RSSfx.EFFECTS_BUS)
+	add_child(sfx_effects_volume_preview)
+	_effects_volume_preview_timer = Timer.new()
+	_effects_volume_preview_timer.name = &"tm_effects_volume_preview"
+	_effects_volume_preview_timer.one_shot = true
+	_effects_volume_preview_timer.wait_time = EFFECTS_VOLUME_PREVIEW_SETTLE_S
+	_effects_volume_preview_timer.timeout.connect(play_effects_volume_preview)
+	add_child(_effects_volume_preview_timer)
 
 
 static func effects_volume_text(percent: int) -> String:
@@ -991,6 +1032,62 @@ func _on_sl_effects_volume_changed(value: float) -> void:
 	RSSfx.set_effects_volume(pct)
 	lb_effects_volume_value.text = effects_volume_text(pct)
 	RS.mark_settings_dirty()
+
+
+## Decides when the preview plays (the volume itself is applied above): never
+## during a drag; otherwise (keyboard) once, after the changes settle.
+func _on_sl_effects_volume_value_changed_for_preview(_value: float) -> void:
+	if _effects_volume_dragging:
+		_effects_volume_drag_changed = true
+		return
+	_effects_volume_preview_timer.start() # restarts: one preview per burst
+
+
+func _on_sl_effects_volume_drag_started() -> void:
+	_effects_volume_dragging = true
+	# A click on the track may set the value just before drag_started: that
+	# change belongs to this drag and plays on release, not on the timer.
+	_effects_volume_drag_changed = not _effects_volume_preview_timer.is_stopped()
+	_effects_volume_preview_timer.stop()
+
+
+## Mouse release: one preview at the new level if the drag changed anything.
+func _on_sl_effects_volume_drag_ended(value_changed: bool) -> void:
+	var changed: bool = value_changed or _effects_volume_drag_changed
+	_effects_volume_dragging = false
+	_effects_volume_drag_changed = false
+	_effects_volume_preview_timer.stop()
+	if changed:
+		play_effects_volume_preview()
+
+
+## Plays the preview sound once on the Effects bus, after making sure the
+## slider's value is what the bus (and RS.settings) now hold. Restarts the
+## sound if the previous preview is still playing (never overlaps itself).
+func play_effects_volume_preview() -> void:
+	if _effects_volume_preview_timer != null:
+		_effects_volume_preview_timer.stop()
+	if sl_effects_volume == null or sfx_effects_volume_preview == null:
+		return
+	var pct: int = RSSfx.clamp_percent(roundi(sl_effects_volume.value))
+	if RSSfx.effects_volume_percent != pct or RS.settings.effects_volume_percent != pct:
+		_on_sl_effects_volume_changed(sl_effects_volume.value)
+	if sfx_effects_volume_preview.stream == null:
+		return
+	sfx_effects_volume_preview.bus = RSSfx.EFFECTS_BUS
+	RSSfx.play(sfx_effects_volume_preview)
+	effects_volume_preview_count += 1
+	effects_volume_previewed.emit(pct)
+
+
+## Drops a pending keyboard preview and stops the sound (tests, restores).
+func cancel_effects_volume_preview() -> void:
+	if _effects_volume_preview_timer != null:
+		_effects_volume_preview_timer.stop()
+	_effects_volume_dragging = false
+	_effects_volume_drag_changed = false
+	if sfx_effects_volume_preview != null:
+		sfx_effects_volume_preview.stop()
 #endregion
 
 
@@ -999,10 +1096,10 @@ func _on_sl_effects_volume_changed(value: float) -> void:
 # right after, goes in between), before fit_to_content()
 # measures the window (start()), so every control exists before the window is
 # first shown. Same row rules as above (one setting per row, short texts).
-# - Two opt-in toggles, both off by default (RSSettings
-#   turn_stream_off_power_up_enabled / shut_down_stream_reward_enabled). Like
-#   the other toggles they write RS.settings at once (debounced save), and
-#   connect or disconnect OBS once the overlay runs
+# - One opt-in toggle, off by default (RSSettings
+#   turn_stream_off_power_up_enabled): the "Turn Stream Off" Power-up (Bits)
+#   is the only trigger. Like the other toggles it writes RS.settings at once
+#   (debounced save), and connects or disconnects OBS once the overlay runs
 #   (NoOBSWS.sync_turn_stream_off_connection).
 # - The OBS WebSocket host, port and password (RSSettings obs_websocket_url /
 #   _port / _password) sit in a drawer, collapsed by default and again whenever
@@ -1017,7 +1114,6 @@ func _on_sl_effects_volume_changed(value: float) -> void:
 const OBS_DRAWER_CLOSED_TEXT := "+ OBS WebSocket (for Turn Stream Off)"
 const OBS_DRAWER_OPEN_TEXT := "- OBS WebSocket (for Turn Stream Off)"
 var ck_turn_stream_off_power_up: CheckButton
-var ck_shut_down_stream_reward: CheckButton
 var btn_obs_drawer: Button
 ## The drawer body (hidden = collapsed).
 var gc_obs: GridContainer
@@ -1043,14 +1139,6 @@ func _build_turn_stream_off_controls() -> void:
 		RSCustom.TURN_STREAM_OFF_POWER_UP, int(RSAlertOverlay.DURATION)]
 	ck_turn_stream_off_power_up.set_pressed_no_signal(RS.settings.turn_stream_off_power_up_enabled)
 	ck_turn_stream_off_power_up.toggled.connect(_on_ck_turn_stream_off_power_up_toggled)
-
-	ck_shut_down_stream_reward = CheckButton.new()
-	ck_shut_down_stream_reward.name = &"ck_shut_down_stream_reward"
-	ck_shut_down_stream_reward.text = "\"%s\" reward" % RSCustom.SHUT_DOWN_STREAM_REWARD
-	ck_shut_down_stream_reward.tooltip_text = "The \"%s\" channel-point reward: a %d s countdown with no cancel, then OBS stops the stream. Off: the reward does nothing." % [
-		RSCustom.SHUT_DOWN_STREAM_REWARD, int(RSAlertOverlay.DURATION)]
-	ck_shut_down_stream_reward.set_pressed_no_signal(RS.settings.shut_down_stream_reward_enabled)
-	ck_shut_down_stream_reward.toggled.connect(_on_ck_shut_down_stream_reward_toggled)
 
 	btn_obs_drawer = Button.new()
 	btn_obs_drawer.name = &"btn_obs_drawer"
@@ -1081,7 +1169,7 @@ func _build_turn_stream_off_controls() -> void:
 	gc_obs.add_child(ln_obs_password)
 	load_obs_fields()
 
-	for n: Control in [hs, ck_turn_stream_off_power_up, ck_shut_down_stream_reward, btn_obs_drawer, gc_obs]:
+	for n: Control in [hs, ck_turn_stream_off_power_up, btn_obs_drawer, gc_obs]:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
@@ -1135,7 +1223,7 @@ func load_obs_fields() -> void:
 
 
 ## Enter in an OBS field: saves the three fields now and, once the overlay
-## runs, reconnects OBS with them (only while a Turn Stream Off toggle is on).
+## runs, reconnects OBS with them (only while the Turn Stream Off toggle is on).
 func apply_obs_fields() -> void:
 	var changed: bool = _take_obs_fields()
 	RS.save_settings()
@@ -1175,12 +1263,6 @@ func _take_obs_fields() -> bool:
 
 func _on_ck_turn_stream_off_power_up_toggled(toggled_on: bool) -> void:
 	RS.settings.turn_stream_off_power_up_enabled = toggled_on
-	RS.mark_settings_dirty()
-	RS.no_obs_ws.sync_turn_stream_off_connection()
-
-
-func _on_ck_shut_down_stream_reward_toggled(toggled_on: bool) -> void:
-	RS.settings.shut_down_stream_reward_enabled = toggled_on
 	RS.mark_settings_dirty()
 	RS.no_obs_ws.sync_turn_stream_off_connection()
 #endregion
