@@ -364,7 +364,9 @@ fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
 # kevin_channel_extras off, Kevin's extras gated (M2: his chat commands and
 # hardcoded OBS actions too, generic commands still on), the Interactions tab
-# toggles (sections, defaults, each of the six gating its triggers), the #75 marker fix,
+# toggles (sections, defaults, each of the six gating its triggers), the opt-in
+# diagnostics upload (off sends nothing, on sends one sanitized report to a
+# loopback stub, startup once, endpoint derivation, default off), the #75 marker fix,
 # the M5 local custom media store, UI and playback (+ #77 save failure, #78
 # no-frame fallback and closed-window pick), the #76 marker retry, the Effects
 # volume slider's release preview (before Start and mid-stream), the tabbed
@@ -386,6 +388,14 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE interactions_toggle_grenades OK' \
 	'^SMOKE interactions_toggle_fart OK' \
 	'^SMOKE interactions_toggle_cheer OK' \
+	'^SMOKE config_diagnostics OK' \
+	'^SMOKE diagnostics_off_sends_nothing OK' \
+	'^SMOKE diagnostics_manual_sanitized OK' \
+	'^SMOKE diagnostics_startup_off OK' \
+	'^SMOKE diagnostics_startup_on OK' \
+	'^SMOKE diagnostics_endpoint OK' \
+	'^SMOKE diagnostics_sanitize OK' \
+	'^SMOKE settings_share_diagnostics_default OK' \
 	'^SMOKE twitch_client_id_mid_stream OK' \
 	'^SMOKE custom_media_agreement_gate OK' \
 	'^SMOKE custom_media_formats_load OK' \
@@ -419,7 +429,8 @@ for s in "${UPGRADE_STEPS[@]}"; do
 				'^UPGRADE custom_media_defaults OK' '^UPGRADE custom_media_not_written OK' \
 				'^UPGRADE effects_volume_release_preview OK' \
 				'^UPGRADE interactions_toggles_default OK' '^UPGRADE interactions_toggles_saved OK' \
-			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview or interactions_toggles line missing" ;;
+				'^UPGRADE share_diagnostics_default OK' '^UPGRADE share_diagnostics_saved_off OK' \
+			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview, interactions_toggles or share_diagnostics line missing" ;;
 		upgrade_*) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 			|| fail_step "$s" "UPGRADE_OK missing" ;;
 		stale_cache_dry_run) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=\[RSGoalUnlock, RSThanks\] action=' \

@@ -267,6 +267,22 @@ func _token() -> String:
 	return RS.settings.nivek_device_token.strip_edges()
 
 
+## The device token _token() resolves to. For RSDiagnostics' Authorization
+## header only; never log it.
+func device_token() -> String:
+	return _token()
+
+
+## The relay URL _url() resolves to (RSDiagnostics derives its endpoint from it).
+func relay_url() -> String:
+	return _url()
+
+
+## `key` from the OS environment, else from nivek_relay.env ("" if neither).
+func env_value(key: String) -> String:
+	return _from_env(key)
+
+
 func _from_env(key: String) -> String:
 	var v := OS.get_environment(key).strip_edges()
 	if not v.is_empty():

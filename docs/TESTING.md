@@ -260,14 +260,19 @@ What it adds on top of the wrapper:
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
   the Interactions toggle lines (`config_interactions_sections`,
   `settings_interactions_defaults`, `interactions_toggle_mullion_beanz`,
-  `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`),
+  `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`), the diagnostics
+  lines (`config_diagnostics`, `diagnostics_off_sends_nothing`,
+  `diagnostics_manual_sanitized`, `diagnostics_startup_off`,
+  `diagnostics_startup_on`, `diagnostics_endpoint`, `diagnostics_sanitize`,
+  `settings_share_diagnostics_default`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
   `config_twitch_channel_tooltip`, `config_height_lock`) and
   `config_shown_once OK resized_while_shown=[]` next to the earlier required
   ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
-  `interactions_toggles_default` and `interactions_toggles_saved` in
+  `interactions_toggles_default`, `interactions_toggles_saved`,
+  `share_diagnostics_default` and `share_diagnostics_saved_off` in
   `upgrade_preserve` and `upgrade_turn_stream_off`) and the `RSBOOT missing=`
   decision line in the `stale_cache_*` logs, on top of `run_upgrade.sh`'s
   own checks.
@@ -1709,6 +1714,54 @@ single page was about 1094 px tall), checked by `config_tabs`,
 `config_tab_spacing` and `config_height_lock`. Its
 height never changes after it is shown: the connect result is the button's
 own text, and drawers scroll inside their tab.
+
+### Diagnostics upload (opt-in)
+
+`RSDiagnostics` never reaches the real endpoint in the smoke test: when the
+node is created, `_on_rs_child_entered` points its `endpoint_override` at a
+closed loopback port (`DIAG_DEAD_ENDPOINT`), and the checks below point it at
+their own `FakeHttpServer` (TCPServer on 127.0.0.1, records method, path,
+headers and body, answers 200). The logs come from a scratch folder in the
+smoke data dir (`log_dirs_override`): `godot.log` and `older.log` full of
+secrets and names (configured values written bare, short enough that only
+collecting the real values removes them; generic JSON / header / IRC / URL /
+JWT / e-mail / long-token forms; chatter names in this app's own log lines;
+Windows, Linux and macOS home folders), plus a `settings.tres`, a `.ogg` and a
+`.cfg` that must never be read.
+
+- `config_diagnostics` (config mode, before `config_shown_once`): caption,
+  toggle, note, button + status sit below Toggle Debug View in that order;
+  default off, button disabled, status "Turn on Share diagnostics first"; the
+  Advanced tab fits its page; no window resize.
+- `diagnostics_off_sends_nothing`: toggle off, the button handler, the
+  disabled button's `pressed` signal and `send_report` all refuse; the stub
+  gets nothing, no attempt is counted.
+- `diagnostics_manual_sanitized`: toggle on through the control (setting
+  follows, button enabled), the button sends one `manual` report: POST to
+  `/api/overlay/diagnostics`, JSON content type, `Authorization: Bearer
+  <device token>` (never in the body or URL), schema 1 with the expected
+  fields only, log names exactly `godot.log` and `older.log`, the kept lines
+  present, and no test secret, name, settings / media / cfg marker anywhere in
+  the body (case-insensitive; problems print an index, never the value).
+  Status "Sent". Everything restored, folder removed.
+- `diagnostics_startup_off` (right after `startup_after_start`): Start ran the
+  startup hook once with the toggle off; nothing sent.
+- `diagnostics_startup_on`: toggle on, the startup report is sent once
+  (trigger `startup`, same body checks); a second call sends nothing more.
+- `diagnostics_endpoint`: `endpoint_from_relay_url` cases (wss/ws/https/http,
+  port, query and user info dropped, no scheme, blank → default, other scheme
+  or no host → none) and `endpoint_url()` from `RS.settings.nivek_relay_url`,
+  overridden by `NIVEK_DIAGNOSTICS_URL`. Nothing is sent.
+- `diagnostics_sanitize`: `RSDiagnostics.sanitize` on fixed text; every
+  secret / name form is gone, ordinary text (error codes, numbers, hosts)
+  stays.
+- `settings_share_diagnostics_default`: default off; a `settings.tres`
+  without the key loads it off with its other values kept, nothing migrated,
+  and a re-save does not write the key.
+- Upgrade (`upgrade_preserve`, `upgrade_turn_stream_off`):
+  `share_diagnostics_default` (loads off, toggle off, button disabled, no
+  report attempted at boot) and `share_diagnostics_saved_off` (still off and
+  not written after the saves).
 
 ### Config window capture on a real display
 

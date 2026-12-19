@@ -1,0 +1,541 @@
+extends Node
+class_name RSDiagnostics
+
+## Opt-in diagnostics upload: sanitized log files, sent to nivek so Kevin can
+## read a streamer's errors without asking them to find log files.
+##
+## Consent: nothing is ever sent while RSSettings.share_diagnostics_enabled is
+## false (default). That one toggle (config window, Advanced tab, "Share
+## diagnostics") is the consent for both triggers:
+## - "startup": once per session, right after "Save & Start Overlay"
+##   (RSMain._start_sources -> send_startup_report). No periodic or background
+##   uploads.
+## - "manual": the "Send diagnostics" button in the config window
+##   (RSWinConfig.send_diagnostics), allowed from config mode too.
+##
+## What is sent: only the newest log files (*.log / *.txt) from the Godot log
+## folder (debug/file_logging/log_path, user://logs) and the data folder's logs/
+## (RSSettings.get_logs_path; the same folder unless a custom data folder is
+## set), each cut to its last MAX_BYTES_PER_FILE bytes, then sanitized
+## (sanitize) and capped (MAX_CHARS_PER_FILE, MAX_TOTAL_CHARS). Never
+## settings.tres, user media, sounds or videos: other files are never opened.
+##
+## Endpoint contract (nivek adds the receiving endpoint):
+##   POST <scheme>://<relay host>/api/overlay/diagnostics
+##   (default https://peanutbudderbot.com/api/overlay/diagnostics)
+## The URL is derived from the relay URL (NIVEK_RELAY_URL / nivek_relay.env /
+## RSSettings.nivek_relay_url, as RSNivekRelay resolves it): wss -> https,
+## ws -> http, the path replaced by DIAGNOSTICS_PATH, query and user info
+## dropped (endpoint_from_relay_url), so a self-hosted relay host is respected.
+## NIVEK_DIAGNOSTICS_URL (OS env or nivek_relay.env) overrides it.
+##   Authorization: Bearer <nivek device token>   (only when one is configured,
+##     same lookup as the relay; never in the body or URL. Without a token the
+##     report is still sent and the server decides.)
+##   Content-Type: application/json
+##   {"schema": 1, "app_version": "...", "platform": "<OS.get_name()>",
+##    "engine": "<Engine version>", "sent_at": "<ISO 8601 UTC>",
+##    "trigger": "manual" | "startup",
+##    "logs": [{"name": "<file name only>", "content": "<sanitized text>"}]}
+## Any 2xx is success. Network errors are reported in status_text only (no
+## error popups); nothing here ever logs a token, secret or the request body.
+
+static var _log: TwitchLogger = TwitchLogger.new(&"RSDiagnostics")
+
+signal report_finished(ok: bool, status: String)
+
+const SCHEMA := 1
+const DEFAULT_ENDPOINT := "https://peanutbudderbot.com/api/overlay/diagnostics"
+const DIAGNOSTICS_PATH := "/api/overlay/diagnostics"
+const ENV_URL := "NIVEK_DIAGNOSTICS_URL"
+const TRIGGER_MANUAL := "manual"
+const TRIGGER_STARTUP := "startup"
+
+## Newest log files sent, at most.
+const MAX_FILES := 3
+## Bytes read from the end of each log file (older lines are dropped).
+const MAX_BYTES_PER_FILE := 64 * 1024
+## Characters kept per file after sanitizing (the tail).
+const MAX_CHARS_PER_FILE := 64 * 1024
+## Characters of log content in one report, all files together.
+const MAX_TOTAL_CHARS := 160 * 1024
+const LOG_EXTENSIONS: PackedStringArray = ["log", "txt"]
+const REQUEST_TIMEOUT_S := 20.0
+## Configured secrets and names shorter than this are not replaced verbatim
+## (replacing one or two letters everywhere would wreck the logs); the generic
+## patterns still apply to them.
+const MIN_REPLACE_LEN := 3
+## Most names collected for verbatim replacement (known chatters).
+const MAX_NAMES := 1000
+
+const STATUS_OFF := "Turn on Share diagnostics first"
+const STATUS_SENDING := "Sending..."
+const STATUS_SENT := "Sent"
+const STATUS_BUSY := "Already sending"
+
+const REDACTED := "<redacted>"
+const USER := "<user>"
+
+## Last status for the config window ("Sent", "Failed: ...", STATUS_OFF, ...).
+var status_text := ""
+## HTTP requests started (an attempt counts even if the request call failed).
+var request_attempts := 0
+## send_report calls refused because the toggle was off.
+var refused_off := 0
+## Times the startup hook ran, and whether it sent.
+var startup_runs := 0
+var startup_sent := false
+var last_trigger := ""
+
+## Tests only: replaces endpoint_url() (a local stub server).
+var endpoint_override := ""
+## Tests only: replaces log_dirs() (a scratch folder).
+var log_dirs_override: PackedStringArray = []
+
+var _http: HTTPRequest
+var _busy := false
+var _startup_done := false
+
+
+func is_enabled() -> bool:
+	return RS.settings != null and RS.settings.share_diagnostics_enabled == true
+
+
+func is_busy() -> bool:
+	return _busy
+
+
+## Called once by RSMain._start_sources when the overlay starts: sends one
+## "startup" report only if the toggle is on. Never again this session.
+func send_startup_report() -> void:
+	startup_runs += 1
+	if _startup_done:
+		return
+	_startup_done = true
+	if not is_enabled():
+		return
+	startup_sent = send_report(TRIGGER_STARTUP)
+
+
+## Sends one report now. Refused (false, nothing collected or sent) while the
+## toggle is off, while a report is in flight or without an endpoint.
+func send_report(trigger: String) -> bool:
+	if not is_enabled():
+		refused_off += 1
+		_finish(false, STATUS_OFF)
+		return false
+	if _busy:
+		_finish(false, STATUS_BUSY)
+		return false
+	var url: String = endpoint_url()
+	if url.is_empty():
+		_finish(false, "Failed: no diagnostics address")
+		return false
+	last_trigger = trigger
+	var body: String = JSON.stringify(build_payload(trigger))
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"User-Agent: RidiculousStream/%s" % _app_version(),
+	])
+	var token: String = _device_token()
+	if not token.is_empty():
+		headers.append("Authorization: Bearer %s" % token)
+	_ensure_http()
+	request_attempts += 1
+	var err: Error = _http.request(url, headers, HTTPClient.METHOD_POST, body)
+	if err != OK:
+		_finish(false, "Failed: could not start the request (%s)" % error_string(err))
+		return false
+	_busy = true
+	status_text = STATUS_SENDING
+	_log.i("Diagnostics report (%s): sending %d bytes to %s" % [trigger, body.to_utf8_buffer().size(), _url_for_log(url)])
+	return true
+
+
+func _ensure_http() -> void:
+	if _http != null:
+		return
+	_http = HTTPRequest.new()
+	_http.name = &"http"
+	_http.timeout = REQUEST_TIMEOUT_S
+	_http.request_completed.connect(_on_request_completed)
+	add_child(_http)
+
+
+func _on_request_completed(result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	_busy = false
+	if result != HTTPRequest.RESULT_SUCCESS:
+		_finish(false, "Failed: %s" % result_text(result))
+	elif code < 200 or code > 299:
+		_finish(false, "Failed: HTTP %d" % code)
+	else:
+		_finish(true, STATUS_SENT)
+
+
+func _finish(ok: bool, text: String) -> void:
+	status_text = text
+	if text != STATUS_OFF:
+		_log.i("Diagnostics report (%s): %s" % [last_trigger, text])
+	report_finished.emit(ok, text)
+
+
+static func result_text(result: int) -> String:
+	if result == HTTPRequest.RESULT_CANT_CONNECT or result == HTTPRequest.RESULT_CONNECTION_ERROR:
+		return "no connection"
+	if result == HTTPRequest.RESULT_CANT_RESOLVE:
+		return "server not found"
+	if result == HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR:
+		return "secure connection failed"
+	if result == HTTPRequest.RESULT_TIMEOUT:
+		return "timed out"
+	if result == HTTPRequest.RESULT_NO_RESPONSE:
+		return "no response"
+	return "network error %d" % result
+
+
+## Scheme, host and port only (the URL never holds a secret, but keep logs short).
+static func _url_for_log(url: String) -> String:
+	var i: int = url.find("://")
+	if i < 0:
+		return url
+	var rest: String = url.substr(i + 3)
+	var slash: int = rest.find("/")
+	return url.substr(0, i + 3) + (rest if slash < 0 else rest.substr(0, slash))
+
+
+#region Payload
+func build_payload(trigger: String) -> Dictionary:
+	return {
+		"schema": SCHEMA,
+		"app_version": _app_version(),
+		"platform": OS.get_name(),
+		"engine": str(Engine.get_version_info().get("string", "")),
+		"sent_at": Time.get_datetime_string_from_system(true) + "Z",
+		"trigger": trigger,
+		"logs": collect_logs(),
+	}
+
+
+static func _app_version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version", ""))
+
+
+## [{"name", "content"}], newest file first, sanitized and capped.
+func collect_logs() -> Array[Dictionary]:
+	var secrets: PackedStringArray = collect_secrets()
+	var names: PackedStringArray = collect_names()
+	var out: Array[Dictionary] = []
+	var total: int = 0
+	for path: String in log_files():
+		if total >= MAX_TOTAL_CHARS:
+			break
+		var text: String = sanitize(read_tail(path, MAX_BYTES_PER_FILE), secrets, names)
+		var room: int = mini(MAX_CHARS_PER_FILE, MAX_TOTAL_CHARS - total)
+		if text.length() > room:
+			text = text.substr(text.length() - room)
+		total += text.length()
+		out.append({"name": sanitize(path.get_file(), secrets, names), "content": text})
+	return out
+
+
+## Folders searched for log files (absolute paths, no duplicates).
+func log_dirs() -> PackedStringArray:
+	if not log_dirs_override.is_empty():
+		return log_dirs_override
+	var out := PackedStringArray()
+	var godot_log: String = str(ProjectSettings.get_setting("debug/file_logging/log_path", "user://logs/godot.log"))
+	for d: String in [ProjectSettings.globalize_path(godot_log.get_base_dir()), ProjectSettings.globalize_path(RSSettings.get_logs_path())]:
+		var n: String = d.replace("\\", "/").trim_suffix("/")
+		if not n.is_empty() and not out.has(n):
+			out.append(n)
+	return out
+
+
+## Up to MAX_FILES log files (LOG_EXTENSIONS only), newest first.
+func log_files() -> PackedStringArray:
+	var found: Array = []
+	var seen: Dictionary = {}
+	for dir_path: String in log_dirs():
+		if not DirAccess.dir_exists_absolute(dir_path):
+			continue
+		var dir := DirAccess.open(dir_path)
+		if dir == null:
+			continue
+		for f: String in dir.get_files():
+			if not is_log_file_name(f):
+				continue
+			var p: String = dir_path.path_join(f)
+			if seen.has(p):
+				continue
+			seen[p] = true
+			found.append([FileAccess.get_modified_time(p), p])
+	found.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	var out := PackedStringArray()
+	for item: Array in found:
+		if out.size() >= MAX_FILES:
+			break
+		out.append(item[1])
+	return out
+
+
+## Only plain log files: never settings, media or anything else.
+static func is_log_file_name(file_name: String) -> bool:
+	var lower: String = file_name.to_lower()
+	if not LOG_EXTENSIONS.has(lower.get_extension()):
+		return false
+	return not lower.contains("settings") and not lower.contains("token") and not lower.contains("auth")
+
+
+## The last `max_bytes` bytes of the file as text, starting at a line start
+## (so a cut never splits a UTF-8 character). "" if it can't be read.
+static func read_tail(path: String, max_bytes: int) -> String:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var length: int = f.get_length()
+	var cut: bool = length > max_bytes
+	if cut:
+		f.seek(length - max_bytes)
+	var buf: PackedByteArray = f.get_buffer(mini(length, max_bytes))
+	f.close()
+	if cut:
+		var nl: int = buf.find(10)
+		buf = buf.slice(nl + 1) if nl >= 0 else PackedByteArray()
+	return buf.get_string_from_utf8()
+#endregion
+
+
+#region Secrets and names (verbatim replacement)
+## Every configured secret value: the nivek device token (env, nivek_relay.env
+## and settings, whichever are set), the Twitch client secret and client ID,
+## the Twitch OAuth access/refresh tokens in memory, the OBS password.
+func collect_secrets() -> PackedStringArray:
+	var out := PackedStringArray()
+	var s: RSSettings = RS.settings
+	if s != null:
+		for v: String in [s.nivek_device_token, s.client_secret, s.client_id, s.obs_websocket_password]:
+			_add_value(out, v)
+	_add_value(out, OS.get_environment("NIVEK_DEVICE_TOKEN"))
+	_add_value(out, _device_token())
+	if is_instance_valid(RS.nivek_relay):
+		_add_value(out, RS.nivek_relay.env_value("NIVEK_DEVICE_TOKEN"))
+	# The OAuth tokens Twitcher holds in memory (read, never logged).
+	var auth: Variant = RS.twitcher.get(&"auth") if is_instance_valid(RS.twitcher) else null
+	var token: Variant = (auth as Object).get(&"token") if auth is Object and is_instance_valid(auth) else null
+	if token is Object and is_instance_valid(token):
+		for field: StringName in [&"_access_token", &"_refresh_token"]:
+			var v: Variant = (token as Object).get(field)
+			if v is String:
+				_add_value(out, v)
+	return out
+
+
+## Names that identify the streamer or viewers: the broadcaster name and ID,
+## every known chatter (RSUserMng, and the user files in the users folder,
+## named <id>_<login>.json), the OS account name.
+func collect_names() -> PackedStringArray:
+	var out := PackedStringArray()
+	var s: RSSettings = RS.settings
+	if s != null:
+		_add_value(out, s.broadcaster_name)
+		_add_value(out, s.broadcaster_id)
+	for env_key: String in ["USERNAME", "USER", "LOGNAME"]:
+		_add_value(out, OS.get_environment(env_key))
+	for env_key: String in ["HOME", "USERPROFILE"]:
+		var home: String = OS.get_environment(env_key).replace("\\", "/").trim_suffix("/")
+		if not home.is_empty():
+			_add_value(out, home.get_file())
+	if is_instance_valid(RS.user_mng):
+		for n: Variant in RS.user_mng.username_to_user_id.keys():
+			_add_value(out, str(n))
+		for u: Variant in RS.user_mng.known.values():
+			if u is RSUser and is_instance_valid(u):
+				_add_value(out, (u as RSUser).username)
+				_add_value(out, (u as RSUser).display_name)
+	var users_path: String = RSSettings.get_users_path()
+	var users_dir: DirAccess = DirAccess.open(users_path) if DirAccess.dir_exists_absolute(users_path) else null
+	if users_dir != null:
+		for f: String in users_dir.get_files():
+			if out.size() >= MAX_NAMES:
+				break
+			var base: String = f.get_basename()
+			var us: int = base.find("_")
+			if f.get_extension().to_lower() == "json" and us > 0:
+				_add_value(out, base.substr(us + 1))
+	return out
+
+
+static func _add_value(out: PackedStringArray, v: String) -> void:
+	var t: String = v.strip_edges()
+	if t.length() >= MIN_REPLACE_LEN and not out.has(t) and out.size() < MAX_NAMES:
+		out.append(t)
+
+
+## The device token the relay uses (env NIVEK_DEVICE_TOKEN, nivek_relay.env,
+## settings). Only for the Authorization header; never logged.
+func _device_token() -> String:
+	if is_instance_valid(RS.nivek_relay):
+		return RS.nivek_relay.device_token()
+	var v: String = OS.get_environment("NIVEK_DEVICE_TOKEN").strip_edges()
+	if not v.is_empty():
+		return v
+	return RS.settings.nivek_device_token.strip_edges() if RS.settings != null else ""
+#endregion
+
+
+#region Endpoint
+## endpoint_override (tests), else NIVEK_DIAGNOSTICS_URL (OS env or
+## nivek_relay.env), else derived from the relay URL.
+func endpoint_url() -> String:
+	if not endpoint_override.is_empty():
+		return endpoint_override
+	var env_url: String = _env(ENV_URL)
+	if not env_url.is_empty():
+		return env_url
+	var relay_url: String = ""
+	if is_instance_valid(RS.nivek_relay):
+		relay_url = RS.nivek_relay.relay_url()
+	elif RS.settings != null:
+		relay_url = OS.get_environment("NIVEK_RELAY_URL").strip_edges()
+		if relay_url.is_empty():
+			relay_url = RS.settings.nivek_relay_url.strip_edges()
+	return endpoint_from_relay_url(relay_url)
+
+
+func _env(key: String) -> String:
+	if is_instance_valid(RS.nivek_relay):
+		return RS.nivek_relay.env_value(key)
+	return OS.get_environment(key).strip_edges()
+
+
+## The diagnostics URL for a relay URL: wss -> https, ws -> http (http/https
+## kept, no scheme = https), same host and port, path DIAGNOSTICS_PATH, no
+## query, fragment or user info. Blank relay URL: DEFAULT_ENDPOINT. Any other
+## scheme or no host: "" (nothing is sent).
+static func endpoint_from_relay_url(relay_url: String) -> String:
+	var u: String = relay_url.strip_edges()
+	if u.is_empty():
+		return DEFAULT_ENDPOINT
+	var scheme: String = "https"
+	var rest: String = u
+	var sep: int = u.find("://")
+	if sep >= 0:
+		var given: String = u.substr(0, sep).to_lower()
+		rest = u.substr(sep + 3)
+		match given:
+			"wss", "https":
+				scheme = "https"
+			"ws", "http":
+				scheme = "http"
+			_:
+				return ""
+	var end: int = rest.length()
+	for ch: String in ["/", "?", "#"]:
+		var i: int = rest.find(ch)
+		if i >= 0 and i < end:
+			end = i
+	var authority: String = rest.substr(0, end)
+	var at: int = authority.rfind("@")
+	if at >= 0:
+		authority = authority.substr(at + 1)
+	if authority.is_empty() or authority.begins_with(":"):
+		return ""
+	return "%s://%s%s" % [scheme, authority, DIAGNOSTICS_PATH]
+#endregion
+
+
+#region Sanitizer
+# Generic patterns, applied after the verbatim replacements. Each is
+# [pattern, replacement]; ${1} etc. are the pattern's groups. Over-redacting is
+# fine: a log that leaks nothing matters more than a readable one.
+const _SECRET_KEY := r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|pwd|oauth|authorization|auth[_-]?key|bearer|api[_-]?key|apikey|cookie|session[_-]?id|signature|salt|challenge|credential|private[_-]?key)"
+const _NAME_KEY := r"(?:user|login|name|broadcaster|chatter|channel|nick|viewer|display|message|text|input|email|from_|to_)"
+const _VALUE := r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"',;&}\]]+)"
+static var _rules: Array = []
+static var _re_ansi: RegEx
+static var _re_long: RegEx
+static var _re_digit: RegEx
+static var _re_letter: RegEx
+
+
+static func _compile() -> void:
+	if not _rules.is_empty():
+		return
+	var specs: Array = [
+		# Whole Authorization header values (any scheme, to the end of the line).
+		[r"(?i)(authorization\"?\s*[:=]\s*)\"?[^\r\n\"]*\"?", "${1}" + REDACTED],
+		# IRC / Twitch chat tokens.
+		[r"(?i)\boauth:[^\s\"',;&]+", "oauth:" + REDACTED],
+		[r"\bPASS\s+\S+", "PASS " + REDACTED],
+		[r"(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/]+=*", "${1} " + REDACTED],
+		# URL user info and secret query parameters.
+		[r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s:@\"']+:[^/\s@\"']+@", "${1}" + REDACTED + "@"],
+		[r"(?i)([?&#;](?:code|state|access_token|refresh_token|id_token|token|client_secret|client_id|password|key|sig|signature|login|user|channel)=)[^&#\s\"']+", "${1}" + REDACTED],
+		# JSON / Godot dictionary string values: "key": "value".
+		[r"(?i)(\"[^\"\\\r\n]*" + _SECRET_KEY + r"[^\"\\\r\n]*\"\s*:\s*)\"(?:[^\"\\\r\n]|\\.)*\"", "${1}\"" + REDACTED + "\""],
+		[r"(?i)(\"[^\"\\\r\n]*" + _NAME_KEY + r"[^\"\\\r\n]*\"\s*:\s*)\"(?:[^\"\\\r\n]|\\.)*\"", "${1}\"" + USER + "\""],
+		# key=value / key: value.
+		[r"(?i)\b([\w.\-]*" + _SECRET_KEY + r"[\w.\-]*)(\s*[=:]\s*)" + _VALUE, "${1}${2}" + REDACTED],
+		[r"(?i)\b((?:user(?:name|_name|_login|_id)?|login|display_name|broadcaster\w*|chatter\w*|channel|nick|viewer|from_broadcaster\w*|to_broadcaster\w*))(\s*[=:]\s*)" + _VALUE, "${1}${2}" + USER],
+		# Chat and IRC lines: keep the verb, drop who and what.
+		# IRC verbs are upper case (case-sensitive, so ordinary words survive).
+		[r"(?m)^(.*?\b(?:PRIVMSG|WHISPER|JOIN|PART|NOTICE|USERNOTICE)\b).*$", "${1} " + REDACTED],
+		[r":[^\s!:]+![^\s@]+@\S+", ":" + USER],
+		# E-mail addresses and JSON Web Tokens.
+		[r"[\w.+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+", REDACTED],
+		[r"\beyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*", REDACTED],
+		# RSVetting lines name the chatter and quote their message.
+		[r"(?im)^(.*?RSVetting.*?\b(?:autoaccepted\.?|blocked|impersonate (?:allowed|blocked)[^.\r\n]*\.))\s.*$", "${1} " + REDACTED],
+		# Names in this app's own log lines.
+		[r"(?i)(channel points redeemed\.?\s+)\S+", "${1}" + USER],
+		[r"(?i)(identity\s*->\s*)[^\r\n(]+", "${1}" + USER + " "],
+		[r"(?i)(\bchat of\s+)[^\r\n(]+", "${1}" + USER + " "],
+		[r"(?i)\b(from|by)\s+@?[A-Za-z0-9_]{3,25}\b", "${1} " + USER],
+		# @mentions (not the "@host" of a URL or address).
+		[r"(?<![^\s(\[,;:'\"])@[A-Za-z0-9_]{3,25}\b(?![.\-])", "@" + USER],
+		# Home folders: C:\Users\<name>, /home/<name>, /Users/<name>.
+		[r"(?i)\b([A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)[^\\/\r\n\"'<>|:*?]+", "${1}" + USER],
+		[r"(/(?:home|Users)/)[^/\s\"':]+", "${1}" + USER],
+	]
+	for spec: Array in specs:
+		var re := RegEx.new()
+		if re.compile(spec[0]) == OK:
+			_rules.append([re, spec[1]])
+		else:
+			push_error("RSDiagnostics: bad sanitizer pattern %d" % _rules.size())
+	_re_ansi = RegEx.create_from_string("\u001b\\[[0-9;?]*[A-Za-z]")
+	_re_long = RegEx.create_from_string(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{24,}(?![A-Za-z0-9_\-])")
+	_re_digit = RegEx.create_from_string("[0-9]")
+	_re_letter = RegEx.create_from_string("[A-Za-z]")
+
+
+## `text` with every value in `secrets` and `names` replaced (case-insensitive,
+## longest first), then the generic patterns above, then long token-like runs
+## (24+ letters/digits/_/- with both a letter and a digit) replaced.
+static func sanitize(text: String, secrets: PackedStringArray = [], names: PackedStringArray = []) -> String:
+	_compile()
+	var t: String = _re_ansi.sub(text, "", true)
+	var values: Array = []
+	for v: String in secrets:
+		if v.strip_edges().length() >= MIN_REPLACE_LEN:
+			values.append([v.strip_edges(), REDACTED])
+	for v: String in names:
+		if v.strip_edges().length() >= MIN_REPLACE_LEN:
+			values.append([v.strip_edges(), USER])
+	values.sort_custom(func(a: Array, b: Array) -> bool: return (a[0] as String).length() > (b[0] as String).length())
+	for pair: Array in values:
+		t = t.replacen(pair[0], pair[1])
+	for rule: Array in _rules:
+		t = (rule[0] as RegEx).sub(t, rule[1], true)
+	return _redact_long_tokens(t)
+
+
+static func _redact_long_tokens(text: String) -> String:
+	var out: String = ""
+	var last: int = 0
+	for m: RegExMatch in _re_long.search_all(text):
+		var s: String = m.get_string()
+		if _re_digit.search(s) != null and _re_letter.search(s) != null:
+			out += text.substr(last, m.get_start() - last) + REDACTED
+			last = m.get_end()
+	return out + text.substr(last)
+#endregion
