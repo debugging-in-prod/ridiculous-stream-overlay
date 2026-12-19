@@ -501,6 +501,10 @@ func _run() -> void:
 	# It restores RS.settings and RS.custom_media, so the M5 Task 1 checks below
 	# still see the defaults.
 	await _test_config_custom_media_drawer()
+	# The five tabs: every tab shown and every drawer toggled on the shown
+	# window, one setting per tab persisted, the preview timer cancelled on
+	# hide; before config_shown_once, which then covers all of it.
+	await _test_config_tabs()
 	# After the Twitch button and Discord field checks, so it also covers their
 	# connect results and edits: the shown window must not have been resized at all.
 	_test_config_shown_once()
@@ -721,13 +725,12 @@ func _test_config_window() -> void:
 ## disk: the new value next to the other saved values), blank is saved as blank,
 ## an unsaved edit is dropped by discard_unsaved (X while running) and taken by
 ## the primary button's save (save_and_start's _take_discord_url). The field
-## shares the gc_fields grid with the device token (its caption sits left of
-## the token field instead of on its own line). The window never changes size
-## while any of this happens (same size, same natural_height, no recorded shown
-## resize; config_shown_once checks the whole run too), and the grid's minimum
-## width fits the window. Detail prints the grid height against the old layout
-## (token caption line + separation + token field), i.e. what the field cost in
-## window height at creation.
+## sits in the two-column gc_media_fields grid on the Media & Chat tab (caption
+## "Discord invite" left of it); the device token keeps its own gc_fields grid
+## on the Start tab. The window never changes size while any of this happens
+## (same size, same natural_height, no recorded shown resize; config_shown_once
+## checks the whole run too), and the grids' minimum width fits the window.
+## Detail prints the grid height.
 func _test_discord_url_config() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
@@ -740,15 +743,16 @@ func _test_discord_url_config() -> void:
 	var shown: bool = wc.visible
 	var default_ok: bool = s.discord_url == RSSettings.DISCORD_URL_DEFAULT \
 		and wc.ln_discord_url.text == RSSettings.DISCORD_URL_DEFAULT
-	# Layout: both fields in the two-column grid, no caption line of their own.
-	var gc := wc.get_node_or_null(^"pnl_config/scr/mrg/vb/gc_fields") as GridContainer
-	var vb := wc.lb_twitch_login.get_parent() as Container
-	var in_grid: bool = gc != null and gc.columns == 2 and gc.get_parent() == vb \
-		and wc.ln_discord_url.get_parent() == gc and wc.ln_device_token.get_parent() == gc \
-		and gc.get_child(1) == wc.ln_device_token and gc.get_child(3) == wc.ln_discord_url
-	var cap_h: float = (gc.get_child(0) as Control).get_combined_minimum_size().y if in_grid else -1.0
-	var tok_h: float = wc.ln_device_token.get_combined_minimum_size().y
-	var old_h: float = cap_h + vb.get_theme_constant(&"separation") + tok_h
+	# Layout: each field in a two-column grid (caption to its left): the
+	# Discord invite on the Media & Chat tab, the device token on the Start tab.
+	var gc := wc.gc_media_fields
+	var gc_tok := wc.vb_start.get_node_or_null(^"gc_fields") as GridContainer
+	var in_grid: bool = gc != null and gc.columns == 2 and gc.get_parent() == wc.vb_media \
+		and wc.ln_discord_url.get_parent() == gc and gc.get_child(1) == wc.ln_discord_url \
+		and gc_tok != null and gc_tok.columns == 2 and wc.ln_device_token.get_parent() == gc_tok \
+		and gc_tok.get_child(1) == wc.ln_device_token \
+		and wc.tab_index_of(wc.ln_discord_url) == RSWinConfig.TAB_MEDIA \
+		and wc.tab_index_of(wc.ln_device_token) == RSWinConfig.TAB_START
 	var grid_h: float = gc.get_combined_minimum_size().y if gc != null else -1.0
 	var fits_w: bool = wc.content_min_width() <= wc.scroll_viewport_width()
 
@@ -788,9 +792,9 @@ func _test_discord_url_config() -> void:
 		and _config_resized_shown.size() == resizes0
 	_report("discord_url_config", shown and default_ok and in_grid and fits_w and saved_ok and blank_ok \
 			and discard_ok and take_ok and restored and same_size,
-		"shown=%s default=%s in_grid=%s fits_width=%s saved_trimmed+others_kept=%s blank_saved=%s discard=%s take=%s restored=%s same_size=%s(%s -> %s natural %d -> %d shown_resizes +%d) grid_h=%.2f old_caption_layout_h=%.2f" % [
+		"shown=%s default=%s in_grid=%s fits_width=%s saved_trimmed+others_kept=%s blank_saved=%s discard=%s take=%s restored=%s same_size=%s(%s -> %s natural %d -> %d shown_resizes +%d) grid_h=%.2f" % [
 		shown, default_ok, in_grid, fits_w, saved_ok, blank_ok, discard_ok, take_ok, restored, same_size,
-		size0, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0, grid_h, old_h])
+		size0, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0, grid_h])
 
 
 ## A settings.tres written before discord_url existed (no key for it) loads with
@@ -878,12 +882,14 @@ func _test_effects_volume_config() -> void:
 
 	# The row: caption "Effects volume", the slider, the readout.
 	var sl: HSlider = wc.sl_effects_volume
-	var vb := wc.lb_twitch_login.get_parent() as Container
-	var row := wc.get_node_or_null(^"pnl_config/scr/mrg/vb/hb_effects_volume") as HBoxContainer
+	# The row is on the Start tab (shown at launch).
+	var vb: Container = wc.vb_start
+	var row := wc.get_node_or_null(^"pnl_config/scr/mrg/vb/tabs/tab_start/vb_start/hb_effects_volume") as HBoxContainer
 	var caption: Label = null
 	if row != null:
 		caption = row.get_node_or_null(^"lb_effects_volume") as Label
 	var ui_ok: bool = sl != null and row != null and row.get_parent() == vb and row.is_visible_in_tree() \
+		and wc.current_tab_index() == RSWinConfig.TAB_START \
 		and sl.get_parent() == row and caption != null and caption.text == "Effects volume" \
 		and caption.text == RSWinConfig.EFFECTS_VOLUME_LABEL and wc.lb_effects_volume_value.get_parent() == row \
 		and is_equal_approx(sl.min_value, 0.0) and is_equal_approx(sl.max_value, 100.0) and is_equal_approx(sl.step, 1.0)
@@ -2152,8 +2158,9 @@ func _test_settings_obs_port_invalid() -> void:
 
 ## Turn Stream Off controls in the config window, on the shown window before
 ## Start: the Power-up toggle exists and is off (RSSettings default false), the
-## retired "Shut down stream" reward toggle is gone, the OBS
-## WebSocket drawer is collapsed by default, its password field is secret, and
+## retired "Shut down stream" reward toggle is gone, the toggle is on the
+## Interactions tab and the OBS WebSocket drawer on the Advanced tab, the drawer
+## is collapsed by default, its password field is secret, and
 ## opening then closing the drawer (as a click does: btn_obs_drawer toggled)
 ## never changes the window size or natural_height and records no shown resize
 ## (config_shown_once covers the whole run too). Open, the rows still fit the
@@ -2179,11 +2186,16 @@ func _test_config_obs_drawer() -> void:
 	var collapsed: bool = not wc.is_obs_drawer_open() and not wc.gc_obs.visible \
 		and not wc.btn_obs_drawer.button_pressed and wc.btn_obs_drawer.toggle_mode
 	var secret: bool = wc.ln_obs_password.secret == true
+	var tabs_ok: bool = wc.tab_index_of(wc.ck_turn_stream_off_power_up) == RSWinConfig.TAB_INTERACTIONS \
+		and wc.tab_index_of(wc.btn_obs_drawer) == RSWinConfig.TAB_ADVANCED \
+		and wc.tab_index_of(wc.gc_obs) == RSWinConfig.TAB_ADVANCED
 	var size0: Vector2i = wc.size
 	var natural0: int = wc.natural_height
 	var resizes0: int = _config_resized_shown.size()
 
-	# Click: open.
+	# Advanced tab (a click on it), then click: open.
+	wc.select_tab(RSWinConfig.TAB_ADVANCED)
+	await _physics_frames(2)
 	wc.btn_obs_drawer.button_pressed = true
 	await _physics_frames(3)
 	await get_tree().process_frame
@@ -2197,12 +2209,14 @@ func _test_config_obs_drawer() -> void:
 	await _physics_frames(3)
 	await get_tree().process_frame
 	var closed: bool = not wc.is_obs_drawer_open() and not wc.gc_obs.visible
+	wc.select_tab(RSWinConfig.TAB_START)
+	await _physics_frames(2)
 	var same_size: bool = size_open == size0 and wc.size == size0 and wc.natural_height == natural0 \
 		and _config_resized_shown.size() == resizes0
-	_report("config_obs_drawer", shown and defaults_off and collapsed and secret and opened and secret_open \
+	_report("config_obs_drawer", shown and defaults_off and tabs_ok and collapsed and secret and opened and secret_open \
 			and fits_w and closed and same_size,
-		"shown=%s toggles_default_off=%s collapsed_by_default=%s password_secret=%s opened=%s fits_width=%s closed=%s same_size=%s(%s open %s closed %s natural %d -> %d shown_resizes +%d)" % [
-		shown, defaults_off, collapsed, secret and secret_open, opened, fits_w, closed, same_size,
+		"shown=%s toggles_default_off=%s tabs(interactions/advanced)=%s collapsed_by_default=%s password_secret=%s opened=%s fits_width=%s closed=%s same_size=%s(%s open %s closed %s natural %d -> %d shown_resizes +%d)" % [
+		shown, defaults_off, tabs_ok, collapsed, secret and secret_open, opened, fits_w, closed, same_size,
 		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
 
 
@@ -2997,16 +3011,255 @@ func _settings_snapshot_differs(a: Dictionary, b: Dictionary) -> PackedStringArr
 	return out
 
 
-## Settings warning band (bug: an empty band above "Twitch chat:"). Clean data
+## Rects of the config window's Controls outside the tab pages (panel, scroll,
+## margin, outer box, TabContainer, footer separator, primary button) plus the
+## shown page's rect: what a tab switch or a drawer must never move.
+func _tabs_outside_rects(wc: RSWinConfig) -> Dictionary:
+	var out := {"window": Rect2(Vector2.ZERO, Vector2(wc.size))}
+	var vb := wc.tabs.get_parent() as Control
+	var nodes: Array[Control] = [wc.get_node(^"pnl_config") as Control, wc.scr_config, vb.get_parent() as Control, vb]
+	for c: Node in vb.get_children():
+		if c is Control:
+			nodes.append(c as Control)
+	for c: Control in nodes:
+		out[str(wc.get_path_to(c))] = Rect2(c.global_position, c.size)
+	var page := wc.tabs.get_current_tab_control()
+	if page != null:
+		out["current_page"] = Rect2(page.global_position, page.size)
+	return out
+
+
+## The tabbed config window, on the shown window before Start (first launch):
+## - exactly five tabs, titled RSWinConfig.TAB_TITLES ("Start", "Widgets &
+##   Banners", "Media & Chat", "Interactions", "Advanced"), Start selected at
+##   launch, every title uncut (clip_tabs off, the tab bar fits the window);
+## - every control on its tab (Twitch credentials drawer with the channel,
+##   Connect, device token, chat / names / alerts toggles and Effects volume on
+##   Start; slots, roulette, thanks banner rows and goal bar / unlock rows on
+##   Widgets & Banners; Discord invite and the custom media drawer on Media &
+##   Chat; the Turn Stream Off Power-up with its note and Kevin channel extras
+##   on Interactions; the OBS WebSocket drawer and Toggle Debug View on
+##   Advanced); the primary button is outside the tabs;
+## - the window height is natural_height: CONFIG_WINDOW_HEIGHT or the tallest
+##   tab with every drawer collapsed, at most CONFIG_WINDOW_MAX_HEIGHT (about
+##   half the old ~1094 px single page);
+## - showing each tab in turn (as a click does): the page shows with no
+##   vertical scrollbar and its rows fit (no tab scrolls with its drawers
+##   collapsed), the primary button is visible, and nothing outside the pages
+##   moves; opening and closing the Start tab's credentials drawer, the Media &
+##   Chat tab's custom media drawer and the Advanced tab's OBS drawer moves
+##   nothing outside the page either; the window size and natural_height never
+##   change and no shown resize is recorded (config_shown_once covers the
+##   whole run too);
+## - one setting per tab changed through its own control (names on screen,
+##   slot machine widget, Discord invite, Turn Stream Off Power-up, OBS host)
+##   is in RS.settings and in settings.tres re-read from disk with every other
+##   stored setting unchanged; the Power-up toggled on before Start opens no
+##   OBS connection; all restored afterwards (settings.tres back as it was);
+## - a keyboard change of the Effects volume starts the 0.35 s preview timer;
+##   hiding the window cancels it and no preview plays after the settle time.
+func _test_config_tabs() -> void:
+	_begin()
+	const NAME := "config_tabs"
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	await _physics_frames(2)
+	var bad: PackedStringArray = []
+	var shown: bool = wc.visible and not RS.overlay_active
+	var tabs: TabContainer = wc.tabs
+	var titles: PackedStringArray = []
+	for i: int in tabs.get_tab_count():
+		titles.append(tabs.get_tab_title(i))
+	var want_titles := PackedStringArray(RSWinConfig.TAB_TITLES)
+	var titles_ok: bool = tabs.get_tab_count() == 5 and titles == want_titles \
+		and want_titles == PackedStringArray(["Start", "Widgets & Banners", "Media & Chat", "Interactions", "Advanced"])
+	if not titles_ok:
+		bad.append("titles %s" % [titles])
+	if wc.current_tab_index() != RSWinConfig.TAB_START:
+		bad.append("tab at launch %d, not Start" % wc.current_tab_index())
+	var bar_ok: bool = not tabs.clip_tabs and tabs.use_hidden_tabs_for_min_size \
+		and wc.content_min_width() <= wc.scroll_viewport_width() and not wc.scr_config.get_h_scroll_bar().visible
+	if not bar_ok:
+		bad.append("tab bar doesn't fit: clip_tabs=%s min_w %.1f view_w %.1f" % [tabs.clip_tabs, wc.content_min_width(), wc.scroll_viewport_width()])
+
+	# --- every control on its tab ---
+	var btn_debug: Node = wc.vb_advanced.get_node_or_null(^"btn_debug")
+	var expect := {
+		RSWinConfig.TAB_START: [wc.btn_twitch_credentials_drawer, wc.gc_twitch_credentials, wc.ln_twitch_client_id,
+			wc.ln_twitch_client_secret, wc.ln_twitch_redirect_url, wc.lb_twitch_login, wc.btn_connect_twitch,
+			wc.ln_device_token, wc.ck_chat_notifications, wc.ck_names_on_screen, wc.ck_event_alerts, wc.sl_effects_volume],
+		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_roulette_widget, wc.ck_thanks, wc.opt_thanks_position,
+			wc.btn_thanks_preview, wc.sp_thanks_duration, wc.sp_thanks_min_bits, wc.ck_goal_bar, wc.opt_goal_bar_position,
+			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks],
+		RSWinConfig.TAB_MEDIA: [wc.ln_discord_url, wc.btn_custom_media_drawer, wc.vb_custom_media, wc.ck_custom_media_agree],
+		RSWinConfig.TAB_INTERACTIONS: [wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note, wc.ck_kevin_channel_extras],
+		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer, wc.gc_obs, wc.ln_obs_host, wc.ln_obs_port, wc.ln_obs_password, btn_debug],
+	}
+	var placed_ok := true
+	for t: int in expect:
+		for n: Variant in expect[t]:
+			if n == null or not (n is Node):
+				placed_ok = false
+				bad.append("tab %d: control missing" % t)
+			elif wc.tab_index_of(n) != t:
+				placed_ok = false
+				bad.append("%s on tab %d, want %d" % [(n as Node).name, wc.tab_index_of(n), t])
+	if wc.tab_index_of(wc.btn_primary) != -1 or wc.btn_primary.get_parent() != tabs.get_parent():
+		placed_ok = false
+		bad.append("primary button not pinned outside the tabs")
+	if wc.lb_turn_stream_off_note != null and not wc.lb_turn_stream_off_note.text.contains("Advanced"):
+		placed_ok = false
+		bad.append("Turn Stream Off note doesn't point to Advanced")
+
+	# --- fixed height ---
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+	var needs: PackedStringArray = []
+	for i: int in tabs.get_tab_count():
+		needs.append("%s=%.0f" % [titles[i] if i < titles.size() else str(i), wc.tab_page_needed_height(i)])
+	var height_ok: bool = natural0 >= RSWinConfig.CONFIG_WINDOW_HEIGHT and natural0 <= RSWinConfig.CONFIG_WINDOW_MAX_HEIGHT
+	if not height_ok:
+		bad.append("natural_height %d outside %d..%d" % [natural0, RSWinConfig.CONFIG_WINDOW_HEIGHT, RSWinConfig.CONFIG_WINDOW_MAX_HEIGHT])
+
+	# --- every tab shown, every drawer toggled ---
+	var outside0 := _tabs_outside_rects(wc)
+	var drawers := {
+		RSWinConfig.TAB_START: wc.btn_twitch_credentials_drawer,
+		RSWinConfig.TAB_MEDIA: wc.btn_custom_media_drawer,
+		RSWinConfig.TAB_ADVANCED: wc.btn_obs_drawer,
+	}
+	var visited: PackedStringArray = []
+	for i: int in [1, 2, 3, 4, 0, 4, 2, 0]:
+		wc.select_tab(i)
+		await _physics_frames(2)
+		await get_tree().process_frame
+		var page := tabs.get_tab_control(i) as ScrollContainer
+		var vbar_shown: bool = page.get_v_scroll_bar().visible
+		var fits: bool = wc.tab_page_needed_height(i) <= page.size.y + 0.5
+		var primary_ok: bool = wc.btn_primary.is_visible_in_tree()
+		var moved := _rects_problem(outside0, _tabs_outside_rects(wc))
+		if not page.is_visible_in_tree() or vbar_shown or not fits or not primary_ok or not moved.is_empty() or wc.size != size0:
+			bad.append("tab %d: visible=%s vbar=%s fits=%s(need %.1f page %.1f) primary_visible=%s moved='%s' size %s" % [
+				i, page.is_visible_in_tree(), vbar_shown, fits, wc.tab_page_needed_height(i), page.size.y, primary_ok, moved, wc.size])
+		visited.append(str(i))
+		if drawers.has(i) and not visited.slice(0, visited.size() - 1).has(str(i)):
+			var d: Button = drawers[i]
+			d.button_pressed = true
+			await _physics_frames(3)
+			await get_tree().process_frame
+			var moved_open := _rects_problem(outside0, _tabs_outside_rects(wc))
+			var size_open: Vector2i = wc.size
+			d.button_pressed = false
+			await _physics_frames(3)
+			await get_tree().process_frame
+			var moved_closed := _rects_problem(outside0, _tabs_outside_rects(wc))
+			if not moved_open.is_empty() or not moved_closed.is_empty() or size_open != size0 or wc.size != size0 \
+					or page.get_v_scroll_bar().visible:
+				bad.append("tab %d drawer: moved_open='%s' moved_closed='%s' size %s/%s vbar_after_close=%s" % [
+					i, moved_open, moved_closed, size_open, wc.size, page.get_v_scroll_bar().visible])
+	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
+	if not same_size:
+		bad.append("window %s -> %s natural %d -> %d shown_resizes +%d" % [size0, wc.size, natural0, wc.natural_height,
+			_config_resized_shown.size() - resizes0])
+
+	# --- one setting per tab persists ---
+	var path := RSSettings.get_settings_filepath()
+	RS.save_settings()
+	var base := _settings_storage_snapshot(_reload_settings(path))
+	var names0: bool = s.names_on_screen_enabled
+	var slots0: bool = s.slots_widget_enabled
+	var discord0: String = s.discord_url
+	var tso0: bool = s.turn_stream_off_power_up_enabled
+	var host0: String = s.obs_websocket_url
+	const DISCORD := "https://discord.gg/smokeTabs"
+	const HOST := "127.0.0.2"
+	wc.select_tab(RSWinConfig.TAB_START)
+	wc.ck_names_on_screen.button_pressed = not names0
+	wc.select_tab(RSWinConfig.TAB_WIDGETS)
+	wc.ck_slots_widget.button_pressed = not slots0
+	wc.select_tab(RSWinConfig.TAB_MEDIA)
+	wc.ln_discord_url.text = DISCORD
+	wc.ln_discord_url.text_submitted.emit(DISCORD)
+	wc.select_tab(RSWinConfig.TAB_INTERACTIONS)
+	wc.ck_turn_stream_off_power_up.button_pressed = true
+	wc.select_tab(RSWinConfig.TAB_ADVANCED)
+	wc.ln_obs_host.text = HOST
+	wc.ln_obs_host.text_submitted.emit(HOST)
+	await _physics_frames(2)
+	var no_obs: bool = RS.no_obs_ws._ws == null and not RS.overlay_active
+	RS._flush_settings_save()
+	var disk := _reload_settings(path)
+	var mem_ok: bool = s.names_on_screen_enabled == (not names0) and s.slots_widget_enabled == (not slots0) \
+		and s.discord_url == DISCORD and s.turn_stream_off_power_up_enabled and s.obs_websocket_url == HOST
+	var disk_ok: bool = disk != null and disk.names_on_screen_enabled == (not names0) and disk.slots_widget_enabled == (not slots0) \
+		and disk.discord_url == DISCORD and disk.turn_stream_off_power_up_enabled and disk.obs_websocket_url == HOST
+	var changed_keys := ["names_on_screen_enabled", "slots_widget_enabled", "discord_url", "turn_stream_off_power_up_enabled", "obs_websocket_url"]
+	var others: PackedStringArray = []
+	for k: String in _settings_snapshot_differs(base, _settings_storage_snapshot(disk)):
+		if not changed_keys.has(k):
+			others.append(k)
+	disk = null
+	# Restore, through the same controls.
+	wc.ck_names_on_screen.button_pressed = names0
+	wc.ck_slots_widget.button_pressed = slots0
+	wc.ln_discord_url.text = discord0
+	wc.ln_discord_url.text_submitted.emit(discord0)
+	wc.ck_turn_stream_off_power_up.button_pressed = tso0
+	wc.ln_obs_host.text = host0
+	wc.ln_obs_host.text_submitted.emit(host0)
+	RS._flush_settings_save()
+	var restored := _settings_snapshot_differs(base, _settings_storage_snapshot(_reload_settings(path)))
+	wc.select_tab(RSWinConfig.TAB_START)
+	await _physics_frames(2)
+	var persist_ok: bool = mem_ok and disk_ok and others.is_empty() and restored.is_empty() and no_obs
+	if not persist_ok:
+		bad.append("persist: memory=%s disk=%s other_keys_changed=%s restored_diff=%s no_obs_connection_before_start=%s" % [
+			mem_ok, disk_ok, others, restored, no_obs])
+
+	# --- the keyboard preview timer is cancelled on hide ---
+	var sl: HSlider = wc.sl_effects_volume
+	var pct0: int = roundi(sl.value)
+	await _wait(RSWinConfig.EFFECTS_VOLUME_PREVIEW_SETTLE_S + 0.1)
+	wc.cancel_effects_volume_preview()
+	var count0: int = wc.effects_volume_preview_count
+	sl.value = pct0 - 1 if pct0 > 0 else pct0 + 1 # value_changed, as a key press does
+	var pending: bool = wc.is_effects_volume_preview_pending()
+	wc.hide()
+	var cancelled: bool = not wc.is_effects_volume_preview_pending()
+	await _wait(RSWinConfig.EFFECTS_VOLUME_PREVIEW_SETTLE_S + 0.25)
+	var none_fired: bool = wc.effects_volume_preview_count == count0
+	wc.show()
+	await _physics_frames(2)
+	sl.value = pct0
+	wc.cancel_effects_volume_preview()
+	RS._flush_settings_save()
+	var timer_ok: bool = pending and cancelled and none_fired and wc.visible and s.effects_volume_percent == pct0 \
+		and wc.size == size0
+	if not timer_ok:
+		bad.append("preview timer: pending_after_key=%s cancelled_on_hide=%s none_fired=%s shown_again=%s volume_restored=%s" % [
+			pending, cancelled, none_fired, wc.visible, s.effects_volume_percent == pct0])
+
+	_report(NAME, shown and titles_ok and bar_ok and placed_ok and height_ok and same_size and persist_ok and timer_ok \
+			and bad.is_empty(),
+		"shown=%s titles=%s tab_bar_fits=%s placed=%s window=%s natural=%d (target %d, max %d; old single page ~1094) tallest=%s needs=[%s] visited=%s same_size=%s persist=%s preview_cancelled_on_hide=%s%s" % [
+		shown, titles_ok, bar_ok, placed_ok, wc.size, natural0, RSWinConfig.CONFIG_WINDOW_HEIGHT,
+		RSWinConfig.CONFIG_WINDOW_MAX_HEIGHT, titles[wc.tallest_tab()] if wc.tallest_tab() < titles.size() else "?",
+		", ".join(needs), ",".join(visited), same_size, persist_ok, timer_ok,
+		"" if bad.is_empty() else " | " + "; ".join(bad)])
+
+
+## Settings warning band (bug: an empty band above the first row). Clean data
 ## dir, so there is no warning: the label exists but is hidden and NOT inside
-## the content container, so it can't take layout space; "Twitch chat:" is the
-## first visible row, at the top of the container (|y| <= 2 px: a real 4.6.1
-## desktop render puts it at y -1, a pre-existing rounding quirk of the
-## fractional label height, same on main). The window height set before it was
-## shown (fit_to_content, measured on the hidden window) matches the content as
-## laid out now: natural_height is content_height() and size.y is that, capped
-## to the usable screen when there is one (all +-2 px), so no empty strip is
-## left at the top or bottom.
+## the content container (the outer box above the tabs), so it can't take
+## layout space; the tabs are the first visible row of that box, and the Start
+## tab's first row (the Twitch app credentials drawer button) is at the top of
+## its page (|y - page top padding| <= 2 px). The window height set before it
+## was shown (fit_to_content, measured on the hidden window) matches the
+## content as laid out now: natural_height is the larger of
+## RSWinConfig.CONFIG_WINDOW_HEIGHT and content_height() (the tallest tab, all
+## drawers collapsed), and size.y is that, capped to the usable screen when
+## there is one (all +-2 px), so no empty strip is left at the top or bottom.
 ## The warning case (visible, in the container, first row) is checked by
 ## upgrade_corrupt / upgrade_wrong_type (ui_warning in tests/upgrade_check.gd).
 func _test_config_warning_band() -> void:
@@ -3014,7 +3267,7 @@ func _test_config_warning_band() -> void:
 	var wc: RSWinConfig = RS.win_config
 	await _physics_frames(2)
 	var warn: Label = wc.lb_settings_warning
-	var vb := wc.lb_twitch_login.get_parent() as Container
+	var vb := wc.tabs.get_parent() as Container
 	var no_block: bool = not RS.loader.is_settings_save_blocked()
 	var hidden: bool = warn != null and not warn.is_visible_in_tree() and warn.text.is_empty()
 	var out_of_layout: bool = warn != null and warn.get_parent() != vb and not vb.is_ancestor_of(warn)
@@ -3023,12 +3276,20 @@ func _test_config_warning_band() -> void:
 		if c is Control and (c as Control).visible:
 			first_visible = c as Control
 			break
-	var login_first: bool = first_visible == wc.lb_twitch_login
-	var login_y: float = wc.lb_twitch_login.position.y
-	var login_top: bool = absf(login_y) <= 2.0
+	var tabs_first: bool = first_visible == wc.tabs
+	var start_first: Control = null
+	for c in wc.vb_start.get_children():
+		if c is Control and (c as Control).visible:
+			start_first = c as Control
+			break
+	var drawer_first: bool = start_first == wc.btn_twitch_credentials_drawer
+	var first_y: float = wc.vb_start.position.y + (start_first.position.y if start_first != null else 999.0)
+	var page := wc.tabs.get_tab_control(RSWinConfig.TAB_START) as ScrollContainer
+	var page_top: float = page.get_theme_stylebox(&"panel").get_margin(SIDE_TOP) if page.has_theme_stylebox(&"panel") else 0.0
+	var first_top: bool = absf(first_y - page_top) <= 2.0
 	# Window height (set before the window was shown) vs the visible content,
 	# laid out by now (await above).
-	var content_h: int = maxi(wc.content_height(), wc.min_size.y)
+	var content_h: int = maxi(maxi(wc.content_height(), RSWinConfig.CONFIG_WINDOW_HEIGHT), wc.min_size.y)
 	var usable := DisplayServer.screen_get_usable_rect(wc.current_screen)
 	if DisplayServer.get_name() == "Wayland":
 		usable = Rect2i(Vector2i.ZERO, DisplayServer.screen_get_size(RSDisplay.overlay_screen_index()))
@@ -3036,16 +3297,17 @@ func _test_config_warning_band() -> void:
 	var deco_h: int = wc.get_size_with_decorations().y - wc.size.y
 	var natural: int = wc.natural_height
 	var expect_h: int = maxi(mini(natural, usable.size.y - deco_h), wc.min_size.y) if has_screen else natural
-	# Capped on a small screen, the vertical scrollbar narrows the rows and the
+	# Capped on a small screen, the outer scrollbar narrows the rows and the
 	# autowrapped labels may re-wrap after the fit measured, so natural vs the
 	# current content is only compared when everything fits.
 	var vbar_visible: bool = wc.scr_config.get_v_scroll_bar().visible
 	var fit_ok: bool = natural > 0 and absi(wc.size.y - expect_h) <= 2 \
 		and (vbar_visible or absi(natural - content_h) <= 2)
-	_report("config_warning_band", no_block and hidden and out_of_layout and login_first and login_top and fit_ok,
-		"no_save_block=%s warning_hidden=%s warning_outside_container=%s first_row=%s twitch_chat_y=%.1f fit=%s(win_h %d expect %d natural %d content %d vbar %s)" % [
+	_report("config_warning_band", no_block and hidden and out_of_layout and tabs_first and drawer_first and first_top and fit_ok,
+		"no_save_block=%s warning_hidden=%s warning_outside_container=%s first_row=%s start_first_row=%s start_first_y=%.1f(page top %.1f) fit=%s(win_h %d expect %d natural %d content %d vbar %s)" % [
 		no_block, hidden, out_of_layout, str(first_visible.name) if first_visible != null else "none",
-		login_y, fit_ok, wc.size.y, expect_h, natural, content_h, vbar_visible])
+		str(start_first.name) if start_first != null else "none", first_y, page_top,
+		fit_ok, wc.size.y, expect_h, natural, content_h, vbar_visible])
 
 
 ## The band under the config window's title bar, drawn as at 44d70fa: the
@@ -7528,7 +7790,7 @@ func _cm_restore_rs(agreed_was: bool, entries_was: Array[Dictionary]) -> void:
 ## Custom media drawer in the config window, on the shown window before Start.
 ## RS.custom_media is pointed at a scratch folder in the smoke data dir for the
 ## check (user://custom_media/ is never created) and restored afterwards.
-## - built below the OBS drawer, collapsed by default (drawer button toggle);
+## - built on the Media & Chat tab below the Discord invite, collapsed by default (drawer button toggle);
 ## - the copyright agreement is off by default, its checkbox unticked, "Add
 ##   sound" / "Add video" disabled, the status line shows the gate hint,
 ##   open_custom_media_picker refuses (no dialog, hook not called) and an import
@@ -7565,8 +7827,9 @@ func _test_config_custom_media_drawer() -> void:
 	var real_dir := ProjectSettings.globalize_path(CustomMedia.DEFAULT_ROOT)
 	RS.custom_media.root = CM_ROOT
 	wc.refresh_custom_media_list()
-	var placed: bool = wc.gc_obs != null and wc.btn_custom_media_drawer.get_index() > wc.gc_obs.get_index() \
-		and wc.btn_custom_media_drawer.get_parent() == wc.gc_obs.get_parent()
+	var placed: bool = wc.btn_custom_media_drawer.get_parent() == wc.vb_media \
+		and wc.btn_custom_media_drawer.get_index() > wc.gc_media_fields.get_index() \
+		and wc.tab_index_of(wc.vb_custom_media) == RSWinConfig.TAB_MEDIA
 	var collapsed: bool = not wc.is_custom_media_drawer_open() and not wc.vb_custom_media.visible \
 		and not wc.btn_custom_media_drawer.button_pressed and wc.btn_custom_media_drawer.toggle_mode
 	var size0: Vector2i = wc.size
@@ -7586,7 +7849,10 @@ func _test_config_custom_media_drawer() -> void:
 	var import_refused: bool = not r_gate.ok and r_gate.code == CustomMedia.E_NOT_AGREED and wc.custom_media_rows().is_empty() \
 		and _cm_files().is_empty() and wc.custom_media_status_error
 
-	# Open the drawer (a click), tick the agreement (a click).
+	# Media & Chat tab (a click on it), open the drawer (a click), tick the
+	# agreement (a click).
+	wc.select_tab(RSWinConfig.TAB_MEDIA)
+	await _physics_frames(2)
 	wc.btn_custom_media_drawer.button_pressed = true
 	await _physics_frames(3)
 	await get_tree().process_frame
@@ -7640,6 +7906,8 @@ func _test_config_custom_media_drawer() -> void:
 	await _physics_frames(3)
 	await get_tree().process_frame
 	var closed: bool = not wc.is_custom_media_drawer_open() and not wc.vb_custom_media.visible
+	wc.select_tab(RSWinConfig.TAB_START)
+	await _physics_frames(2)
 	var same_size: bool = size_full == size0 and wc.size == size0 and wc.natural_height == natural0 \
 		and _config_resized_shown.size() == resizes0
 	var no_real_dir: bool = not DirAccess.dir_exists_absolute(real_dir)
@@ -7652,7 +7920,7 @@ func _test_config_custom_media_drawer() -> void:
 	_report(NAME, shown and placed and collapsed and gated and picker_refused and import_refused and opened and fits_w \
 			and unlocked and filters_ok and dialog_ok and ffmpeg_ok and honk_ok and clip_ok and row_controls and refused_ok \
 			and removed_ok and closed and same_size and no_real_dir,
-		"shown=%s below_obs_drawer=%s collapsed_by_default=%s add_gated_until_agreed=%s picker_refused=%s import_refused=%s opened=%s fits_width=%s agree_unlocks=%s filters=%s dialog_filesystem=%s ffmpeg_hint=%s added_ogg=%s added_ogv=%s rows_preview_remove=%s mp4_refused_with_hint=%s removed=%s closed=%s same_size=%s(%s full %s closed %s natural %d -> %d shown_resizes +%d) real_folder_untouched=%s" % [
+		"shown=%s media_tab_below_discord=%s collapsed_by_default=%s add_gated_until_agreed=%s picker_refused=%s import_refused=%s opened=%s fits_width=%s agree_unlocks=%s filters=%s dialog_filesystem=%s ffmpeg_hint=%s added_ogg=%s added_ogv=%s rows_preview_remove=%s mp4_refused_with_hint=%s removed=%s closed=%s same_size=%s(%s full %s closed %s natural %d -> %d shown_resizes +%d) real_folder_untouched=%s" % [
 		shown, placed, collapsed, gated, picker_refused, import_refused, opened, fits_w, unlocked, filters_ok, dialog_ok, ffmpeg_ok,
 		honk_ok, clip_ok, row_controls, refused_ok, removed_ok, closed, same_size, size0, size_full, wc.size, natural0, wc.natural_height,
 		_config_resized_shown.size() - resizes0, no_real_dir])

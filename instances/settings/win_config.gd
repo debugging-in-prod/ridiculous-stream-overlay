@@ -1,6 +1,10 @@
 extends Window
 class_name RSWinConfig
 
+## The channel whose chat and events the overlay connects to
+## (RS.settings.broadcaster_name, filled in from the first sign-in). Lives in
+## the Twitch app credentials drawer on the Start tab (row "Channel"; moved
+## there from the top of the old single page by _build_twitch_credentials_controls).
 @onready var lb_twitch_login: Label = %lb_twitch_login
 ## "Connect with Twitcher", or "Reconnect with Twitcher" once a sign-in is saved
 ## (refresh_twitch_button). The connect result shows briefly as the button's own
@@ -9,12 +13,12 @@ class_name RSWinConfig
 ## Its status (env/file override, no token, relay state) is the tooltip
 ## (refresh_relay_status); there is no status label under it.
 @onready var ln_device_token: LineEdit = %ln_device_token
-## "Discord invite": the link !discord posts (RSSettings.discord_url). Shares
-## the two-column grid gc_fields with the device token ("Device token" caption
-## to its left, where the token's caption used to take a line of its own), so it
-## adds no separate caption line. Committed like the token: Enter, or the
-## primary button; X while running drops an unsaved edit.
+## "Discord invite": the link !discord posts (RSSettings.discord_url), in the
+## gc_media_fields grid on the Media & Chat tab ("Discord invite" caption to
+## its left). Committed like the token: Enter, or the primary button; X while
+## running drops an unsaved edit.
 @onready var ln_discord_url: LineEdit = %ln_discord_url
+@onready var gc_media_fields: GridContainer = %gc_media_fields
 @onready var ck_chat_notifications: CheckButton = %ck_chat_notifications
 @onready var ck_names_on_screen: CheckButton = %ck_names_on_screen
 @onready var ck_event_alerts: CheckButton = %ck_event_alerts
@@ -23,19 +27,105 @@ class_name RSWinConfig
 @onready var ck_kevin_channel_extras: CheckButton = %ck_kevin_channel_extras
 ## Primary button: "Save & Start Overlay" at launch, "Save & Return" once the
 ## overlay is running (refresh_primary_button). The only save button: it also
-## commits the device token field (formerly "Save & Reconnect").
+## commits the device token field (formerly "Save & Reconnect"). Pinned under
+## the tabs (outside tabs), so it shows on every tab.
 @onready var btn_primary: Button = %btn_primary
 const PRIMARY_START_TEXT := "Save & Start Overlay"
 const PRIMARY_RETURN_TEXT := "Save & Return"
 
 
+#region Tabs
+## The window is five tabs (TabContainer `tabs`) above the pinned primary
+## button. Each tab page is a ScrollContainer (vertical AUTO, horizontal
+## DISABLED) around its own VBoxContainer:
+##   0 Start: Twitch app credentials drawer (client ID, secret, redirect URL,
+##     channel), Connect with Twitcher, device token, chat notifications, names
+##     on screen, follow / raid / sub alerts, Effects volume.
+##   1 Widgets & Banners: slot machine, roulette wheel, viewer thanks banner
+##     (position + Preview, duration, min Bits), group goal bar (position),
+##     goal unlock effects, goal unlock thanks.
+##   2 Media & Chat: Discord invite, custom sounds & videos drawer.
+##   3 Interactions: "Turn Stream Off" Power-up (+ note: OBS settings are in
+##     Advanced), Kevin channel extras.
+##   4 Advanced: OBS WebSocket v5 drawer (host, port, password), Toggle Debug View.
+## Fixed size: the window gets one height before it is first shown
+## (fit_to_content: CONFIG_WINDOW_HEIGHT, or more only if the tallest tab with
+## every drawer collapsed needs it) and never changes after. The TabContainer's
+## minimum size counts every tab (use_hidden_tabs_for_min_size), and a page's
+## minimum height does not depend on its content (vertical AUTO), so switching
+## tabs or opening a drawer never changes any minimum size outside the page:
+## an open drawer scrolls inside its own tab. The Window has wrap_controls off,
+## so nothing inside could resize it anyway (smoke checks config_tabs and
+## config_shown_once).
+const TAB_START := 0
+const TAB_WIDGETS := 1
+const TAB_MEDIA := 2
+const TAB_INTERACTIONS := 3
+const TAB_ADVANCED := 4
+const TAB_TITLES: Array[String] = ["Start", "Widgets & Banners", "Media & Chat", "Interactions", "Advanced"]
+## Target window height (about half the old single page, ~1094 px).
+const CONFIG_WINDOW_HEIGHT := 560
+## Upper bound the smoke check config_tabs holds the measured height to: if the
+## tallest tab ever needs more than this, the layout has outgrown the tabbed
+## design and a tab needs splitting.
+const CONFIG_WINDOW_MAX_HEIGHT := 640
+@onready var tabs: TabContainer = %tabs
+@onready var vb_start: VBoxContainer = %vb_start
+@onready var vb_widgets: VBoxContainer = %vb_widgets
+@onready var vb_media: VBoxContainer = %vb_media
+@onready var vb_interactions: VBoxContainer = %vb_interactions
+@onready var vb_advanced: VBoxContainer = %vb_advanced
+
+
+func _setup_tabs() -> void:
+	for i: int in mini(TAB_TITLES.size(), tabs.get_tab_count()):
+		tabs.set_tab_title(i, TAB_TITLES[i])
+	tabs.current_tab = TAB_START
+
+
+## The tab pages (ScrollContainers), in tab order.
+func tab_pages() -> Array[ScrollContainer]:
+	var out: Array[ScrollContainer] = []
+	for i: int in tabs.get_tab_count():
+		out.append(tabs.get_tab_control(i) as ScrollContainer)
+	return out
+
+
+## The content box of tab `i` (the page's only child), or null.
+func tab_content(i: int) -> Control:
+	var page := tabs.get_tab_control(i)
+	if page == null:
+		return null
+	for c: Node in page.get_children():
+		if c is Control:
+			return c as Control
+	return null
+
+
+## Index of the tab holding `node`, or -1 (e.g. the primary button).
+func tab_index_of(node: Node) -> int:
+	var n: Node = node
+	while n != null and n.get_parent() != tabs:
+		n = n.get_parent()
+	return tabs.get_tab_idx_from_control(n as Control) if n is Control else -1
+
+
+func current_tab_index() -> int:
+	return tabs.current_tab
+
+
+## Shows tab `i` (as a click on its tab does).
+func select_tab(i: int) -> void:
+	tabs.current_tab = clampi(i, 0, tabs.get_tab_count() - 1)
+#endregion
+
+
 ## Built in code (not in win_config.tscn): pnl_config/scr wraps the margin
-## container, so every row stays reachable by scrolling when
-## RSUtl.fit_and_center_window_to_display shrinks the window on a small display.
-## Both directions scroll only when the content doesn't fit. Horizontal is AUTO
-## too: if display or font scaling makes a row wider than the window, it stays
-## reachable by scrolling instead of being clipped. At the normal size the
-## content fits and no horizontal scrollbar shows.
+## container, so the tabs and the primary button stay reachable by scrolling
+## when RSUtl.fit_and_center_window_to_display shrinks the window on a small
+## display. Both directions scroll only when the content doesn't fit. At the
+## normal size it fits and neither scrollbar shows (the tabs scroll their own
+## content, see the Tabs region).
 var scr_config: ScrollContainer
 
 
@@ -63,6 +153,7 @@ func _ready() -> void:
 	# (ui/ridiculous_stream_main.theme, inherited from the RSMain root), as at
 	# 44d70fa: don't override them.
 	_wrap_in_scroll()
+	_setup_tabs()
 	# Closing or hiding the window (X, Save & Start, Save & Return) drops the
 	# Twitch connect result and its fade: the button reads its normal label.
 	visibility_changed.connect(_on_visibility_changed_twitch_result)
@@ -93,17 +184,20 @@ func start() -> void:
 	ck_roulette_widget.set_pressed_no_signal(RS.settings.roulette_widget_enabled)
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	# Sized to all of this by fit_to_content(), before the window is first shown.
+	# Each builder puts its rows in its own tab (see the Tabs region).
 	_setup_twitch_button()
+	# Start tab, right above Connect with Twitcher.
 	_build_twitch_credentials_controls()
 	_build_settings_warning()
+	# Widgets & Banners tab, below the slots / roulette toggles.
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
+	# Interactions tab (Power-up toggle) and Advanced tab (OBS drawer).
 	_build_turn_stream_off_controls()
-	# Inserted right below the goal unlock toggles, so the volume row ends up
-	# above the Turn Stream Off rows built just before it.
+	# Start tab, last row.
 	_build_effects_volume_controls()
-	# Right below the OBS drawer (collapsed, so it adds two rows to the height).
+	# Media & Chat tab, below the Discord invite.
 	_build_custom_media_controls()
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
@@ -424,16 +518,19 @@ func _on_visibility_changed_twitch_result() -> void:
 		clear_twitch_result()
 
 
+## The "Channel" row's text before any channel is known.
+const TWITCH_NO_CHANNEL_TEXT := "(none yet: set by your first sign-in)"
+
+
 ## Shows the Twitch login whose chat will be connected -- the broadcaster the
-## overlay subscribes to (RS.settings.broadcaster_name).
+## overlay subscribes to (RS.settings.broadcaster_name) -- in the "Channel" row
+## of the Twitch app credentials drawer.
 func refresh_twitch_identity() -> void:
 	if not is_node_ready():
 		return
 	var login: String = RS.settings.broadcaster_name
-	if login.is_empty():
-		lb_twitch_login.text = "Twitch chat: (no account configured)"
-	else:
-		lb_twitch_login.text = "Twitch chat: %s" % login
+	lb_twitch_login.text = TWITCH_NO_CHANNEL_TEXT if login.is_empty() else login
+	lb_twitch_login.tooltip_text = "The Twitch channel whose chat and events the overlay connects to. Filled in from your first sign-in; to change it, edit broadcaster_id / broadcaster_name in settings.tres."
 
 
 #endregion
@@ -564,8 +661,10 @@ func _on_btn_debug_pressed() -> void:
 # saved values are missing.
 # With no warning the label is hidden AND kept out of the content container
 # (not a child of vb), so it can never reserve layout space: no empty band
-# above "Twitch chat:". It goes into vb, at the top, only when there is a
-# warning to show (refresh_settings_warning).
+# above the tabs. It goes into the outer vb (pnl_config/scr/mrg/vb), at the
+# top above the tabs so it shows on every tab, only when there is a warning to
+# show (refresh_settings_warning). It is built in start(), before
+# fit_to_content() measures the window, so it never changes the shown size.
 var lb_settings_warning: Label
 
 
@@ -590,7 +689,7 @@ func _exit_tree() -> void:
 func refresh_settings_warning() -> void:
 	if lb_settings_warning == null:
 		return
-	var vb := lb_twitch_login.get_parent() as Container
+	var vb := tabs.get_parent() as Container
 	# Hidden and out of vb first: if anything below fails, the label stays out
 	# of the layout instead of being left visible and empty (an empty Label
 	# still takes one line plus the vb separation, ~32 px).
@@ -619,28 +718,30 @@ func refresh_settings_warning() -> void:
 
 
 #region Viewer thanks (RSThanks)
-# Built in code (not in win_config.tscn), right below the Kevin extras toggle.
-# Each handler sets its RSSettings field and calls RS.mark_settings_dirty().
-# Every row's minimum width must stay under the window's content width
-# (460 - 2*16 margin - scrollbar, about 400 px), or a horizontal scrollbar
-# appears (scr scrolls sideways instead of clipping). Hence short texts and at
-# most one setting per row.
+# Built in code (not in win_config.tscn), on the Widgets & Banners tab right
+# below the slots / roulette toggles (and their separator). Each handler sets
+# its RSSettings field and calls RS.mark_settings_dirty(). Every row's minimum
+# width must stay well under the tab's content width (about 400 px is the
+# budget the smoke checks hold rows to), or the window would have to be wider
+# (fit_to_content widens it before it is shown rather than clip a row). Hence
+# short texts and at most one setting per row.
 var ck_thanks: CheckButton
 var opt_thanks_position: OptionButton
 var sp_thanks_duration: SpinBox
 var sp_thanks_min_bits: SpinBox
 var btn_thanks_preview: Button
-## Window height that shows every row without scrolling, measured by
-## fit_to_content() before the window is first shown (0 until then). The fit to
-## the screen may still make the window smaller than this.
+## The window's fixed height, set by fit_to_content() before the window is
+## first shown (0 until then): CONFIG_WINDOW_HEIGHT, or the height the tallest
+## tab needs with every drawer collapsed if that is more. The fit to the screen
+## may still make the window smaller than this (the tabs then scroll).
 var natural_height: int = 0
 
 
 func _build_thanks_controls() -> void:
 	if ck_thanks != null:
 		return
-	var vb := ck_kevin_channel_extras.get_parent() as Container
-	var at: int = ck_kevin_channel_extras.get_index() + 1
+	var vb: Container = vb_widgets
+	var at: int = vb.get_child_count()
 
 	ck_thanks = CheckButton.new()
 	ck_thanks.name = &"ck_thanks"
@@ -701,8 +802,11 @@ func _build_thanks_controls() -> void:
 		at += 1
 
 
-## Height the window needs to show every row without scrolling: the margin
-## container's minimum height plus the panel and scroll container padding.
+## Height the window needs to show the tallest tab (as its rows are now: open
+## drawers count) without scrolling, plus the pinned primary button: the outer
+## margin container's minimum height, with the tab pages' minimum height (which
+## doesn't depend on their content, see the Tabs region) replaced by the
+## tallest page's content, plus the panel and scroll container padding.
 ## Autowrapped labels report their real height only at their final width (after
 ## a layout pass, or after fit_to_content() gave them that width).
 func content_height() -> int:
@@ -714,7 +818,7 @@ func content_height() -> int:
 func content_height_f() -> float:
 	var pnl := scr_config.get_parent() as PanelContainer
 	var mrg := get_node(^"pnl_config/scr/mrg") as Control
-	var h: float = mrg.get_combined_minimum_size().y
+	var h: float = mrg.get_combined_minimum_size().y + tab_pages_extra_height()
 	if pnl.has_theme_stylebox(&"panel"):
 		h += pnl.get_theme_stylebox(&"panel").get_minimum_size().y
 	if scr_config.has_theme_stylebox(&"panel"):
@@ -722,7 +826,46 @@ func content_height_f() -> float:
 	return h
 
 
-## Minimum width of the scrolled content (the margin container).
+## Height a tab page needs to show all its rows without scrolling: its content's
+## minimum height plus the page's own padding.
+func tab_page_needed_height(i: int) -> float:
+	var page := tabs.get_tab_control(i) as ScrollContainer
+	var content := tab_content(i)
+	if page == null or content == null:
+		return 0.0
+	var h: float = content.get_combined_minimum_size().y
+	if page.has_theme_stylebox(&"panel"):
+		h += page.get_theme_stylebox(&"panel").get_minimum_size().y
+	return h
+
+
+## Index of the tab that needs the most height (as its rows are now).
+func tallest_tab() -> int:
+	var best: int = 0
+	var best_h: float = -1.0
+	for i: int in tabs.get_tab_count():
+		var h: float = tab_page_needed_height(i)
+		if h > best_h:
+			best_h = h
+			best = i
+	return best
+
+
+## How much more height than the TabContainer's own minimum the tallest page
+## needs to show all its rows (0 when every page fits in that minimum).
+func tab_pages_extra_height() -> float:
+	var need: float = 0.0
+	var page_min: float = 0.0
+	for i: int in tabs.get_tab_count():
+		need = maxf(need, tab_page_needed_height(i))
+		var page := tabs.get_tab_control(i)
+		if page != null:
+			page_min = maxf(page_min, page.get_combined_minimum_size().y)
+	return maxf(need - page_min, 0.0)
+
+
+## Minimum width of the scrolled content (the margin container: the tab bar with
+## every tab title uncut, the widest page and the primary button).
 func content_min_width() -> float:
 	return (get_node(^"pnl_config/scr/mrg") as Control).get_combined_minimum_size().x
 
@@ -744,32 +887,65 @@ func scroll_viewport_width() -> float:
 	return w
 
 
-## Sizes the window to its content (natural_height), so a large screen shows no
-## scrollbar, then RSUtl.fit_and_center_window_to_display shrinks it to the
-## usable area on a small display (scr scrolls the rest) and centers it.
-## RSMain.start_everything calls it after start() and BEFORE the window is first
-## shown, so the native window is created at this size (see _init). It works on
-## the hidden window: containers don't lay out hidden children, but minimum
-## sizes don't need a layout pass, except for the autowrapped labels, which are
-## given here the width they get once shown (the content width without a
-## scrollbar).
+## Gives the window its one and only size, then RSUtl.fit_and_center_window_to_display
+## shrinks it to the usable area on a small display (the tabs scroll the rest)
+## and centers it. RSMain.start_everything calls it after start() and BEFORE the
+## window is first shown, so the native window is created at this size (see
+## _init) and never resized after.
+## - Width: the scene's width, or wider if the tab bar (every title uncut) or a
+##   row needs it (display or font scaling), so nothing is cut or scrolls.
+## - Height: CONFIG_WINDOW_HEIGHT, or more if the tallest tab with every drawer
+##   collapsed needs it (natural_height). The same for every tab.
+## It works on the hidden window: containers don't lay out hidden children, but
+## minimum sizes don't need a layout pass, except for the autowrapped labels,
+## which are given here the width they get once shown.
 func fit_to_content() -> void:
 	var pnl := scr_config.get_parent() as PanelContainer
 	var mrg := get_node(^"pnl_config/scr/mrg") as MarginContainer
-	var w: float = size.x
+	var chrome_w: float = 0.0
 	if pnl.has_theme_stylebox(&"panel"):
-		w -= pnl.get_theme_stylebox(&"panel").get_minimum_size().x
+		chrome_w += pnl.get_theme_stylebox(&"panel").get_minimum_size().x
 	if scr_config.has_theme_stylebox(&"panel"):
-		w -= scr_config.get_theme_stylebox(&"panel").get_minimum_size().x
-	w -= mrg.get_theme_constant(&"margin_left") + mrg.get_theme_constant(&"margin_right")
-	for c: Node in (lb_twitch_login.get_parent() as Container).get_children():
-		var lb := c as Label
-		if lb != null and lb.visible and lb.autowrap_mode != TextServer.AUTOWRAP_OFF:
-			lb.size = Vector2(w, lb.size.y)
-			lb.update_minimum_size()
-	natural_height = maxi(content_height(), min_size.y)
+		chrome_w += scr_config.get_theme_stylebox(&"panel").get_minimum_size().x
+	var need_w: int = ceili(content_min_width() + chrome_w)
+	if size.x < need_w:
+		size.x = need_w
+	# Autowrapped labels: in the outer box (the settings warning) at the content
+	# width, in the tab pages at the page's content width (no scrollbar: none
+	# shows with every drawer collapsed).
+	var w: float = size.x - chrome_w - mrg.get_theme_constant(&"margin_left") - mrg.get_theme_constant(&"margin_right")
+	_fit_wrap_labels(tabs.get_parent(), w, false)
+	var page_w: float = w
+	if tabs.has_theme_stylebox(&"panel"):
+		page_w -= tabs.get_theme_stylebox(&"panel").get_minimum_size().x
+	for i: int in tabs.get_tab_count():
+		var page := tabs.get_tab_control(i)
+		var content := tab_content(i)
+		if page == null or content == null:
+			continue
+		var cw: float = page_w
+		if page.has_theme_stylebox(&"panel"):
+			cw -= page.get_theme_stylebox(&"panel").get_minimum_size().x
+		_fit_wrap_labels(content, cw, true)
+	natural_height = maxi(maxi(content_height(), CONFIG_WINDOW_HEIGHT), min_size.y)
 	size.y = natural_height
 	RSUtl.fit_and_center_window_to_display(self)
+
+
+## Sets every visible autowrapped Label under `root` (its direct children only
+## unless `deep`) to width `w`, so its minimum height is the one it gets once
+## shown. Hidden controls (collapsed drawers) are skipped with their children.
+func _fit_wrap_labels(root: Node, w: float, deep: bool) -> void:
+	for c: Node in root.get_children():
+		var ctl := c as Control
+		if ctl == null or not ctl.visible:
+			continue
+		var lb := ctl as Label
+		if lb != null and lb.autowrap_mode != TextServer.AUTOWRAP_OFF:
+			lb.size = Vector2(w, lb.size.y)
+			lb.update_minimum_size()
+		elif deep and ctl is Container:
+			_fit_wrap_labels(ctl, w, true)
 
 
 func _thanks_caption(text: String) -> Label:
@@ -820,10 +996,11 @@ func _refresh_thanks_preview() -> void:
 
 
 #region Group goal bar (RSGoalBar)
-# Built in code right below the thanks rows, with the same rules (see the
-# Viewer thanks region): one setting per row, short texts, each row's minimum
-# width well under ~400 px. Called from start() right after
-# _build_thanks_controls(), before fit_to_content() measures the height.
+# Built in code right below the thanks rows (Widgets & Banners tab, after a
+# separator), with the same rules (see the Viewer thanks region): one setting
+# per row, short texts, each row's minimum width well under ~400 px. Called
+# from start() right after _build_thanks_controls(), before fit_to_content()
+# measures the height.
 var ck_goal_bar: CheckButton
 var opt_goal_bar_position: OptionButton
 
@@ -834,6 +1011,9 @@ func _build_goal_bar_controls() -> void:
 	var row_after := sp_thanks_min_bits.get_parent() as Control
 	var vb := row_after.get_parent() as Container
 	var at: int = row_after.get_index() + 1
+
+	var hs := HSeparator.new()
+	hs.name = &"hs_goal_bar"
 
 	ck_goal_bar = CheckButton.new()
 	ck_goal_bar.name = &"ck_goal_bar"
@@ -853,7 +1033,7 @@ func _build_goal_bar_controls() -> void:
 	row_pos.add_child(_thanks_caption("Goal bar position"))
 	row_pos.add_child(opt_goal_bar_position)
 
-	for n: Control in [ck_goal_bar, row_pos]:
+	for n: Control in [hs, ck_goal_bar, row_pos]:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
@@ -879,7 +1059,8 @@ func _on_opt_goal_bar_position_selected(index: int) -> void:
 
 
 #region Goal unlock (RSGoalUnlock)
-# Two toggles right below the goal bar rows, same rules as above. Called from
+# Two toggles right below the goal bar rows (Widgets & Banners tab, the last
+# rows of that tab), same rules as above. Called from
 # start() right after _build_goal_bar_controls(), before fit_to_content().
 var ck_goal_unlock_effects: CheckButton
 var ck_goal_unlock_thanks: CheckButton
@@ -925,11 +1106,9 @@ func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 
 
 #region Effects volume (RSSfx)
-# One row right below the goal unlock toggles, same rules as above (one setting
-# per row, minimum width well under ~400 px). Called from start() right after
-# _build_turn_stream_off_controls() (so this row lands between the goal unlock
-# toggles and the Turn Stream Off rows), before fit_to_content() measures the
-# height. The slider scales the Effects bus only (RSSfx.set_effects_volume); the
+# One row at the bottom of the Start tab (below the follow / raid / sub alerts
+# toggle), same rules as above (one setting per row, minimum width well under
+# ~400 px). Called from start() before fit_to_content() measures the height. The slider scales the Effects bus only (RSSfx.set_effects_volume); the
 # Notifications bus (chat and follow / raid / sub alert sounds) stays at full
 # volume. Like the toggles: applied at once and saved by the debounced autosave.
 # Audible feedback: once a change is finished, a very brief existing sound plays
@@ -938,7 +1117,11 @@ func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 # change (keyboard arrows / Home / End, held keys too) plays it once
 # EFFECTS_VOLUME_PREVIEW_SETTLE_S after the last step. Works the same before
 # Start and mid-stream (same window, the audio server runs either way). Adds no
-# Control, so the window's size never depends on it.
+# Control, so the window's size never depends on it. Hiding the window (X, Save
+# & Start, Save & Return) cancels a pending keyboard preview
+# (_on_visibility_changed_effects_volume), so the settle timer never plays a
+# sound after the window has closed; a release preview already playing is left
+# to finish.
 const EFFECTS_VOLUME_LABEL := "Effects volume"
 ## Existing ~0.2 s sound already used by effects (no new asset).
 const EFFECTS_VOLUME_PREVIEW_SFX := "res://local_res/sfx_can_01.ogg"
@@ -967,9 +1150,8 @@ var _effects_volume_drag_changed := false
 func _build_effects_volume_controls() -> void:
 	if sl_effects_volume != null:
 		return
-	var row_after := ck_goal_unlock_thanks
-	var vb := row_after.get_parent() as Container
-	var at: int = row_after.get_index() + 1
+	var vb: Container = vb_start
+	var at: int = vb.get_child_count()
 	var pct: int = RSSfx.clamp_percent(RS.settings.effects_volume_percent)
 
 	var row := HBoxContainer.new()
@@ -1019,6 +1201,25 @@ func _build_effects_volume_controls() -> void:
 	_effects_volume_preview_timer.wait_time = EFFECTS_VOLUME_PREVIEW_SETTLE_S
 	_effects_volume_preview_timer.timeout.connect(play_effects_volume_preview)
 	add_child(_effects_volume_preview_timer)
+	visibility_changed.connect(_on_visibility_changed_effects_volume)
+
+
+## The window was hidden (closed, Save & Start, Save & Return): drop a pending
+## keyboard preview (and a drag the release of which will never arrive), so the
+## settle timer can't fire after the window closed. The volume itself was
+## already applied and saved; a preview already playing is left to finish.
+func _on_visibility_changed_effects_volume() -> void:
+	if visible:
+		return
+	if _effects_volume_preview_timer != null:
+		_effects_volume_preview_timer.stop()
+	_effects_volume_dragging = false
+	_effects_volume_drag_changed = false
+
+
+## True while a keyboard preview is waiting for its settle time (tests).
+func is_effects_volume_preview_pending() -> bool:
+	return _effects_volume_preview_timer != null and not _effects_volume_preview_timer.is_stopped()
 
 
 static func effects_volume_text(percent: int) -> String:
@@ -1092,10 +1293,12 @@ func cancel_effects_volume_preview() -> void:
 
 
 #region Turn Stream Off (OBS)
-# Built in code below the goal unlock toggles (the Effects volume row, built
-# right after, goes in between), before fit_to_content()
-# measures the window (start()), so every control exists before the window is
-# first shown. Same row rules as above (one setting per row, short texts).
+# Built in code before fit_to_content() measures the window (start()), so every
+# control exists before the window is first shown. Same row rules as above (one
+# setting per row, short texts).
+# - Interactions tab, top: the Power-up toggle and a one-line note under it
+#   (Power-up only; the OBS connection settings are on the Advanced tab).
+# - Advanced tab, top: the OBS WebSocket v5 drawer.
 # - One opt-in toggle, off by default (RSSettings
 #   turn_stream_off_power_up_enabled): the "Turn Stream Off" Power-up (Bits)
 #   is the only trigger. Like the other toggles it writes RS.settings at once
@@ -1106,14 +1309,18 @@ func cancel_effects_volume_preview() -> void:
 #   the window is hidden; btn_obs_drawer opens and closes it. Committed like
 #   the device token: Enter in a field, or the primary button; X while running
 #   drops an unsaved edit. The password field is secret (dots, no reveal).
-# Fixed window size: the drawer opens inside the scroll container (scr_config)
-# that already wraps the content. The window itself has wrap_controls off, so a
-# taller content never resizes it: the content scrolls instead (a vertical
-# scrollbar may appear; every row's width already leaves room for it). Nothing
-# here calls a resize (smoke checks config_obs_drawer and config_shown_once).
-const OBS_DRAWER_CLOSED_TEXT := "+ OBS WebSocket (for Turn Stream Off)"
-const OBS_DRAWER_OPEN_TEXT := "- OBS WebSocket (for Turn Stream Off)"
+# Fixed window size: the drawer opens inside its tab's scroll container (the
+# page's minimum height doesn't depend on its content, see the Tabs region).
+# The window itself has wrap_controls off, so a taller content never resizes
+# it: the tab scrolls instead (a vertical scrollbar may appear; the page's
+# minimum width already leaves room for it). Nothing here calls a resize (smoke
+# checks config_obs_drawer, config_tabs and config_shown_once).
+const OBS_DRAWER_CLOSED_TEXT := "+ OBS WebSocket v5 connection"
+const OBS_DRAWER_OPEN_TEXT := "- OBS WebSocket v5 connection"
+const TURN_STREAM_OFF_NOTE := "Power-up only. OBS WebSocket settings are on the Advanced tab."
 var ck_turn_stream_off_power_up: CheckButton
+## The note under the Power-up toggle (autowrapped, Interactions tab).
+var lb_turn_stream_off_note: Label
 var btn_obs_drawer: Button
 ## The drawer body (hidden = collapsed).
 var gc_obs: GridContainer
@@ -1125,20 +1332,21 @@ var ln_obs_password: LineEdit
 func _build_turn_stream_off_controls() -> void:
 	if ck_turn_stream_off_power_up != null:
 		return
-	var row_after := ck_goal_unlock_thanks
-	var vb := row_after.get_parent() as Container
-	var at: int = row_after.get_index() + 1
-
-	var hs := HSeparator.new()
-	hs.name = &"hs_turn_stream_off"
 
 	ck_turn_stream_off_power_up = CheckButton.new()
 	ck_turn_stream_off_power_up.name = &"ck_turn_stream_off_power_up"
 	ck_turn_stream_off_power_up.text = "\"%s\" Power-up" % RSCustom.TURN_STREAM_OFF_POWER_UP
-	ck_turn_stream_off_power_up.tooltip_text = "The \"%s\" Power-up (Bits): a %d s countdown with no cancel, then OBS stops the stream. Off: the Power-up does nothing. Needs the OBS WebSocket settings." % [
+	ck_turn_stream_off_power_up.tooltip_text = "The \"%s\" Power-up (Bits): a %d s countdown with no cancel, then OBS stops the stream. Off: the Power-up does nothing. Needs the OBS WebSocket settings (Advanced tab)." % [
 		RSCustom.TURN_STREAM_OFF_POWER_UP, int(RSAlertOverlay.DURATION)]
 	ck_turn_stream_off_power_up.set_pressed_no_signal(RS.settings.turn_stream_off_power_up_enabled)
 	ck_turn_stream_off_power_up.toggled.connect(_on_ck_turn_stream_off_power_up_toggled)
+
+	lb_turn_stream_off_note = Label.new()
+	lb_turn_stream_off_note.name = &"lb_turn_stream_off_note"
+	lb_turn_stream_off_note.text = TURN_STREAM_OFF_NOTE
+	lb_turn_stream_off_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lb_turn_stream_off_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lb_turn_stream_off_note.modulate = Color(1, 1, 1, 0.7)
 
 	btn_obs_drawer = Button.new()
 	btn_obs_drawer.name = &"btn_obs_drawer"
@@ -1169,9 +1377,15 @@ func _build_turn_stream_off_controls() -> void:
 	gc_obs.add_child(ln_obs_password)
 	load_obs_fields()
 
-	for n: Control in [hs, ck_turn_stream_off_power_up, btn_obs_drawer, gc_obs]:
-		vb.add_child(n)
-		vb.move_child(n, at)
+	var at: int = 0
+	for n: Control in [ck_turn_stream_off_power_up, lb_turn_stream_off_note]:
+		vb_interactions.add_child(n)
+		vb_interactions.move_child(n, at)
+		at += 1
+	at = 0
+	for n: Control in [btn_obs_drawer, gc_obs]:
+		vb_advanced.add_child(n)
+		vb_advanced.move_child(n, at)
 		at += 1
 	# Collapsed again whenever the window is hidden: closed each time it shows.
 	visibility_changed.connect(_on_visibility_changed_obs_drawer)
@@ -1274,12 +1488,14 @@ func _on_ck_turn_stream_off_power_up_toggled(toggled_on: bool) -> void:
 # hands to Twitcher at every sign-in/connect. Before this drawer they could only
 # be entered through the disabled first-run welcome flow, i.e. by editing
 # settings.tres by hand.
-# Built in code right above btn_connect_twitch (the row under that button stays
-# hs_twitch: no note or spacer under it), before fit_to_content() measures the
-# window (start()). Same drawer as the OBS one: collapsed by default and again
-# whenever the window is hidden, it opens inside scr_config, so the window is
-# never resized (smoke checks config_twitch_credentials_drawer and
-# config_shown_once).
+# Built in code right above btn_connect_twitch, the first row of the Start tab
+# (the row under that button stays hs_twitch: no note or spacer under it),
+# before fit_to_content() measures the window (start()). Same drawer as the OBS
+# one: collapsed by default and again whenever the window is hidden, it opens
+# inside the Start tab's scroll container, so the window is never resized
+# (smoke checks config_twitch_credentials_drawer, config_tabs and
+# config_shown_once). Its last row, "Channel", is lb_twitch_login (moved here
+# from the scene: the channel the overlay connects to, read-only).
 # Committed like the other fields: Enter in a field, the primary button ("Save &
 # Start Overlay" / "Save & Return"), or "Connect with Twitcher" (the sign-in
 # uses what was typed). X while running drops an unsaved edit; X before Start
@@ -1314,8 +1530,8 @@ func _on_ck_turn_stream_off_power_up_toggled(toggled_on: bool) -> void:
 # (RSSettings.TWITCH_REDIRECT_URL_DEFAULT), to register in the Twitch
 # application. No other Twitch value needs typing: the broadcaster is read from
 # the first sign-in (RSTwitcher.ensure_broadcaster_id).
-const TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT := "+ Twitch app credentials"
-const TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT := "- Twitch app credentials"
+const TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT := "+ Twitch app credentials & channel"
+const TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT := "- Twitch app credentials & channel"
 const TWITCH_CLIENT_ID_PLACEHOLDER := "Client ID from dev.twitch.tv"
 const TWITCH_CLIENT_ID_KEPT_PLACEHOLDER := "Blank keeps the saved ID"
 const TWITCH_SECRET_PLACEHOLDER := "Client secret from dev.twitch.tv"
@@ -1338,7 +1554,6 @@ func _build_twitch_credentials_controls() -> void:
 	if btn_twitch_credentials_drawer != null:
 		return
 	var vb := btn_connect_twitch.get_parent() as Container
-	var at: int = btn_connect_twitch.get_index()
 
 	btn_twitch_credentials_drawer = Button.new()
 	btn_twitch_credentials_drawer.name = &"btn_twitch_credentials_drawer"
@@ -1380,14 +1595,26 @@ func _build_twitch_credentials_controls() -> void:
 	gc_twitch_credentials.add_child(ln_twitch_client_secret)
 	gc_twitch_credentials.add_child(_thanks_caption("Redirect"))
 	gc_twitch_credentials.add_child(ln_twitch_redirect_url)
-	gc_twitch_credentials.add_child(Control.new())
-	gc_twitch_credentials.add_child(btn_twitch_credentials_forget)
-	load_twitch_credential_fields()
+	var lb_channel := _thanks_caption("Channel")
+	lb_channel.name = &"lb_twitch_channel"
+	gc_twitch_credentials.add_child(lb_channel)
 
+	var at: int = btn_connect_twitch.get_index()
 	for n: Control in [btn_twitch_credentials_drawer, gc_twitch_credentials]:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
+	# The channel row: the scene's lb_twitch_login, moved in once the grid is
+	# inside the window, so reparent() keeps the scene owner (%lb_twitch_login
+	# stays valid). It leaves vb, so the drawer button becomes the tab's first row.
+	lb_twitch_login.reparent(gc_twitch_credentials, false)
+	lb_twitch_login.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lb_twitch_login.clip_text = true
+	lb_twitch_login.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	lb_twitch_login.mouse_filter = Control.MOUSE_FILTER_PASS
+	gc_twitch_credentials.add_child(Control.new())
+	gc_twitch_credentials.add_child(btn_twitch_credentials_forget)
+	load_twitch_credential_fields()
 	# Collapsed again whenever the window is hidden: closed each time it shows.
 	visibility_changed.connect(_on_visibility_changed_twitch_credentials_drawer)
 
@@ -1523,12 +1750,11 @@ func _take_twitch_credentials() -> bool:
 
 
 #region Custom media (M5: the streamer's own sounds and videos)
-# Built in code right below the OBS drawer (start(), after
-# _build_effects_volume_controls()), before fit_to_content() measures the
-# window, so every control exists before the window is first shown. Same
-# drawer as the OBS / Twitch credentials ones: collapsed by default and again
-# whenever the window is hidden, it opens inside scr_config, so the window is
-# never resized. Opening it, adding or removing items and every status message
+# Built in code on the Media & Chat tab, below the Discord invite (start(),
+# last), before fit_to_content() measures the window, so every control exists
+# before the window is first shown. Same drawer as the OBS / Twitch credentials
+# ones: collapsed by default and again whenever the window is hidden, it opens
+# inside the tab's scroll container, so the window is never resized. Opening it, adding or removing items and every status message
 # only change the scrolled content (smoke checks config_custom_media_drawer and
 # config_shown_once).
 # - The copyright agreement checkbox (RSSettings.custom_media_copyright_agreed,
@@ -1589,9 +1815,8 @@ var custom_media_status_error := false
 func _build_custom_media_controls() -> void:
 	if btn_custom_media_drawer != null:
 		return
-	var row_after: Control = gc_obs if gc_obs != null else ck_goal_unlock_thanks
-	var vb := row_after.get_parent() as Container
-	var at: int = row_after.get_index() + 1
+	var vb: Container = vb_media
+	var at: int = vb.get_child_count()
 
 	hs_custom_media = HSeparator.new()
 	hs_custom_media.name = &"hs_custom_media"
