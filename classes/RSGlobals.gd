@@ -3,7 +3,6 @@ class_name RSGlobals
 
 
 const pnl_settings_pack = preload ("res://instances/settings/pnl_settings.tscn")
-#const param_inspector_pack = preload ("res://instances/param_inspector.tscn")
 
 const msg_notif_pack = preload ("res://instances/msg_notification.tscn")
 const btn_user_pack = preload ("res://instances/entries/entry_user.tscn")

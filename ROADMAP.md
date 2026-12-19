@@ -53,7 +53,10 @@ Known issues:
 
 - Open GitHub issues kept here: **#48** (stale or missing class cache;
   `RSBoot` repairs it and the upgrade test covers it, see `docs/TESTING.md`),
-  **#80** and **#82** (see the issues on GitHub for details).
+  **#80** (zero-click setup vs local Twitcher auth: no longer undecided,
+  decided in favour of nivek and now near-term work, see "Near-term: replace
+  Twitcher with nivek" in section 4) and **#82** (see the issues on GitHub
+  for details).
 - **Oversized startup window: not confirmed fixed.** The fit helper
   (`RSUtl.fit_and_center_window_to_display()`) runs at boot, but
   `project.godot` still sets a 1920x1080 viewport, so the window is created at
@@ -117,6 +120,41 @@ viewer clicks a redeem in the Twitch Extension (panel under the stream)
 
 ## 4. Milestones
 
+### Near-term: replace Twitcher with nivek (Twitch auth and events)
+
+Kevin's call: start soon, ahead of the milestone order. This is the M3 work
+that removes the need for users to bring their own Twitch client ID/secret.
+
+- Goal: rotate Twitcher (`addons/twitcher`, `classes/RSTwitcher.gd`) out of
+  the overlay entirely. nivek does the Twitch API auth and delivers the
+  overlay's Twitch events over the relay.
+- Why: Twitcher runs Twitch's Authorization Code flow on the desktop, which
+  needs a `client_id` and `client_secret`, so everyone who downloads the
+  overlay has to supply both. That is a bad first-run experience. Kevin
+  doesn't love the swap but thinks it is necessary.
+- Prior design: GitHub issue
+  [#80](https://github.com/debugging-in-prod/ridiculous-stream-overlay/issues/80)
+  ("Design: Zero-click setup vs local Twitcher auth tradeoff"). Decided in
+  favour of its first alternative, server-side token exchange via nivek,
+  since nivek already holds the Twitch app credentials on the server.
+- This is not the old chat-through-nivek design: its dead relay command code
+  was removed in 18ebabc ("Remove dead relay command code (old
+  chat-through-nivek design)") and is not to be restored.
+- Deferred concern: overlay traffic plus peanutbudderbot command traffic
+  could be heavy on nivek. Kevin will deal with load when we get there.
+- Requirement: an existing `settings.tres` loads with every other setting
+  unchanged and passes `tests/run_upgrade.sh` plus a new upgrade fixture;
+  renamed keys go in `RSSettings.LEGACY_RENAMED_KEYS`; credential values are
+  never printed or logged.
+- Open questions: the relay event shape and ordering for each Twitch event
+  and for chat, and which events (if any) stay local; how the streamer signs
+  in through nivek (browser consent stays with the streamer); what replaces
+  "Connect with Twitcher" in the config window; what `RS.cheer_source()`
+  falls back to without a relay token.
+- Open question for Kevin (his call): after the switch, are the saved client
+  ID and secret, `broadcaster_id` and the Twitcher OAuth files kept, ignored
+  or deleted?
+
 ### M1: Stable everywhere
 
 Goal: the overlay runs reliably on Linux and Windows, with full click-through
@@ -176,8 +214,8 @@ Remaining work items:
 
 ### M3: Near-zero setup
 
-Goal: the only required setup is the first Twitcher auth and the peanutbudder
-token for the extension.
+Goal: the only required setup is the first Twitch sign-in (through nivek once
+Twitcher is replaced) and the peanutbudder token for the extension.
 
 Done when:
 - A new user gets to a working overlay with just those two steps.
@@ -187,8 +225,9 @@ Work items:
 - New config menus and changed first-run flows are allowed; the current flows
   can change. The disabled welcome flow can be dropped or replaced (its last
   unique job, entering Twitch app credentials, is in the config window now).
-- Remove the need for users to bring their own Twitch client ID/secret where
-  the relay can cover it.
+- Remove the need for users to bring their own Twitch client ID/secret: being
+  done by "Near-term: replace Twitcher with nivek" at the top of this
+  section.
 - Self-check (`tests/self_check.*`): add an opt-in authenticated relay check
   (hello with the device token) and a real Twitch token validation.
   `tests/self_check.ps1` has not been run on PowerShell yet.
@@ -288,9 +327,10 @@ Work items, in order:
 
 ## 7. Next five steps
 
-1. Run the tests and the manual checklist on the Windows laptop, including
-   window fit at boot (M1).
-2. Look into the Rapier warnings on 4.6.3.
+1. Start replacing Twitcher with nivek for Twitch auth and events (Near-term,
+   section 4; issue #80).
+2. M1: run the tests and the manual checklist on the Windows laptop,
+   including window fit at boot; look into the Rapier warnings on 4.6.3.
 3. M2: decide the chat panel default; make the OBS scene/source names
    configurable.
 4. M4: create the Bits products in the developer console and start Hosted
@@ -316,13 +356,14 @@ Work items, in order:
   reaches the overlay only through Twitch events, the Extension and chat
   commands. Open questions: localhost-only binding and auth, how it relates
   to the nivek relay, and a command set shared with the chat commands.
-- **ESPN football tracker (parked, needs Kevin's go-ahead).** Not started.
-  Idea: nivek follows one college football team picked by the streamer or
-  mods (e.g. Alabama), pulls live game updates from ESPN's public scoreboard
-  JSON (example:
+- **ESPN football tracker — scoreboard overlay element polling ESPN API for
+  live scores (parked behind the Twitcher-to-nivek swap, section 4; needs
+  Kevin's go-ahead).** Not started. Idea: a scoreboard element in the overlay
+  shows live scores for one college football team picked by the streamer or
+  mods (e.g. Alabama); nivek polls ESPN's public scoreboard JSON (example:
   `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?week=9&seasontype=2`),
-  and the overlay plays effects on key events like a touchdown, including
-  something silly. Kevin's requirements: (a) selective team following;
+  and the overlay also plays effects on key events like a touchdown,
+  including something silly. Kevin's requirements: (a) selective team following;
   (b) live updates from ESPN; (c) overlay effects for key events; (d) the
   streamer and mods control which team is followed. Novel feature: Kevin
   knows of no other Twitch bot or overlay with football integration. Open
