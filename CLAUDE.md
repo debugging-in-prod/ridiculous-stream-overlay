@@ -12,6 +12,7 @@ Ridiculous Stream: a transparent, click-through Godot overlay for Twitch streams
 - Open `project.godot` in the Godot editor, run `<godot-binary> --path <repo>`, or use an exported build.
 - `start.sh` is a gitignored local Linux helper for an experimental engine build. It is not in the repo, so don't reference it or rely on it.
 - For setup (Godot 4.6.1, Twitch sign-in, device token, self-check, what "working" looks like) follow `SETUP.md`; more background (OBS, user data) in `README.md`. Plans, decisions and known issues are in `ROADMAP.md`.
+- When a PR finishes a `ROADMAP.md` item, remove the item from `ROADMAP.md` instead of appending done/shipped history.
 - Setup self-check: `tests/self_check.sh` (Linux/macOS) / `tests/self_check.ps1` (Windows): PASS/FAIL/SKIP lines, exit 1 on any FAIL, offline unless `--online` / `-Online`, never prints a value (presence only); its offline test is step 11 of `tests/verify_isolation.sh`. The streamer does the Twitch browser sign-in/consent; never ask for or print tokens/secrets.
 - Enabled editor plugins: `kanban_tasks`, `script-ide`, `twitcher` (all bundled). `editorscriptmanager` and `ridiculous_coding` are gitignored upstream tools and are no longer enabled; don't re-add them to `project.godot`.
 - The app boots into config mode; the config window's primary button enters overlay mode (`RSMain.enter_config_mode` / `enter_overlay_mode`). The first-run welcome flow and the OBS module are disabled in code.
