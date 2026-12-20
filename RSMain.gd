@@ -330,9 +330,9 @@ func _activate_overlay() -> void:
 
 # Everything that receives events or opens a connection, started once when the
 # user starts the overlay (never at launch). Same order as the old boot path:
-# Twitch, then the relay before the cheer and redemption consumers (custom,
-# summary_mng) bind, so cheer_source() / redemption_source() resolve to it when
-# it is configured.
+# Twitch, then the relay before the cheer, redemption and follow / sub / raid
+# consumers (custom, summary_mng) bind, so cheer_source() / redemption_source()
+# / audience_source() resolve to it when it is configured.
 func _start_sources() -> void:
 	twitcher.start()
 	nivek_relay.start()
@@ -501,6 +501,19 @@ func redemption_source() -> Object:
 	return twitcher
 
 
+## The signal source for follows, subs and incoming raids, same rule as
+## cheer_source(): the nivek relay when it is configured (device token and relay
+## URL), otherwise the direct-Twitch path. Both expose `followed`, `subscribed`
+## and `raided` (RSTwitchEventData), so exactly one delivers and consumers
+## (RSCustom alerts, RSSummaryMng counts) bind to it. Configured, not
+## connected: while the relay is down or its token is rejected these don't
+## fire live (no fallback to Twitch).
+func audience_source() -> Object:
+	if nivek_relay and nivek_relay.is_enabled():
+		return nivek_relay
+	return twitcher
+
+
 ## Re-points the cheer consumers at whatever cheer_source() now returns.
 ## RSCustom and RSSummaryMng bind once in their own start(), so a device token
 ## entered after boot would otherwise leave cheers on the path that was live at
@@ -521,6 +534,32 @@ func rebind_redemption_source() -> void:
 		return
 	var consumers: Array[Callable] = [custom.on_channel_points_redeemed, summary_mng._on_channel_points_redeemed]
 	_rebind_source(&"channel_points_redeemed", redemption_source(), consumers)
+
+
+## Re-points the follow / sub / raid consumers at whatever audience_source()
+## now returns, like rebind_cheer_source (same rules: called when the device
+## token changes, idempotent, a no-op before Start).
+func rebind_audience_source() -> void:
+	if not overlay_active:
+		return
+	var active: Object = audience_source()
+	_rebind_source(&"followed", active, audience_consumers(&"followed"))
+	_rebind_source(&"subscribed", active, audience_consumers(&"subscribed"))
+	_rebind_source(&"raided", active, audience_consumers(&"raided"))
+
+
+## The consumers bound to one audience signal (followed, subscribed, raided)
+## of audience_source(). The smoke test checks the binding with it.
+func audience_consumers(signal_name: StringName) -> Array[Callable]:
+	var out: Array[Callable] = []
+	match signal_name:
+		&"followed":
+			out = [custom.on_followed]
+		&"subscribed":
+			out = [custom.on_subscribed, summary_mng._on_subscribed]
+		&"raided":
+			out = [custom.on_raided, summary_mng._on_raided]
+	return out
 
 
 # Connects each consumer to `signal_name` on `active` and disconnects it from

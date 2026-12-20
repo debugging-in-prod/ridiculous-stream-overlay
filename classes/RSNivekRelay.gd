@@ -7,16 +7,21 @@ class_name RSNivekRelay
 ## RSTwitcher.channel_points_redeemed; consumers bind to whichever of the two
 ## sources RSMain.cheer_source() / RSMain.redemption_source() returns, so only
 ## one delivers), power-ups and Extension interactions as RSTwitchEventData
-## too, and slot machine spins (kind "slots") and roulette spins (kind
-## "roulette") as raw payload Dictionaries (slots_spun, roulette_spun). Unknown
+## too, follows, subs and incoming raids as the same RSTwitchEventData signals
+## as RSTwitcher.followed / subscribed / raided (consumers bind to
+## RSMain.audience_source(), so only one delivers; gift batches and shared
+## resubs as the relay-only sub_gifted / resubscribed), and slot machine spins
+## (kind "slots") and roulette spins (kind "roulette") as raw payload
+## Dictionaries (slots_spun, roulette_spun). Unknown
 ## kinds are logged and skipped. Every event
 ## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
 ## envelope id and seq (relay_event_id, relay_seq) so paid handlers can dedupe
 ## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers), plus how
 ## it arrived (relay_replay: replayed backlog or flagged replay/backfill;
 ## relay_ts / relay_newest_ts: server times) so a live-only effect (Turn
-## Stream Off, RSCustom.turn_stream_off_stale_reason) and channel-point reward
-## effects (RSCustom.redemption_stale_reason) can refuse replayed or stale
+## Stream Off, RSCustom.turn_stream_off_stale_reason), channel-point reward
+## effects (RSCustom.redemption_stale_reason) and follow / sub / raid alerts
+## (RSCustom.audience_stale_reason) can refuse replayed or stale
 ## events. Every other consumer ignores those, so replay behaves as before. See
 ## ~/code/nivek cmd/core-api overlay relay.
 ##
@@ -63,6 +68,28 @@ signal cheered(data: RSTwitchEventData)
 ## "channel.channel_points_custom_reward_redemption.add" and the same fields
 ## RSTwitcher fills (redemption_event_body).
 signal channel_points_redeemed(data: RSTwitchEventData)
+
+## Mirror RSTwitcher.followed / subscribed / raided so consumers can bind to
+## either source (RSMain.audience_source()). `data` has the type
+## "channel.follow" / "channel.subscribe" / "channel.raid" and the same fields
+## RSTwitcher fills, rebuilt from nivek's FollowPayload / SubscribePayload /
+## RaidPayload (audience_event_body). Like Twitch, a gift of N subs also comes
+## as N "subscribe" events with is_gift true (one per recipient): those are
+## what the alerts and the summary use, exactly as on the Twitcher path.
+signal followed(data: RSTwitchEventData)
+signal subscribed(data: RSTwitchEventData)
+signal raided(data: RSTwitchEventData)
+
+## Relay-only, no consumer today (RSTwitcher routes neither event, and the
+## alerts and summary keep the Twitcher behaviour): a gift batch from the
+## gifter's side (kind "sub_gift", type "channel.subscription.gift": total,
+## tier, is_anonymous, cumulative_total) and a resub shared in chat (kind
+## "resub", type "channel.subscription.message": tier, message,
+## cumulative_months, streak_months, duration_months). A consumer of
+## sub_gifted must not count the gift again: its recipients already arrive as
+## subscribed events with is_gift true.
+signal sub_gifted(data: RSTwitchEventData)
+signal resubscribed(data: RSTwitchEventData)
 
 ## Custom Power-up redemptions (paid with Bits). These have no twitcher
 ## equivalent -- the addon predates the event -- so they only come via nivek.
@@ -128,6 +155,19 @@ const _KIND_CHEER := "cheer"
 const _KIND_REDEMPTION := "redemption"
 const _KIND_POWER_UP := "power_up"
 const _KIND_EXTENSION := "extension"
+const _KIND_FOLLOW := "follow"
+const _KIND_SUBSCRIBE := "subscribe"
+const _KIND_SUB_GIFT := "sub_gift"
+const _KIND_RESUB := "resub"
+const _KIND_RAID := "raid"
+## Relay audience kind -> the Twitch EventSub type its RSTwitchEventData gets.
+const AUDIENCE_TYPES: Dictionary = {
+	"follow": "channel.follow",
+	"subscribe": "channel.subscribe",
+	"sub_gift": "channel.subscription.gift",
+	"resub": "channel.subscription.message",
+	"raid": "channel.raid",
+}
 const _KIND_SLOTS := "slots"
 const _KIND_ROULETTE := "roulette"
 const _KIND_GOAL := "goal"
@@ -168,6 +208,10 @@ var _replayed_goal_unlocked: Dictionary = {}
 ## Goal frames dropped because the payload failed goal_parse (read by the
 ## smoke test). The cursor still advances past them.
 var goal_frames_invalid: int = 0
+## follow / subscribe / sub_gift / resub / raid frames dropped because the
+## payload was unusable (audience_event_body returned {}; read by the smoke
+## test). The cursor still advances past them.
+var audience_invalid: int = 0
 ## Event frames dropped as already handled (rules 1 and 2 in the class doc). See
 ## _handle_event; read by the smoke test.
 var events_skipped: int = 0
@@ -176,9 +220,10 @@ var events_skipped: int = 0
 var cursor_resets: int = 0
 
 
-## True when the relay is configured. When false, RSMain.cheer_source() and
-## RSMain.redemption_source() fall back to the direct-Twitch path so cheers and
-## channel-point redemptions keep working as before.
+## True when the relay is configured. When false, RSMain.cheer_source(),
+## RSMain.redemption_source() and RSMain.audience_source() fall back to the
+## direct-Twitch path so cheers, channel-point redemptions, follows, subs and
+## raids keep working as before.
 func is_enabled() -> bool:
 	return not _url().is_empty() and not _token().is_empty()
 
@@ -193,7 +238,7 @@ var started: bool = false
 func start() -> void:
 	started = true
 	if not is_enabled():
-		_log.i("nivek relay disabled (relay url or device token not set); cheers and channel-point redemptions stay on the Twitch path")
+		_log.i("nivek relay disabled (relay url or device token not set); cheers, channel-point redemptions, follows, subs and raids stay on the Twitch path")
 		return
 
 	_last_seq = _load_cursor()
@@ -466,6 +511,22 @@ func _handle_event(event: Variant) -> void:
 			# RSTwitchEventData via the "extension.bits" parser case.
 			if typeof(payload) == TYPE_DICTIONARY:
 				extension_interaction.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("extension.bits", payload), event_id, seq, paid_ctx))
+		_KIND_FOLLOW, _KIND_SUBSCRIBE, _KIND_SUB_GIFT, _KIND_RESUB, _KIND_RAID:
+			# nivek's flat audience payloads rebuilt into the Twitch body shape
+			# RSTwitcher hands the parser, so consumers get an identical event
+			# whichever source delivered it. follow / subscribe / raid are
+			# emitted whether or not the relay is the audience source: only the
+			# active source has the consumers bound (RSMain.audience_source).
+			# Dedupe and the replayed / stale skip happen in the consumers
+			# (RSCustom.on_followed / on_subscribed / on_raided, RSSummaryMng),
+			# like redemptions. Only usernames are logged, never ids.
+			var body := audience_event_body(kind, payload)
+			if body.is_empty():
+				audience_invalid += 1
+				_log.w("nivek relay: %s event (seq %d) with a missing or unusable payload, ignored" % [kind, seq])
+			else:
+				var data := _with_relay_ids(RSTwitchEventData.create_from_event_body(AUDIENCE_TYPES[kind], body), event_id, seq, paid_ctx)
+				_emit_audience(kind, data)
 		_KIND_SLOTS:
 			# Passed on as-is with how it arrived (see slots_spun):
 			# RSCustom.on_slots_spun validates the fields, drops duplicates
@@ -520,6 +581,7 @@ func _handle_event(event: Variant) -> void:
 	# re-delivery: RSCustom saves their id to the paid ledger (RSPaidLedger)
 	# before the effect runs and skips it as a duplicate after the restart (a
 	# redemption re-delivered in the backlog is skipped as replayed anyway).
+	# Follow / sub / raid alerts work the same way (RSCustom.audience_seen).
 	# Guard: a seq-0 frame (goal state) never moves or writes the cursor.
 	if seq > 0 and seq > _last_seq:
 		_last_seq = seq
@@ -535,6 +597,104 @@ static func _with_relay_ids(data: RSTwitchEventData, event_id: String, seq: int,
 	data.relay_ts = float(ctx.get("ts", -1.0))
 	data.relay_newest_ts = float(ctx.get("newest_ts", -1.0))
 	return data
+
+
+# Emits one parsed audience event on its signal, with one info line.
+func _emit_audience(kind: String, data: RSTwitchEventData) -> void:
+	var who := data.display_name if not data.display_name.is_empty() else data.username
+	var how := "replayed" if data.relay_replay else "live"
+	match kind:
+		_KIND_FOLLOW:
+			_log.i("nivek relay: follow (%s, seq %d) user=%s" % [how, data.relay_seq, data.username])
+			followed.emit(data)
+		_KIND_SUBSCRIBE:
+			_log.i("nivek relay: subscribe (%s, seq %d) user=%s tier=%d gift=%s" % [how, data.relay_seq, data.username, data.tier, data.is_gift])
+			subscribed.emit(data)
+		_KIND_RAID:
+			_log.i("nivek relay: raid (%s, seq %d) from=%s viewers=%d" % [how, data.relay_seq, data.from_broadcaster_username, data.viewers])
+			raided.emit(data)
+		_KIND_SUB_GIFT:
+			# No alert and no count of its own: each recipient also arrives as a
+			# "subscribe" with is_gift true, and that is what is alerted and
+			# counted (the Twitcher path has only those too).
+			_log.i("nivek relay: sub_gift (%s, seq %d) from=%s total=%d tier=%d: no alert of its own, the recipients' gifted subs are shown and counted" % [
+				how, data.relay_seq, "anonymous" if data.is_anonymous else who, data.total, data.tier])
+			sub_gifted.emit(data)
+		_KIND_RESUB:
+			_log.i("nivek relay: resub (%s, seq %d) user=%s months=%d" % [how, data.relay_seq, data.username, data.cumulative_months])
+			resubscribed.emit(data)
+
+
+## nivek's flat audience payload for `kind` (follow, subscribe, sub_gift,
+## resub, raid; overlayrelay FollowPayload, SubscribePayload, SubGiftPayload,
+## ResubPayload, RaidPayload) rebuilt as the Twitch EventSub body
+## RSTwitchEventData.create_from_event_body reads for AUDIENCE_TYPES[kind], or
+## {} when unusable: not an object, an unknown kind, no viewer name at all
+## (user_login and user_name both empty; for raid the from_broadcaster_ ones),
+## or a sub_gift that is not anonymous but names nobody, or has total < 1.
+## Otherwise every field is optional: a missing, null or wrongly typed string
+## reads "", a number reads 0 unless it is a number (or an integer string), a
+## bool reads false unless it is true. user_id is left out unless it is a
+## whole number, as on a Twitch body without one (user_id stays 0); a raid's
+## from_broadcaster_user_id reads "0" then. tier stays Twitch's string
+## ("1000", "2000", "3000"; "0" when unusable). Static so the smoke test can
+## check it directly.
+static func audience_event_body(kind: String, payload: Variant) -> Dictionary:
+	if typeof(payload) != TYPE_DICTIONARY or not AUDIENCE_TYPES.has(kind):
+		return {}
+	var p: Dictionary = payload
+	if kind == _KIND_RAID:
+		var from_login := _payload_str(p, "from_broadcaster_user_login")
+		var from_name := _payload_str(p, "from_broadcaster_user_name")
+		if from_login.strip_edges().is_empty() and from_name.strip_edges().is_empty():
+			return {}
+		var from_id := _payload_str(p, "from_broadcaster_user_id")
+		return {
+			"from_broadcaster_user_id": from_id if from_id.is_valid_int() else "0",
+			"from_broadcaster_user_login": from_login,
+			"from_broadcaster_user_name": from_name,
+			"viewers": maxi(_payload_int(p, "viewers"), 0),
+		}
+	var login := _payload_str(p, "user_login")
+	var display := _payload_str(p, "user_name")
+	var nameless := login.strip_edges().is_empty() and display.strip_edges().is_empty()
+	var body := {"user_login": login, "user_name": display}
+	var user_id := _payload_str(p, "user_id")
+	if user_id.is_valid_int():
+		body["user_id"] = user_id
+	var tier := str(_payload_int(p, "tier"))
+	match kind:
+		_KIND_FOLLOW:
+			if nameless:
+				return {}
+			body["followed_at"] = _payload_str(p, "followed_at")
+		_KIND_SUBSCRIBE:
+			if nameless:
+				return {}
+			body["tier"] = tier
+			body["is_gift"] = p.get("is_gift") is bool and p["is_gift"]
+		_KIND_SUB_GIFT:
+			var anonymous: bool = p.get("is_anonymous") is bool and p["is_anonymous"]
+			var total := _payload_int(p, "total")
+			if (nameless and not anonymous) or total < 1:
+				return {}
+			body["is_anonymous"] = anonymous
+			body["tier"] = tier
+			body["total"] = total
+			var cumulative := _payload_int(p, "cumulative_total")
+			if cumulative > 0:
+				body["cumulative_total"] = cumulative
+		_KIND_RESUB:
+			if nameless:
+				return {}
+			body["tier"] = tier
+			body["message"] = {"text": _payload_str(p, "message"), "emotes": []}
+			body["cumulative_months"] = maxi(_payload_int(p, "cumulative_months"), 0)
+			var streak := _payload_int(p, "streak_months")
+			if streak > 0:
+				body["streak_months"] = streak
+			body["duration_months"] = maxi(_payload_int(p, "duration_months"), 0)
+	return body
 
 
 ## nivek's flat redemption payload (overlayrelay.RedemptionPayload: user_id,

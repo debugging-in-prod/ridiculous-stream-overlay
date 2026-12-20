@@ -701,7 +701,38 @@ data.
   from an unseen viewer adds no names to `RSDiagnostics.collect_names()`
   (the relay registers none). `startup_before_start` / `startup_after_start`
   also check the redemption consumers are unbound before Start and on
-  twitcher after it.
+  twitcher after it (and the follow / sub / raid consumers likewise).
+- `relay_audience`: follows, subs and raids through the nivek relay, the same
+  way as `relay_redemption` (alerts and "Names on screen" off for the check,
+  so nothing renders; `RSCustom.audience_alerted` counts handlers that went on
+  to their alert). `RS.audience_source()` is twitcher with no device token,
+  every consumer of `followed` / `subscribed` / `raided`
+  (`RS.audience_consumers`) bound to it only; with a dummy token and relay URL
+  it is the relay and `RS.rebind_audience_source()` (twice) moves them all.
+  `follow`, `subscribe` and `raid` frames in nivek's exact payload shapes give
+  the same `RSTwitchEventData` fields as RSTwitcher builds from the matching
+  Twitch bodies (relay ids set), are alerted once and the sub and raid counted
+  once; the same events from Twitch EventSub meanwhile do nothing (no double
+  firing). Gifts: a `sub_gift` (total 3) plus three `subscribe` with
+  `is_gift` true alert and count the three recipients only, as the Twitcher
+  path does; `sub_gifted` fires once with total / tier / cumulative total, an
+  anonymous `sub_gift` with empty user fields is accepted, and a `resub`
+  fires `resubscribed` (message, months) without an alert or a count. A
+  follow replayed before `ready`, a sub flagged `backfill` and a raid 600 s
+  older than the newest relay event show nothing (`audience_skipped` + 3;
+  `audience_stale_reason` also checked directly), the sub and raid are still
+  counted once, and the cursor (memory and file) passes each. The ids again
+  show nothing (`RSCustom.audience_duplicates` + 5) and count nothing
+  (`RSSummaryMng.audience_duplicates` + 3: follows aren't counted); they are
+  in the paid ledger (`"seen"` → `"audience"`), a fresh RSCustom on a copy
+  skips them, a ledger without `"audience"` and a summary without
+  `counted_audience_ids` load with none, and an empty id is never a
+  duplicate. Malformed frames (non-object payload, no viewer name, a nameless
+  non-anonymous `sub_gift`, `total` 0) are dropped (`audience_invalid`, no
+  signal), wrongly typed fields next to a name read safe defaults, and the
+  cursor passes every frame. With the token cleared it is back on twitcher
+  and Twitch follows / raids are alerted again; a relay frame then reaches no
+  consumer.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary

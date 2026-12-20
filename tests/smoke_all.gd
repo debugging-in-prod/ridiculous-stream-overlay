@@ -719,6 +719,8 @@ func _run() -> void:
 	await _test_paid_dedupe_cheer()
 	# Channel-point redemptions through the relay (#80 step 1).
 	await _test_relay_redemption()
+	# Follows, subs, gifts, resubs and raids through the relay (#80, next step).
+	await _test_relay_audience()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
@@ -3386,6 +3388,349 @@ func _test_relay_redemption() -> void:
 		restored, fallback, names_ok, runs[0]])
 
 
+## Follows, subs and raids through the nivek relay (#80, next step after
+## redemptions), after Start. Counts RSCustom.audience_alerted (handlers that
+## went on to their alert) and the smoke user's RSSummaryMng sub / raid counts;
+## alerts and names are off so nothing renders.
+## a) RS.audience_source(): twitcher with no device token and every consumer
+##    of followed / subscribed / raided (RS.audience_consumers) bound to it
+##    only; with a dummy device token and relay url (no socket opened) the
+##    relay, and rebind_audience_source (twice: idempotent) moves them all.
+## b) follow, subscribe and raid frames in nivek's exact FollowPayload /
+##    SubscribePayload / RaidPayload shape give RSTwitchEventData equal field
+##    for field to what RSTwitcher builds from the matching Twitch body, with
+##    the relay ids set; each is alerted once, the sub and raid counted once.
+## c) The same three from Twitch EventSub while the relay is the source:
+##    nothing alerted or counted (no double firing).
+## d) Gifts: one sub_gift (total 3) plus 3 subscribe with is_gift true. Like
+##    the Twitcher path, the 3 recipients are alerted and counted, the
+##    sub_gift is neither (sub_gifted fires once, with total / tier); an
+##    anonymous sub_gift with empty user fields is accepted. A resub fires
+##    resubscribed (message, months) and is neither alerted nor counted.
+## e) Replayed (backlog before "ready"), flagged replay and stale (> 60 s
+##    older than the newest relay event) audience events show no alert
+##    (audience_skipped + 3; also RSCustom.audience_stale_reason directly, a
+##    direct-Twitch event is never refused), a skipped sub / raid is still
+##    counted once, and the cursor advances (memory and file).
+## f) Dedupe on relay_event_id: the ids from b) and e) again show nothing
+##    (RSCustom.audience_duplicates) and count nothing
+##    (RSSummaryMng.audience_duplicates). The ids are in the paid ledger
+##    ("seen"/"audience"); a fresh RSCustom on a copy skips them; a ledger
+##    without "audience" loads with none; the summary saves
+##    "counted_audience_ids" and an older summary loads with none. An empty
+##    id (direct-Twitch path) is never a duplicate.
+## g) Malformed: a non-object payload, nameless follow / subscribe / resub /
+##    raid, a nameless non-anonymous sub_gift and a sub_gift with total 0 are
+##    dropped (audience_invalid, nothing emitted); wrongly typed fields with a
+##    name read safe defaults; every frame advances the cursor.
+## h) Relay off again: back on twitcher, a Twitch follow is alerted (fallback).
+func _test_relay_audience() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var tw: RSTwitcher = RS.twitcher
+	var c: RSCustom = RS.custom
+	var mng: RSSummaryMng = RS.summary_mng
+	var s: RSSettings = RS.settings
+	var saved_names: bool = s.names_on_screen_enabled
+	var saved_alerts: bool = s.event_alerts_enabled
+	s.names_on_screen_enabled = false
+	s.event_alerts_enabled = false
+	var got := {"followed": [], "subscribed": [], "raided": [], "sub_gifted": [], "resubscribed": []}
+	var grabs := {}
+	for sig_name: String in got:
+		var list: Array = got[sig_name]
+		var grab := func(d: RSTwitchEventData) -> void: list.append(d)
+		grabs[sig_name] = grab
+		relay.connect(sig_name, grab)
+	var clear_got := func() -> void:
+		for sig_name: String in got:
+			(got[sig_name] as Array).clear()
+	var bound_to := func(src: Object) -> bool:
+		var other: Object = relay if src == tw else tw
+		for sig: StringName in [&"followed", &"subscribed", &"raided"]:
+			var consumers: Array[Callable] = RS.audience_consumers(sig)
+			if consumers.is_empty():
+				return false
+			for consumer: Callable in consumers:
+				if not src.is_connected(sig, consumer) or other.is_connected(sig, consumer):
+					return false
+		return true
+
+	# --- a) relay off: twitcher; on: relay ---
+	var off_ok: bool = not relay.is_enabled() and RS.audience_source() == tw and bound_to.call(tw)
+	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
+	var saved_ws: Variant = relay._ws
+	var saved_ready: bool = relay._ready_seen
+	relay._ready_seen = true
+	relay._newest_ts = -1.0
+	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	RS.rebind_audience_source()
+	RS.rebind_audience_source()
+	var on_ok: bool = relay.is_enabled() and RS.audience_source() == relay and bound_to.call(relay) \
+		and relay._ws == saved_ws
+
+	# --- b) nivek's exact shapes, parity with Twitcher ---
+	var ts := "2026-12-19T12:00:00Z"
+	var uid := str(SMOKE_USER_ID)
+	var follow_p := {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "followed_at": "2026-12-19T11:59:58Z"}
+	var sub_p := {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "tier": "2000", "is_gift": false}
+	var raid_p := {"from_broadcaster_user_id": uid, "from_broadcaster_user_login": SMOKE_USER,
+		"from_broadcaster_user_name": "RsoSmokeUser", "viewers": 9001}
+	var alerted0: int = c.audience_alerted
+	var subs0: int = _audience_counts()[0]
+	var raids0: int = _audience_counts()[1]
+	var seq_f := _relay_frame("follow", follow_p, ts, "smoke-aud-follow-1")
+	var seq_s := _relay_frame("subscribe", sub_p, ts, "smoke-aud-sub-1")
+	var seq_r := _relay_frame("raid", raid_p, ts, "smoke-aud-raid-1")
+	await _physics_frames(2)
+	var got_three: bool = (got["followed"] as Array).size() == 1 and (got["subscribed"] as Array).size() == 1 \
+		and (got["raided"] as Array).size() == 1
+	var parity_bad: Array[String] = []
+	if got_three:
+		var pairs := [
+			[got["followed"][0], "channel.follow", {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+				"broadcaster_user_id": "1", "broadcaster_user_login": "b", "broadcaster_user_name": "B",
+				"followed_at": "2026-12-19T11:59:58Z"}, "smoke-aud-follow-1", seq_f],
+			[got["subscribed"][0], "channel.subscribe", {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+				"broadcaster_user_id": "1", "broadcaster_user_login": "b", "broadcaster_user_name": "B",
+				"tier": "2000", "is_gift": false}, "smoke-aud-sub-1", seq_s],
+			[got["raided"][0], "channel.raid", {"from_broadcaster_user_id": uid, "from_broadcaster_user_login": SMOKE_USER,
+				"from_broadcaster_user_name": "RsoSmokeUser", "to_broadcaster_user_id": "1",
+				"to_broadcaster_user_login": "b", "to_broadcaster_user_name": "B", "viewers": 9001}, "smoke-aud-raid-1", seq_r],
+		]
+		for pair: Array in pairs:
+			var d: RSTwitchEventData = pair[0]
+			var ref := RSTwitchEventData.create_from_event_body(pair[1], pair[2])
+			for f: String in ["type", "user_id", "username", "display_name", "followed_at", "from_broadcaster_user_id",
+					"from_broadcaster_username", "from_broadcaster_display_name", "viewers", "tier", "is_gift",
+					"is_anonymous", "message", "bits", "created_at"]:
+				if d.get(f) != ref.get(f):
+					parity_bad.append("%s.%s=%s/%s" % [pair[1], f, d.get(f), ref.get(f)])
+			if d.relay_event_id != pair[3] or d.relay_seq != pair[4] or d.relay_replay:
+				parity_bad.append("%s.relay_ids" % pair[1])
+	var b_fields: bool = got_three and got["subscribed"][0].tier == 2000 and got["raided"][0].viewers == 9001 \
+		and got["followed"][0].followed_at == "2026-12-19T11:59:58Z" and got["raided"][0].from_broadcaster_user_id == SMOKE_USER_ID
+	var alerted_b: bool = c.audience_alerted == alerted0 + 3
+	var counted_b: bool = _audience_counts()[0] == subs0 + 1 and _audience_counts()[1] == raids0 + 1
+	var b_ok: bool = got_three and parity_bad.is_empty() and b_fields and alerted_b and counted_b and relay._last_seq == seq_r
+
+	# --- c) Twitch delivers the same while the relay is the source ---
+	var counts_b: Array = _audience_counts()
+	_eventsub("channel.follow", follow_p)
+	_eventsub("channel.subscribe", sub_p)
+	_eventsub("channel.raid", raid_p)
+	await _physics_frames(2)
+	var no_double: bool = c.audience_alerted == alerted0 + 3 and _audience_counts() == counts_b
+
+	# --- d) gifts and resubs ---
+	clear_got.call()
+	var alerted_d0: int = c.audience_alerted
+	var gift_p := {"user_id": "990000055", "user_login": "rso_smoke_gifter", "user_name": "RsoSmokeGifter",
+		"is_anonymous": false, "tier": "1000", "total": 3, "cumulative_total": 12}
+	_relay_frame("sub_gift", gift_p, ts, "smoke-aud-gift-1")
+	for i in 3:
+		_relay_frame("subscribe", {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+			"tier": "1000", "is_gift": true}, ts, "smoke-aud-gift-sub-%d" % i)
+	_relay_frame("sub_gift", {"user_id": "", "user_login": "", "user_name": "", "is_anonymous": true,
+		"tier": "3000", "total": 1}, ts, "smoke-aud-gift-anon")
+	var seq_resub := _relay_frame("resub", {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+		"tier": "1000", "message": "two years!", "cumulative_months": 24, "streak_months": 3, "duration_months": 1},
+		ts, "smoke-aud-resub-1")
+	await _physics_frames(2)
+	var gifts: Array = got["sub_gifted"]
+	var gift_ok: bool = gifts.size() == 2 and gifts[0].type == "channel.subscription.gift" and gifts[0].total == 3 \
+		and gifts[0].tier == 1000 and gifts[0].cumulative_total == 12 and gifts[0].username == "rso_smoke_gifter" \
+		and not gifts[0].is_anonymous and gifts[1].is_anonymous and gifts[1].username == "" and gifts[1].total == 1 \
+		and gifts[1].cumulative_total == 0
+	var recipients_ok: bool = (got["subscribed"] as Array).size() == 3 and got["subscribed"][0].is_gift
+	var resubs: Array = got["resubscribed"]
+	var resub_ok: bool = resubs.size() == 1 and resubs[0].type == "channel.subscription.message" \
+		and resubs[0].message == "two years!" and resubs[0].cumulative_months == 24 and resubs[0].streak_months == 3 \
+		and resubs[0].duration_months == 1 and resubs[0].tier == 1000
+	# 3 recipient alerts, none for either sub_gift or the resub; 3 subs counted.
+	var gift_counted: bool = c.audience_alerted == alerted_d0 + 3 and _audience_counts()[0] == counts_b[0] + 3 \
+		and _audience_counts()[1] == counts_b[1]
+	var d_ok: bool = gift_ok and recipients_ok and resub_ok and gift_counted and relay._last_seq == seq_resub
+
+	# --- e) replayed / flagged / stale ---
+	var counts_d: Array = _audience_counts()
+	var skipped0: int = c.audience_skipped
+	var alerted_e0: int = c.audience_alerted
+	var now_t := _slots_time(0)
+	relay._ready_seen = false
+	var seq_replay := _relay_frame("follow", follow_p, now_t, "smoke-aud-replay-1")
+	var cursor_replay: bool = relay._last_seq == seq_replay and _slots_cursor_file() == str(seq_replay)
+	relay._ready_seen = true
+	var flagged := sub_p.duplicate()
+	flagged["backfill"] = true
+	var seq_flagged := _relay_frame("subscribe", flagged, now_t, "smoke-aud-flagged-1")
+	relay._newest_ts = Time.get_unix_time_from_system()
+	var seq_stale := _relay_frame("raid", raid_p, _slots_time(-600), "smoke-aud-stale-1")
+	await _physics_frames(2)
+	var cursor_e: bool = cursor_replay and relay._last_seq == seq_stale and _slots_cursor_file() == str(seq_stale) \
+		and seq_flagged < seq_stale
+	var skipped_ok: bool = c.audience_skipped == skipped0 + 3 and c.audience_alerted == alerted_e0
+	var counted_e: bool = _audience_counts()[0] == counts_d[0] + 1 and _audience_counts()[1] == counts_d[1] + 1
+	var live_ref := RSTwitchEventData.create_from_event_body("channel.follow", follow_p)
+	var replay_ref := RSTwitchEventData.create_from_event_body("channel.follow", follow_p)
+	replay_ref.relay_replay = true
+	var old_ref := RSTwitchEventData.create_from_event_body("channel.raid", raid_p)
+	old_ref.relay_ts = 1000.0
+	old_ref.relay_newest_ts = 1000.0 + RSCustom.AUDIENCE_MAX_AGE_S + 1.0
+	var near_ref := RSTwitchEventData.create_from_event_body("channel.raid", raid_p)
+	near_ref.relay_ts = 1000.0
+	near_ref.relay_newest_ts = 1000.0 + RSCustom.AUDIENCE_MAX_AGE_S - 1.0
+	var reason_ok: bool = RSCustom.audience_stale_reason(live_ref) == "" \
+		and RSCustom.audience_stale_reason(replay_ref) != "" \
+		and RSCustom.audience_stale_reason(old_ref) != "" \
+		and RSCustom.audience_stale_reason(near_ref) == ""
+	var e_ok: bool = cursor_e and skipped_ok and counted_e and reason_ok
+
+	# --- f) dedupe on relay_event_id, persisted ---
+	relay._newest_ts = -1.0
+	var counts_e: Array = _audience_counts()
+	var cdup0: int = c.audience_duplicates
+	var mdup0: int = mng.audience_duplicates
+	var alerted_f0: int = c.audience_alerted
+	_relay_frame("follow", follow_p, now_t, "smoke-aud-follow-1")
+	_relay_frame("subscribe", sub_p, now_t, "smoke-aud-sub-1")
+	_relay_frame("raid", raid_p, now_t, "smoke-aud-raid-1")
+	_relay_frame("follow", follow_p, now_t, "smoke-aud-replay-1")
+	var seq_dup := _relay_frame("raid", raid_p, now_t, "smoke-aud-stale-1")
+	await _physics_frames(2)
+	# RSCustom: all 5 are duplicates. The summary: the sub and both raids (it
+	# doesn't count follows).
+	var dup_ok: bool = c.audience_alerted == alerted_f0 and c.audience_duplicates == cdup0 + 5 \
+		and mng.audience_duplicates == mdup0 + 3 and _audience_counts() == counts_e and relay._last_seq == seq_dup
+	var on_disk: Dictionary = RSPaidLedger.read_file(c.paid_ledger_path, c.paid_ledger_tmp_path)
+	var aud_ids: Array = on_disk["seen"]["audience"]
+	var ledger_ok: bool = aud_ids.has("follow:smoke-aud-follow-1") and aud_ids.has("subscribe:smoke-aud-sub-1") \
+		and aud_ids.has("raid:smoke-aud-raid-1") and aud_ids.has("follow:smoke-aud-replay-1")
+	const COPY_P := "user://smoke_audience_ledger.json"
+	const COPY_TMP := "user://smoke_audience_ledger.json.tmp"
+	_remove_test_file(COPY_P)
+	_remove_test_file(COPY_TMP)
+	var copy: Dictionary = on_disk.duplicate(true)
+	copy["pending"] = []
+	RSPaidLedger.write_file(COPY_P, COPY_TMP, copy)
+	var c2 := RSCustom.new()
+	c2.paid_ledger_path = COPY_P
+	c2.paid_ledger_tmp_path = COPY_TMP
+	c2._build_effects()
+	c2._load_paid_ledger()
+	var again := RSTwitchEventData.create_from_event_body("channel.subscribe", sub_p)
+	again.relay_event_id = "smoke-aud-sub-1"
+	var restart_ok: bool = c2._audience_refused("subscribe", again, SMOKE_USER) and c2.audience_duplicates == 1
+	c2.free()
+	_remove_test_file(COPY_P)
+	_remove_test_file(COPY_TMP)
+	_write_test_file(COPY_P, JSON.stringify({"version": 1, "seen": {"paid": [], "cheer": [], "redemption": ["redemption:x"]}, "pending": []}))
+	var old_read: Dictionary = RSPaidLedger.read_file(COPY_P, COPY_TMP)
+	var old_ledger_ok: bool = (old_read["seen"]["audience"] as Array).is_empty() \
+		and old_read["seen"]["redemption"] == ["redemption:x"]
+	_remove_test_file(COPY_P)
+	var no_id_alerted0: int = c.audience_alerted
+	c.on_followed(RSTwitchEventData.create_from_event_body("channel.follow", follow_p))
+	c.on_followed(RSTwitchEventData.create_from_event_body("channel.follow", follow_p))
+	var no_id_ok: bool = c.audience_alerted == no_id_alerted0 + 2 and c.audience_duplicates == cdup0 + 5
+	var sdict: Dictionary = JSON.parse_string(JSON.stringify(mng.summary.to_dict()))
+	var summary_saved: bool = RSSummaryMng.RSSummary.from_json(sdict).counted_audience.has("subscribe:smoke-aud-sub-1")
+	sdict.erase("counted_audience_ids")
+	var summary_old: bool = RSSummaryMng.RSSummary.from_json(sdict).counted_audience.size() == 0
+	var f_ok: bool = dup_ok and ledger_ok and restart_ok and old_ledger_ok and no_id_ok and summary_saved and summary_old
+
+	# --- g) malformed payloads ---
+	clear_got.call()
+	var invalid0: int = relay.audience_invalid
+	var counts_f: Array = _audience_counts()
+	var alerted_g0: int = c.audience_alerted
+	var bad_frames := [
+		["follow", "text"], ["subscribe", [1, 2]], ["raid", null],
+		["follow", {"user_id": uid, "followed_at": ts}],
+		["subscribe", {"user_login": "", "user_name": "  ", "tier": "1000"}],
+		["resub", {"user_login": null, "user_name": {"a": 1}, "message": "hi"}],
+		["raid", {"from_broadcaster_user_id": uid, "viewers": 5}],
+		["sub_gift", {"user_login": "", "user_name": "", "is_anonymous": false, "total": 2}],
+		["sub_gift", {"user_login": "x", "user_name": "X", "is_anonymous": false, "total": 0}],
+	]
+	var last_g := 0
+	for bf: Array in bad_frames:
+		_seq += 1
+		last_g = _seq
+		relay._on_message(JSON.stringify({"type": "event", "event": {"seq": _seq, "kind": bf[0], "data": bf[1], "ts": ts}}).to_utf8_buffer())
+	var emitted_none := true
+	for sig_name: String in got:
+		if not (got[sig_name] as Array).is_empty():
+			emitted_none = false
+	var invalid_ok: bool = relay.audience_invalid == invalid0 + bad_frames.size() and emitted_none \
+		and relay._last_seq == last_g
+	# Wrongly typed fields with a name: safe defaults, still emitted.
+	_relay_frame("subscribe", {"user_id": "not-a-number", "user_login": SMOKE_USER, "user_name": null,
+		"tier": "abc", "is_gift": "true"}, ts)
+	_relay_frame("raid", {"from_broadcaster_user_id": 12.5, "from_broadcaster_user_login": "", "from_broadcaster_user_name": "R",
+		"viewers": "12"}, ts)
+	var seq_typed := _relay_frame("follow", {"user_id": SMOKE_USER_ID, "user_login": SMOKE_USER, "followed_at": true}, ts)
+	await _physics_frames(2)
+	var typed_ok: bool = (got["subscribed"] as Array).size() == 1 and (got["raided"] as Array).size() == 1 \
+		and (got["followed"] as Array).size() == 1
+	if typed_ok:
+		var ts_sub: RSTwitchEventData = got["subscribed"][0]
+		var ts_raid: RSTwitchEventData = got["raided"][0]
+		var ts_follow: RSTwitchEventData = got["followed"][0]
+		typed_ok = ts_sub.user_id == 0 and ts_sub.display_name == "" and ts_sub.tier == 0 and not ts_sub.is_gift \
+			and ts_raid.from_broadcaster_user_id == 0 and ts_raid.viewers == 12 and ts_raid.from_broadcaster_display_name == "R" \
+			and ts_follow.user_id == SMOKE_USER_ID and ts_follow.followed_at == ""
+	var body_ok: bool = RSNivekRelay.audience_event_body("smoke_kind", {"user_login": "x"}).is_empty() \
+		and RSNivekRelay.audience_event_body("raid", {"from_broadcaster_user_login": "r", "viewers": -4})["viewers"] == 0 \
+		and not RSNivekRelay.audience_event_body("sub_gift", {"is_anonymous": true, "total": 1}).has("cumulative_total") \
+		and not RSNivekRelay.audience_event_body("resub", {"user_login": "x", "streak_months": 0}).has("streak_months")
+	# The typed subscribe / raid are counted for user 0 (unknown), not the smoke user.
+	var g_ok: bool = invalid_ok and typed_ok and body_ok and relay._last_seq == seq_typed \
+		and _audience_counts() == counts_f and c.audience_alerted == alerted_g0 + 3
+
+	# --- h) relay off again: back on twitcher ---
+	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
+	RS.rebind_audience_source()
+	var restored: bool = not relay.is_enabled() and RS.audience_source() == tw and bound_to.call(tw)
+	var alerted_h0: int = c.audience_alerted
+	var counts_h: Array = _audience_counts()
+	_eventsub("channel.follow", follow_p)
+	_eventsub("channel.raid", raid_p)
+	await _physics_frames(2)
+	var fallback: bool = c.audience_alerted == alerted_h0 + 2 and _audience_counts()[1] == counts_h[1] + 1
+	# A relay frame now reaches nobody (relay not the source).
+	var alerted_h1: int = c.audience_alerted
+	_relay_frame("follow", follow_p, ts, "smoke-aud-after-off")
+	await _physics_frames(1)
+	fallback = fallback and c.audience_alerted == alerted_h1
+
+	for sig_name: String in grabs:
+		relay.disconnect(sig_name, grabs[sig_name])
+	relay._ready_seen = saved_ready
+	relay._newest_ts = -1.0
+	s.names_on_screen_enabled = saved_names
+	s.event_alerts_enabled = saved_alerts
+	var ok: bool = off_ok and on_ok and b_ok and no_double and d_ok and e_ok and f_ok and g_ok and restored and fallback
+	_report("relay_audience", ok,
+		"source_off=twitcher:%s source_on=relay+rebound:%s parity=%s(%s) fields=%s alerted=%s counted=%s no_double_fire=%s gifts(sub_gift=%s recipients=%s resub=%s counted_once=%s) replay_skipped(cursor=%s skipped=%s counted_once=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id=%s summary_saved=%s summary_old=%s) malformed(invalid=%s typed=%s body=%s) restored=%s twitch_fallback=%s" % [
+		off_ok, on_ok, parity_bad.is_empty(), ",".join(parity_bad), b_fields, alerted_b, counted_b, no_double,
+		gift_ok, recipients_ok, resub_ok, gift_counted, cursor_e, skipped_ok, counted_e, reason_ok,
+		dup_ok, ledger_ok, restart_ok, old_ledger_ok, no_id_ok, summary_saved, summary_old,
+		invalid_ok, typed_ok, body_ok, restored, fallback])
+
+
+## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).
+func _audience_counts() -> Array:
+	var summary: RSSummaryMng.RSSummary = RS.summary_mng.summary
+	if summary == null or not summary.user_interactions.has(SMOKE_USER_ID):
+		return [0, 0]
+	var inter: RSUser.Interactions = summary.user_interactions[SMOKE_USER_ID]
+	return [inter.subscriptions_count, inter.raids_in_count]
+
+
 ## [redeem count, channel points spent] for `title` in the smoke user's
 ## RSSummaryMng interactions ([0, 0] before any).
 func _redeem_counts(title: String) -> Array:
@@ -4144,6 +4489,9 @@ func _test_startup_start() -> void:
 		and not relay.cheered.is_connected(c.on_cheered) \
 		and not RS.twitcher.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
 		and not relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
+		and not RS.twitcher.followed.is_connected(c.on_followed) and not relay.followed.is_connected(c.on_followed) \
+		and not RS.twitcher.subscribed.is_connected(RS.summary_mng._on_subscribed) \
+		and not relay.raided.is_connected(c.on_raided) \
 		and not RS.twitcher.received_chat_message.is_connected(c.on_chat) \
 		and not relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and not relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
@@ -4203,6 +4551,9 @@ func _test_startup_start() -> void:
 	var bound: bool = RS.twitcher.cheered.is_connected(c.on_cheered) \
 		and RS.twitcher.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
 		and not relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
+		and RS.twitcher.followed.is_connected(c.on_followed) and not relay.followed.is_connected(c.on_followed) \
+		and RS.twitcher.subscribed.is_connected(RS.summary_mng._on_subscribed) \
+		and RS.twitcher.raided.is_connected(c.on_raided) and not relay.raided.is_connected(c.on_raided) \
 		and RS.twitcher.received_chat_message.is_connected(c.on_chat) \
 		and relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
@@ -6767,7 +7118,8 @@ func _test_relay_unknown_kinds() -> void:
 	var emits := [0]
 	var count1 := func(_a: Variant) -> void: emits[0] += 1
 	var count2 := func(_a: Variant, _b: Variant) -> void: emits[0] += 1
-	var one_arg: Array[Signal] = [relay.cheered, relay.channel_points_redeemed, relay.power_up_redeemed, relay.extension_interaction]
+	var one_arg: Array[Signal] = [relay.cheered, relay.channel_points_redeemed, relay.power_up_redeemed, relay.extension_interaction,
+		relay.followed, relay.subscribed, relay.raided, relay.sub_gifted, relay.resubscribed]
 	var two_args: Array[Signal] = [relay.roulette_spun, relay.slots_spun, relay.goal_updated, relay.goal_unlocked]
 	for sig in one_arg:
 		sig.connect(count1)
