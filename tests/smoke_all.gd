@@ -112,8 +112,12 @@ class SmokeLogger extends Logger:
 ## rpcVersion 1 and base64(sha256(base64(sha256(password + salt)) + challenge))
 ## (computed here independently of lib/no-obs-ws/Authenticator.gd), else the
 ## socket is closed with 4009; Identified (op 2) follows. Requests (op 6) from
-## an identified peer are recorded by requestType and answered with a
-## successful RequestResponse (op 7). Driven by poll(), called by the test.
+## an identified peer are recorded by requestType (and requestData) and
+## answered with a successful RequestResponse (op 7); GetInputMute answers from
+## input_muted (an unknown input fails with code 600 and no responseData, as
+## OBS does), SetInputMute updates it, and GetSceneItemId / GetStreamStatus /
+## GetSourceFilter get fixed responseData. send_event pushes an Event (op 5) to
+## the identified peers. Driven by poll(), called by the test.
 class FakeObsServer extends RefCounted:
 	var password: String
 	var challenge: String
@@ -128,6 +132,10 @@ class FakeObsServer extends RefCounted:
 	var auth_failures: int = 0
 	## requestType of every request received from an identified peer, in order.
 	var requests: Array[String] = []
+	## requestData of each of those requests (same order).
+	var request_data: Array[Dictionary] = []
+	## Input name -> muted, for GetInputMute / SetInputMute.
+	var input_muted: Dictionary = {}
 	var responses_sent: int = 0
 	var _peers: Array[WebSocketPeer] = []
 	## instance id -> {hello: bool, identified: bool}
@@ -200,13 +208,61 @@ class FakeObsServer extends RefCounted:
 					ws.close(4007, "Not identified.")
 					return
 				var t := str(d.get("requestType", ""))
+				var rd_v: Variant = d.get("requestData")
+				var rd: Dictionary = rd_v if rd_v is Dictionary else {}
 				requests.append(t)
-				_send(ws, 7, {"requestType": t, "requestId": d.get("requestId", ""),
-					"requestStatus": {"result": true, "code": 100}})
+				request_data.append(rd)
+				var resp := {"requestType": t, "requestId": d.get("requestId", ""),
+					"requestStatus": {"result": true, "code": 100}}
+				match t:
+					"GetInputMute":
+						var input := str(rd.get("inputName", ""))
+						if input_muted.has(input):
+							resp["responseData"] = {"inputMuted": bool(input_muted[input])}
+						else:
+							resp["requestStatus"] = {"result": false, "code": 600,
+								"comment": "No source was found by the name of `%s`." % input}
+					"SetInputMute":
+						input_muted[str(rd.get("inputName", ""))] = bool(rd.get("inputMuted", false))
+					"GetSceneItemId":
+						resp["responseData"] = {"sceneItemId": 7}
+					"GetStreamStatus":
+						resp["responseData"] = {"outputActive": true}
+					"GetSourceFilter":
+						resp["responseData"] = {"filterEnabled": false, "filterSettings": {}}
+				_send(ws, 7, resp)
 				responses_sent += 1
 
 	func _send(ws: WebSocketPeer, op: int, d: Dictionary) -> void:
 		ws.send_text(JSON.stringify({"op": op, "d": d}))
+
+	## Sends an Event (op 5) to every open, identified peer; returns how many.
+	func send_event(event_type: String, event_data: Dictionary) -> int:
+		var n := 0
+		for ws: WebSocketPeer in _peers:
+			if ws.get_ready_state() == WebSocketPeer.STATE_OPEN and _state.get(ws.get_instance_id(), {}).get("identified", false):
+				_send(ws, 5, {"eventType": event_type, "eventIntent": 8, "eventData": event_data})
+				n += 1
+		return n
+
+	## Requests of `type` received so far whose requestData holds every
+	## field of `fields` (numbers compared as floats: JSON has no ints).
+	func count_requests(type: String, fields: Dictionary = {}) -> int:
+		var n := 0
+		for i in requests.size():
+			if requests[i] != type:
+				continue
+			var match_all := true
+			for k: String in fields:
+				var got: Variant = request_data[i].get(k)
+				var want: Variant = fields[k]
+				if typeof(want) == TYPE_INT or typeof(want) == TYPE_FLOAT:
+					match_all = match_all and (typeof(got) == TYPE_INT or typeof(got) == TYPE_FLOAT) and is_equal_approx(float(got), float(want))
+				else:
+					match_all = match_all and typeof(got) == typeof(want) and got == want
+			if match_all:
+				n += 1
+		return n
 
 	## Open peers that completed Identify.
 	func identified_peers() -> int:
@@ -631,6 +687,7 @@ func _run() -> void:
 	_test_settings_retired_shut_down_stream_reward()
 	_test_settings_turn_stream_off_migration()
 	_test_settings_cut_off_detection()
+	_test_settings_recovery_backup()
 	_test_settings_unknown_keys_kept()
 	_test_settings_interactions_defaults()
 	_test_settings_share_diagnostics_default()
@@ -799,6 +856,7 @@ func _run() -> void:
 	await _test_audio_buses(user)
 	await _test_alert_stop_streaming()
 	await _test_turn_stream_off()
+	await _test_obs_custom_names_fake_obs()
 	await _test_summary_start()
 	await _test_summary_cheer_dedupe()
 	await _test_user_list_no_summary()
@@ -2193,6 +2251,111 @@ func _test_settings_turn_stream_off_migration() -> void:
 	_report(NAME, migrated and kept and resaved and new_wins and none_ok and cleaned,
 		"legacy_true_loads_new_true=%s obs_kept_reward_ignored=%s saved_with_new_key_only=%s new_key_wins=%s no_key_loads_false=%s cleaned=%s" % [
 		migrated, kept, resaved, new_wins, none_ok, cleaned])
+
+
+## Settings recovered from settings.tmp.tres next to an unusable settings.tres
+## (RSLoader.backup_unusable_settings_before_recovery, called by
+## RSMain.load_settings), and backup copies that never leave a partial file
+## (RSLoader._backup_settings_copy). On a fresh RSLoader (RS.loader and
+## RS.settings are not touched) and a temp "settings.tres" in a folder of the
+## smoke data dir, removed afterwards:
+## - recovered: a verified "<file>.unreadable-<stamp>" copy, saves not blocked,
+##   the original unchanged, no "<file>.partial-*" left; a second call reuses
+##   the same copy.
+## - copy_fails: the copy cut short halfway (backup_copy_fail_for_test): no
+##   backup and no partial file left, the original unchanged, saving blocked
+##   (settings_recovery_backup_failed; the expected block error is consumed).
+## - stale_partial: a partial file of ours left by an earlier crash is removed
+##   by the next backup.
+## - missing: no settings file -> nothing to keep, true, no block.
+func _test_settings_recovery_backup() -> void:
+	_begin()
+	const NAME := "settings_recovery_backup"
+	var dir := ProjectSettings.globalize_path("user://smoke_recovery_backup")
+	if not _in_smoke_dir(dir):
+		_report(NAME, false, "temp dir not in the smoke data dir: %s" % dir)
+		return
+	DirAccess.make_dir_recursive_absolute(dir)
+	var main := dir.path_join("settings.tres")
+	var main_text := "[gd_resource type=\"Resource\" format=3]\n\n[resource]\nsettings_file_begin = true\nthanks_min_bits = 4321\n"
+	var list := func() -> PackedStringArray:
+		var out := PackedStringArray()
+		var da := DirAccess.open(dir)
+		if da != null:
+			for f: String in da.get_files():
+				out.append(f)
+		out.sort()
+		return out
+	var clear := func() -> void:
+		for f: String in list.call():
+			DirAccess.remove_absolute(dir.path_join(f))
+	var no_partial := func() -> bool:
+		for f: String in list.call():
+			if f.begins_with("settings.tres.partial-"):
+				return false
+		return true
+	var bad := PackedStringArray()
+	clear.call()
+	_write_test_file(main, main_text)
+	var original := FileAccess.get_file_as_bytes(main)
+
+	# --- recovered ---
+	var l1 := RSLoader.new()
+	l1.last_load_cut_off = true
+	var ok1: bool = l1.backup_unusable_settings_before_recovery(main)
+	var backup: String = l1.settings_recovery_backup_path
+	var rec_ok: bool = ok1 and not backup.is_empty() and backup.get_file().begins_with("settings.tres.unreadable-") \
+		and FileAccess.get_file_as_bytes(backup) == original and FileAccess.get_file_as_bytes(main) == original \
+		and not l1.is_settings_save_blocked() and not l1.settings_recovery_backup_failed and no_partial.call() \
+		and list.call().size() == 2
+	if not rec_ok:
+		bad.append("recovered(ok=%s backup=%s blocked=%s files=%s)" % [ok1, backup.get_file(), l1.is_settings_save_blocked(), list.call()])
+	var ok1b: bool = l1.backup_unusable_settings_before_recovery(main)
+	if not (ok1b and l1.settings_recovery_backup_path == backup and list.call().size() == 2):
+		bad.append("reused(ok=%s path=%s files=%s)" % [ok1b, l1.settings_recovery_backup_path.get_file(), list.call()])
+	l1.free()
+
+	# --- copy_fails --- (the earlier copy removed, so it is not reused)
+	DirAccess.remove_absolute(backup)
+	var l2 := RSLoader.new()
+	l2.last_load_cut_off = true
+	l2.backup_copy_fail_for_test = true
+	var ok2: bool = l2.backup_unusable_settings_before_recovery(main)
+	var errs := _logger.take()
+	var errs_expected := true
+	for e: String in errs:
+		if not e.contains("Settings saving is blocked"):
+			errs_expected = false
+	var fail_ok: bool = not ok2 and l2.settings_recovery_backup_path.is_empty() and l2.settings_recovery_backup_failed \
+		and l2.is_settings_save_blocked() and list.call() == PackedStringArray(["settings.tres"]) \
+		and FileAccess.get_file_as_bytes(main) == original and errs_expected
+	if not fail_ok:
+		bad.append("copy_fails(ok=%s blocked=%s files=%s errs=%s)" % [ok2, l2.is_settings_save_blocked(), list.call(), errs])
+	l2.free()
+
+	# --- stale_partial ---
+	var stale := dir.path_join("settings.tres.partial-unreadable-19990101T000000Z")
+	_write_test_file(stale, "half")
+	var l3 := RSLoader.new()
+	var ok3: bool = l3.backup_unusable_settings_before_recovery(main)
+	var stale_ok: bool = ok3 and not FileAccess.file_exists(stale) and no_partial.call() \
+		and FileAccess.get_file_as_bytes(l3.settings_recovery_backup_path) == original
+	if not stale_ok:
+		bad.append("stale_partial(ok=%s files=%s)" % [ok3, list.call()])
+	l3.free()
+
+	# --- missing ---
+	clear.call()
+	var l4 := RSLoader.new()
+	var ok4: bool = l4.backup_unusable_settings_before_recovery(main)
+	if not (ok4 and l4.settings_recovery_backup_path.is_empty() and not l4.is_settings_save_blocked() and list.call().is_empty()):
+		bad.append("missing(ok=%s files=%s)" % [ok4, list.call()])
+	l4.free()
+
+	clear.call()
+	DirAccess.remove_absolute(dir)
+	_report(NAME, bad.is_empty() and not DirAccess.dir_exists_absolute(dir),
+		"recovered reused copy_fails stale_partial missing bad=[%s] dir_removed=%s" % [", ".join(bad), not DirAccess.dir_exists_absolute(dir)])
 
 
 ## Cut-off detection (RSSettings.is_cut_off, #48). Godot's text loader accepts a
@@ -4408,6 +4571,14 @@ func _test_relay_subscriptions_frame() -> void:
 ## - to_relay: the relay's live copy dropped while it lacked channel.follow, a
 ##   `subscriptions` frame adds it -> the relay's copy shown
 ##   (follow_handed_over relay +1); Twitcher's later copy dropped.
+## - owner_stale / owner_flagged: the relay owns follows, Twitcher's copy
+##   first (dropped), the relay's stale or flagged copy -> Twitcher's copy
+##   shown (follow_swapped +1).
+## - relay_first_stale / relay_first_flagged: the reverse order -> the relay's
+##   copy passed on and refused by RSCustom (no alert), Twitcher's later copy
+##   shown (follow_rescued twitch +1); exactly one alert, a further relay copy
+##   and the same envelope again never alert.
+## - owner_live: the relay's live copy shown, Twitcher's dropped.
 func _test_relay_follow_handover() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
@@ -4625,6 +4796,55 @@ func _test_relay_follow_handover() -> void:
 			bad.append("%s(dropped=%s swapped=%s paired=%s seen=%s passed=%d skipped=%d)" % [
 				mode, ow_dropped, ow_swapped, ow_paired, ow_seen, got.size(), c.follow_skipped - skipped0])
 
+	# --- relay_first_stale / relay_first_flagged: the reverse order of
+	# owner_stale / owner_flagged. The relay owns follows and its stale or
+	# flagged copy comes first: passed on, RSCustom refuses it (records its id,
+	# no alert); Twitcher's live copy after it pairs with it and is alerted
+	# (follow_rescued twitch +1, no relay id), exactly one alert; another relay
+	# copy inside the window is dropped, and the same envelope again never
+	# alerts ---
+	for mode: String in ["relay_first_stale", "relay_first_flagged"]:
+		start.call(SMOKE_ALL_SUB_TYPES)
+		var rf_skipped0: int = c.follow_skipped
+		var rf_alerted0: int = c.follow_alerted
+		var rf_dups0: int = c.follow_duplicates
+		var rf_rescued0: int = RS.follow_rescued["twitch"]
+		var rf_swapped0: int = RS.follow_swapped
+		rdup0 = RS.follow_cross_dupes["relay"]
+		var rf_id := "smoke-ho-%s" % mode
+		var rf_body := body.duplicate()
+		var rf_ts := _slots_time(0)
+		if mode == "relay_first_stale":
+			relay._newest_ts = Time.get_unix_time_from_system()
+			rf_ts = _slots_time(-int(RSCustom.FOLLOW_MAX_AGE_S) - 60)
+		else:
+			rf_body["backfill"] = true
+		_relay_frame("follow", rf_body, rf_ts, rf_id)
+		await _physics_frames(2)
+		var rf_refused: bool = RS.follow_source() == relay and got.size() == 1 \
+			and got[0].relay_event_id == rf_id and c.follow_skipped == rf_skipped0 + 1 \
+			and c.follow_alerted == rf_alerted0
+		_eventsub("channel.follow", body)
+		await _physics_frames(2)
+		var rf_alerted: bool = got.size() == 2 and got[1].relay_event_id.is_empty() \
+			and RS.follow_rescued["twitch"] == rf_rescued0 + 1 and c.follow_alerted == rf_alerted0 + 1 \
+			and RS.follow_swapped == rf_swapped0 and got[1].followed_at == body["followed_at"]
+		# Another live relay copy inside the window (new id): dropped against
+		# Twitcher's remembered copy.
+		relay._newest_ts = -1.0
+		_relay_frame("follow", body, _slots_time(0), rf_id + "-again")
+		await _physics_frames(2)
+		var rf_paired: bool = got.size() == 2 and RS.follow_cross_dupes["relay"] == rdup0 + 1
+		# Window gone: the same envelope live again is refused on its id.
+		RS.clear_follow_dedupe()
+		_relay_frame("follow", body, _slots_time(0), rf_id)
+		await _physics_frames(2)
+		var rf_seen: bool = c.follow_duplicates == rf_dups0 + 1 and c.follow_alerted == rf_alerted0 + 1
+		if not (rf_refused and rf_alerted and rf_paired and rf_seen and c.follow_skipped == rf_skipped0 + 1):
+			bad.append("%s(refused=%s alerted=%s paired=%s seen=%s passed=%d alerts=%d skipped=%d)" % [
+				mode, rf_refused, rf_alerted, rf_paired, rf_seen, got.size(), c.follow_alerted - rf_alerted0,
+				c.follow_skipped - rf_skipped0])
+
 	# --- owner_live: as above with a live relay copy -> the relay's copy is
 	# passed on (no swap) ---
 	start.call(SMOKE_ALL_SUB_TYPES)
@@ -4639,7 +4859,7 @@ func _test_relay_follow_handover() -> void:
 	RS.followed.disconnect(grab)
 	_follow_test_restore(saved)
 	_report("relay_follow_handover", bad.is_empty(),
-		"switch revoke repeats backlog(after_ready,before_ready,twitch_first) closed revoked_never_sent no_signal safety_net to_relay owner_stale owner_flagged owner_live bad=[%s]" % ",".join(bad))
+		"switch revoke repeats backlog(after_ready,before_ready,twitch_first) closed revoked_never_sent no_signal safety_net to_relay owner_stale owner_flagged relay_first_stale relay_first_flagged owner_live bad=[%s]" % ",".join(bad))
 
 
 ## Follows keyed by Twitch's followed_at (RSMain.follow_dedupe_key). F1 and F2
@@ -9472,6 +9692,158 @@ func _test_alert_stop_streaming() -> void:
 	var ten_s: bool = is_equal_approx(duration, RSAlertOverlay.DURATION) and RSAlertOverlay.DURATION == 10.0
 	_report("turn_stream_off_alert", shown and bars == 1 and no_cancel and ten_s,
 		"alert bar shown=%s bars=%d cancel_button_hidden=%s countdown=%.1f s (cancelled in code before OBS call)" % [shown, bars, no_cancel, duration])
+
+
+## NoOBSWS against the fake OBS v5 server (FakeObsServer, 127.0.0.1) with
+## custom OBS names (RSSettings.OBS_NAME_DEFAULTS), kevin_channel_extras on:
+## - start_reads: start_connection() connects, authenticates and reads the
+##   mute state of the custom mic input (a name with a comma) and browser
+##   input, never a default name ("Mic/Aux", "Brave"); the muted mic shows the
+##   custom mute icon in the custom overlay scene (GetSceneItemId +
+##   SetSceneItemEnabled).
+## - events: InputMuteStateChanged for the custom browser input updates
+##   is_brave_muted; one for the default mic name changes nothing.
+## - toggles: toggle_mic_mute / toggle_brave_mute send SetInputMute to the
+##   custom names.
+## - rename_refresh (review follow-up of PR #96): renaming the mic and the
+##   browser input in the config window's OBS names drawer (Enter) while
+##   connected reads the new inputs' mute state (NoOBSWS.refresh_input_mute),
+##   so the cached state is the new input's; renaming another name, or with
+##   kevin_channel_extras off, reads nothing.
+## - do_it_comma: obs_do_it_media "Clip\, One.mp4" (a comma inside the name,
+##   written "\,") makes "Do it!" restart the media source "Clip, One.mp4";
+##   RSSettings.split_obs_name_list keeps the old comma-separated format
+##   (and the default list) as it was and keeps other backslashes.
+## The OBS settings and names are put back and saved, the socket closed.
+func _test_obs_custom_names_fake_obs() -> void:
+	await _settle()
+	_begin()
+	const NAME := "obs_custom_names_fake_obs"
+	var obs: NoOBSWS = RS.no_obs_ws
+	var wc: RSWinConfig = RS.win_config
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var password := "smoke-obs-names-pw-%d" % randi()
+	var fake := FakeObsServer.new(password)
+	var saved_tick: float = obs.tick_freq
+	var saved := {"extras": s.kevin_channel_extras, "url": s.obs_websocket_url, "port": s.obs_websocket_port,
+		"password": s.obs_websocket_password, "toggle": s.turn_stream_off_power_up_enabled}
+	var was_names: Dictionary = {}
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		was_names[key] = s.get(key)
+	var saved_state := [obs.is_mic_muted, obs.is_brave_muted, obs.is_stream_on, obs.is_pixelate_on]
+	var hooked_events: bool = not obs.event_received.is_connected(obs._on_event_received)
+	var bad := PackedStringArray()
+
+	var listening: bool = fake.listen()
+	obs.tick_freq = 0.0
+	s.kevin_channel_extras = true
+	s.turn_stream_off_power_up_enabled = false
+	s.obs_websocket_url = "127.0.0.1"
+	s.obs_websocket_port = fake.port
+	s.obs_websocket_password = password
+	s.obs_mic_input = "Smoke Mic, Left"
+	s.obs_browser_input = "SmokeBrowser"
+	s.obs_overlay_scene = "SmokeScene"
+	s.obs_mute_icon_source = "SmokeMuteIcon"
+	s.obs_do_it_media = "Clip\\, One.mp4"
+	wc.load_obs_name_fields()
+	fake.input_muted = {"Smoke Mic, Left": true, "SmokeBrowser": false, "Mic/Aux": false, "Brave": true,
+		"SmokeMic2": true, "SmokeBrowser2": true}
+	# start() is disabled in RSMain; its event hookup is what this check needs.
+	if hooked_events:
+		obs.event_received.connect(obs._on_event_received)
+
+	# --- start_reads ---
+	obs.start_connection() # not awaited: it waits for the fake's answers
+	var read: bool = await _obs_until(fake, func(): return fake.count_requests("GetSourceFilter") >= 1 \
+		and fake.count_requests("SetSceneItemEnabled") >= 1 and fake.responses_sent >= fake.requests.size(), 4.0)
+	var start_ok: bool = listening and read and obs.is_identified and obs.is_mic_muted and not obs.is_brave_muted \
+		and fake.count_requests("GetInputMute", {"inputName": "Smoke Mic, Left"}) == 1 \
+		and fake.count_requests("GetInputMute", {"inputName": "SmokeBrowser"}) == 1 \
+		and fake.count_requests("GetInputMute", {"inputName": "Mic/Aux"}) == 0 \
+		and fake.count_requests("GetInputMute", {"inputName": "Brave"}) == 0 \
+		and fake.count_requests("GetSceneItemId", {"sceneName": "SmokeScene", "sourceName": "SmokeMuteIcon"}) == 1 \
+		and fake.count_requests("SetSceneItemEnabled", {"sceneName": "SmokeScene", "sceneItemId": 7, "sceneItemEnabled": true}) == 1
+	if not start_ok:
+		bad.append("start_reads(listening=%s read=%s identified=%s mic=%s browser=%s requests=%s)" % [
+			listening, read, obs.is_identified, obs.is_mic_muted, obs.is_brave_muted, fake.requests])
+
+	# --- events ---
+	fake.send_event("InputMuteStateChanged", {"inputName": "SmokeBrowser", "inputMuted": true})
+	fake.send_event("InputMuteStateChanged", {"inputName": "Mic/Aux", "inputMuted": false})
+	var ev: bool = await _obs_until(fake, func(): return obs.is_brave_muted, 2.0)
+	await _obs_until(fake, func(): return false, 0.2)
+	if not (ev and obs.is_brave_muted and obs.is_mic_muted):
+		bad.append("events(browser=%s mic=%s)" % [obs.is_brave_muted, obs.is_mic_muted])
+
+	# --- toggles ---
+	obs.toggle_mic_mute()
+	obs.toggle_brave_mute()
+	var tg: bool = await _obs_until(fake, func(): return fake.count_requests("SetInputMute") >= 2, 2.0)
+	if not (tg and fake.count_requests("SetInputMute", {"inputName": "Smoke Mic, Left", "inputMuted": false}) == 1 \
+			and fake.count_requests("SetInputMute", {"inputName": "SmokeBrowser", "inputMuted": false}) == 1 \
+			and fake.count_requests("SetInputMute", {"inputName": "Mic/Aux"}) == 0 \
+			and fake.count_requests("SetInputMute", {"inputName": "Brave"}) == 0 \
+			and not obs.is_mic_muted and not obs.is_brave_muted):
+		bad.append("toggles(sent=%s mic=%s browser=%s)" % [tg, obs.is_mic_muted, obs.is_brave_muted])
+
+	# --- rename_refresh ---
+	var ref0: int = obs.input_mute_refreshes
+	(wc.obs_name_edits[&"obs_mic_input"] as LineEdit).text = "SmokeMic2"
+	(wc.obs_name_edits[&"obs_browser_input"] as LineEdit).text = " SmokeBrowser2 "
+	wc.apply_obs_name_fields()
+	var rr: bool = await _obs_until(fake, func(): return obs.is_mic_muted and obs.is_brave_muted, 2.0)
+	var rename_ok: bool = rr and obs.input_mute_refreshes == ref0 + 2 \
+		and fake.count_requests("GetInputMute", {"inputName": "SmokeMic2"}) == 1 \
+		and fake.count_requests("GetInputMute", {"inputName": "SmokeBrowser2"}) == 1
+	# Another name changed: no read. Extras off: no read.
+	var gim0: int = fake.count_requests("GetInputMute")
+	(wc.obs_name_edits[&"obs_overlay_scene"] as LineEdit).text = "SmokeScene2"
+	wc.apply_obs_name_fields()
+	s.kevin_channel_extras = false
+	(wc.obs_name_edits[&"obs_mic_input"] as LineEdit).text = "SmokeMic3"
+	wc.apply_obs_name_fields()
+	s.kevin_channel_extras = true
+	await _obs_until(fake, func(): return false, 0.3)
+	var quiet: bool = obs.input_mute_refreshes == ref0 + 2 and fake.count_requests("GetInputMute") == gim0
+	if not (rename_ok and quiet):
+		bad.append("rename_refresh(updated=%s refreshes=%d quiet=%s mic=%s browser=%s)" % [
+			rr, obs.input_mute_refreshes - ref0, quiet, obs.is_mic_muted, obs.is_brave_muted])
+
+	# --- do_it_comma ---
+	c.play_doit()
+	var di: bool = await _obs_until(fake, func(): return fake.count_requests("TriggerMediaInputAction") >= 1, 2.0)
+	var split_ok: bool = s.obs_name_list(&"obs_do_it_media") == PackedStringArray(["Clip, One.mp4"]) \
+		and RSSettings.split_obs_name_list("a.mp4, b.mp4 ,, c.mp4") == PackedStringArray(["a.mp4", "b.mp4", "c.mp4"]) \
+		and RSSettings.split_obs_name_list(RSSettings.OBS_NAME_DEFAULTS[&"obs_do_it_media"]) == PackedStringArray(["do_it_1.mp4", "do_it_2.mp4", "do_it_3.mp4"]) \
+		and RSSettings.split_obs_name_list("A\\, B, C\\,, D\\x") == PackedStringArray(["A, B", "C,", "D\\x"]) \
+		and RSSettings.split_obs_name_list(" , ").is_empty()
+	if not (di and split_ok and fake.count_requests("TriggerMediaInputAction", {"inputName": "Clip, One.mp4"}) == 1):
+		bad.append("do_it_comma(sent=%s split=%s requests=%s)" % [di, split_ok, fake.request_data])
+
+	# --- restore ---
+	if hooked_events and obs.event_received.is_connected(obs._on_event_received):
+		obs.event_received.disconnect(obs._on_event_received)
+	obs.disconnect_obs()
+	fake.stop()
+	obs.tick_freq = saved_tick
+	for key: StringName in was_names:
+		s.set(key, was_names[key])
+	s.kevin_channel_extras = saved["extras"]
+	s.obs_websocket_url = saved["url"]
+	s.obs_websocket_port = saved["port"]
+	s.obs_websocket_password = saved["password"]
+	s.turn_stream_off_power_up_enabled = saved["toggle"]
+	wc.load_obs_name_fields()
+	RS.save_settings()
+	await _physics_frames(2)
+	obs.is_brave_muted = saved_state[1]
+	obs.is_stream_on = saved_state[2]
+	obs.is_pixelate_on = saved_state[3]
+	var closed: bool = not obs.has_socket() and not obs.is_identified
+	_report(NAME, bad.is_empty() and closed,
+		"start_reads events toggles rename_refresh do_it_comma bad=[%s] closed=%s" % [", ".join(bad), closed])
 
 
 # ============================ Turn Stream Off =================================

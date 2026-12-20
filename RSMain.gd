@@ -556,8 +556,10 @@ const FOLLOW_DEDUPE_WINDOW_MS := 60_000
 const FOLLOW_DEDUPE_MAX := 512
 # Recent follows not yet paired with the other source's copy, oldest first:
 # {key: String, src: "twitch" / "relay", t: int (ticks ms, arrival),
-# delivered: bool (passed on, or false: dropped), data: RSTwitchEventData,
-# backlog: bool (a replayed relay copy: never handed over)}.
+# delivered: bool (passed on, or false: dropped, or refused below),
+# data: RSTwitchEventData, backlog: bool (a replayed relay copy: never handed
+# over), refused: bool (the relay owner's replayed or stale copy, passed on
+# but refused by RSCustom, so Twitcher's later copy is passed on instead)}.
 var _follow_recent: Array[Dictionary] = []
 # The owner ("twitch" / "relay") of follows as the router last saw it
 # (_sync_follow_owner); "" before the first look. A change hands follows over.
@@ -616,7 +618,11 @@ func _on_relay_followed(data: RSTwitchEventData) -> void:
 # - The relay owns follows and its copy pairs with Twitcher's waiting copy:
 #   the relay copy is passed on, unless RSCustom would refuse it (replayed or
 #   stale), then Twitcher's live copy is (follow_swapped, _twitch_copy_for).
-# - No pair: the owner's copy is passed on, the other one dropped
+# - The relay owns follows and its replayed or stale copy comes first (no
+#   pair): passed on (RSCustom records its id and refuses it) but remembered
+#   as not delivered, so Twitcher's later copy pairs with it and is passed on
+#   (follow_rescued twitch; the reverse of the case above).
+# - No pair:the owner's copy is passed on, the other one dropped
 #   (follow_dropped); either is remembered, and a dropped one is passed on if
 #   follows move to its source inside the window and the other source never
 #   delivered it (_hand_over_follows).
@@ -641,6 +647,23 @@ func _route_follow(data: RSTwitchEventData, source: Object) -> void:
 			src = "twitch"
 		follow_rescued[src] += 1
 		_log.d("follow from %s passed on: the other source's copy was dropped" % src)
+		if paired.get("refused", false):
+			# Paired with the relay owner's replayed or stale copy that RSCustom
+			# refused (below). Twitcher's copy is the alert; remembered as
+			# delivered so another relay copy of this follow inside the window
+			# (a new envelope id follow_seen can't catch) pairs with it and is
+			# dropped. It keeps no relay id: the refused copy's id is already in
+			# follow_seen, and carrying it would make RSCustom refuse this one.
+			_remember_follow(key, src, data, true)
+	elif paired.is_empty() and src == "relay" and not RSCustom.follow_stale_reason(data).is_empty():
+		# The relay owns follows and its replayed or stale copy arrived before
+		# Twitcher's copy. RSCustom refuses it (live-only alert rule) but still
+		# records its envelope id (follow_seen), so it is passed on; remembered
+		# as NOT delivered, so Twitcher's live copy, arriving next as
+		# non-owner, pairs with it and is passed on instead of being dropped as
+		# a duplicate (one alert, never none). `refused` marks the entry for
+		# that pairing; it is never handed over (already passed on once).
+		_remember_follow(key, src, data, false, true)
 	elif paired.is_empty():
 		_remember_follow(key, src, data, true)
 	elif src == "relay" and not RSCustom.follow_stale_reason(data).is_empty():
@@ -760,11 +783,15 @@ func _prune_follows() -> void:
 		_follow_recent.remove_at(0)
 
 
-func _remember_follow(key: String, src: String, data: RSTwitchEventData, delivered: bool) -> void:
+# `refused`: a relay owner's replayed or stale copy that was passed on (and
+# refused by RSCustom) while undelivered as far as pairing goes
+# (_route_follow); never handed over.
+func _remember_follow(key: String, src: String, data: RSTwitchEventData, delivered: bool, refused: bool = false) -> void:
 	if key.is_empty():
 		return
 	_follow_recent.append({"key": key, "src": src, "t": Time.get_ticks_msec(), "delivered": delivered,
-		"data": data, "backlog": src == "relay" and data != null and data.relay_replay})
+		"data": data, "backlog": refused or (src == "relay" and data != null and data.relay_replay),
+		"refused": refused})
 	while _follow_recent.size() > FOLLOW_DEDUPE_MAX:
 		_follow_recent.remove_at(0)
 
@@ -839,7 +866,14 @@ func load_settings():
 		# RSSettings.is_cut_off), and the defaults are now in memory: keep the
 		# file, back it up and refuse every save this session.
 		loader.quarantine_unreadable_settings()
-	elif settings != null and not settings.migrated_keys.is_empty():
+	elif loader.last_load_main_unusable:
+		# settings.tres exists but could not be used (unreadable, not an
+		# RSSettings, or cut off), and the settings came from a complete
+		# settings.tmp.tres instead. Keep a verified copy of the broken file
+		# before any save replaces it; without one nothing is saved this
+		# session (the loader blocks saves and the config window warns).
+		loader.backup_unusable_settings_before_recovery()
+	if not loader.last_load_unreadable and settings != null and not settings.migrated_keys.is_empty():
 		# An older settings.tres with renamed keys (RSSettings.LEGACY_RENAMED_KEYS):
 		# their values are already in the new properties. Keep a copy of the file
 		# as it is, then save once (debounced) so the file holds the new keys;

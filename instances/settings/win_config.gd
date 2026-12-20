@@ -1060,6 +1060,12 @@ func refresh_settings_warning() -> void:
 				RSSettings.get_settings_filepath(),
 				("Backup copy: %s" % backup) if not backup.is_empty() else "A backup copy could not be written.",
 			]
+		elif loader.settings_recovery_backup_failed:
+			text = "Your settings were recovered from %s because %s %s, but no backup copy of it could be written, so it was not changed and nothing will be saved until you restart.\nMake sure its folder is writable, then restart the overlay." % [
+				loader.last_loaded_path,
+				RSSettings.get_settings_filepath(),
+				"is incomplete (cut off)" if loader.last_load_cut_off else "could not be used",
+			]
 		elif loader.settings_migration_backup_failed:
 			text = "Your settings were loaded, but no backup copy of the file could be written before updating it to this version, so it was not changed and nothing will be saved until you restart.\nFile: %s\nMake sure its folder is writable, then restart the overlay." % loader.last_loaded_path
 		else:
@@ -1880,7 +1886,7 @@ const OBS_NAME_FIELDS: Array = [
 	[&"obs_cam_cutout_source", "Cam cutout", "Source whose colour filter \"Change streamer colour\" tints."],
 	[&"obs_cam_composite_source", "Cam composite", "Source whose colour filter \"Change streamer colour\" sets the opacity of."],
 	[&"obs_colour_filter", "Colour filter", "Colour correction filter on both cam sources."],
-	[&"obs_do_it_media", "Do it! media", "Media sources \"Do it!\" restarts (one at random), comma-separated."],
+	[&"obs_do_it_media", "Do it! media", "Media sources \"Do it!\" restarts (one at random), comma-separated; write \\, for a comma inside a name."],
 	[&"obs_panda_no_media", "Pandano media", "Media source !pandano restarts."],
 ]
 var btn_obs_names_drawer: Button
@@ -1971,6 +1977,9 @@ func apply_obs_name_fields() -> void:
 
 ## Copies the OBS name fields into RS.settings (no save). Each is trimmed; a
 ## blank field stores the default and shows it again. True when one changed.
+## A changed mic or browser input name has its mute state read again while OBS
+## is connected (NoOBSWS.refresh_input_mute), so the cached state is not the
+## previous input's.
 func _take_obs_name_fields() -> bool:
 	var changed := false
 	for key: StringName in obs_name_edits:
@@ -1981,8 +1990,11 @@ func _take_obs_name_fields() -> bool:
 		if ln.text != v:
 			ln.text = v
 		if str(RS.settings.get(key)) != v:
+			var name_was: String = RS.settings.obs_name(key)
 			RS.settings.set(key, v)
 			changed = true
+			if RS.settings.obs_name(key) != name_was and RS.no_obs_ws != null:
+				RS.no_obs_ws.refresh_input_mute(key)
 	return changed
 #endregion
 

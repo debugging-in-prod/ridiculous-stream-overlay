@@ -140,7 +140,12 @@ file), or is incomplete (cut off, for example by a crash or a full disk), the
 overlay starts with default settings but never overwrites the file. It writes
 a copy next to it, `settings.tres.unreadable-<UTC time>`, saves nothing for
 the rest of the session, and shows a warning at the top of the config window.
-Fix or restore the file (or delete it to start fresh), then restart. The same
+Fix or restore the file (or delete it to start fresh), then restart. If a
+complete `settings.tmp.tres` (left by an interrupted save) is next to the
+broken file, the overlay uses that instead, after keeping the same
+`settings.tres.unreadable-<UTC time>` copy of the broken file; if that copy
+can't be written, nothing is saved for the session and the config window
+warns. The same
 save block, without a copy, applies when `settings.ini` can't be read or names
 a folder that can't be used. `settings.ini` itself is only written when it
 doesn't hold the data folder yet.

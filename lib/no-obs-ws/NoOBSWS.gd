@@ -169,6 +169,33 @@ func start_connection() -> void:
 		is_pixelate_on = await get_item_filter_enabled(obs_name(&"obs_pixelate_source"), obs_name(&"obs_pixelate_filter"))
 	
 
+## Mute-state reads started by refresh_input_mute (read by the smoke test).
+var input_mute_refreshes: int = 0
+
+
+## The OBS name of an audio input (`key`: &"obs_mic_input" or
+## &"obs_browser_input") was changed in the config window. While OBS is
+## connected (Identified) and kevin_channel_extras is on (start_connection only
+## reads these inputs then), the cached mute state (is_mic_muted /
+## is_brave_muted) still belongs to the previous input, so it is read again
+## for the new one. If the name changes again before OBS answers, the older
+## answer is dropped (the newer read sets it). Any other key: nothing to do.
+func refresh_input_mute(key: StringName) -> void:
+	if key != &"obs_mic_input" and key != &"obs_browser_input":
+		return
+	if not is_identified or not RSCustom.kevin_extras_on():
+		return
+	var input_name := obs_name(key)
+	input_mute_refreshes += 1
+	var muted: bool = await get_input_mute(input_name)
+	if obs_name(key) != input_name:
+		return
+	if key == &"obs_mic_input":
+		is_mic_muted = muted
+	else:
+		is_brave_muted = muted
+
+
 func _on_event_received(event: NoOBSMessage) -> void:
 	var data := event.get_data()
 	if !data.has("event_type"): return
