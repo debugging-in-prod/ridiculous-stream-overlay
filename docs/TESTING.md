@@ -829,6 +829,20 @@ data.
   clock is kept and Twitcher's copy shown once; with it 30 s slow a backlog
   sub 20 s old (in the PC's future) expires once ready arrives and Twitcher's
   copy is not shown.
+- `relay_audience_history_restore`: history entries across a reconnect and
+  before ready (`RSMain._restore_audience_history`,
+  `_pair_audience_history_on_handover`). A fresh backlog event A kept as
+  history, ready, Twitcher's A shown through it; the relay closes and
+  reconnects, a different same-key event B comes back in the new backlog
+  (dropped, A's entry put back), ready, Twitcher's B: shown (2 alerts, 2
+  counts, for subscribe, raid and follow), and Twitcher's copy once more shows
+  nothing. The same with Twitcher's B before the next ready, then a later
+  same-key sub C: 3 alerts, 3 counts, no history entry left. A relay copy of B
+  flagged as backfill after ready (the relay owns subs) puts A's entry back
+  too, and Twitcher's B is shown. A backlog sub A, Twitcher's A while
+  Twitcher still owns subs, ready (the two pair off, only a `via_history`
+  copy left), 11 s pass, then a later same-key sub C from both sources in
+  either order: C shown once.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary
