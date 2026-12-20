@@ -148,6 +148,10 @@ that removes the need for users to bring their own Twitch client ID/secret.
   reliable way to tell repeated same-key events apart across Twitcher and
   nivek (two gifted subs to one viewer, one raider twice), so a source
   switch can't lose or double one.
+- Open (overlay side, not blocked): whether to show a gift-batch alert from
+  `sub_gift` (instead of, or collapsing, the per-recipient gifted-sub alerts)
+  and a resub alert from `resub`; the Twitcher path has neither today. Live
+  follow-bot waves are not throttled or collapsed (replayed ones are skipped).
 - Blocked on nivek before Twitcher can be removed (the overlay takes `cheer`,
   `redemption`, `power_up` and `follow` from the relay today; don't guess the
   wire format of the rest, wait for nivek to define it):
