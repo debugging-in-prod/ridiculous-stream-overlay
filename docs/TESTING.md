@@ -842,7 +842,10 @@ data.
   too, and Twitcher's B is shown. A backlog sub A, Twitcher's A while
   Twitcher still owns subs, ready (the two pair off, only a `via_history`
   copy left), 11 s pass, then a later same-key sub C from both sources in
-  either order: C shown once.
+  either order: C shown once. A backlog sub A 8 s old, Twitcher's copy of a
+  same-key sub B before ready (shown), ready (the two pair off), Twitcher's B
+  aged 13 s past its arrival but 5 s past ready, the relay's live B: dropped
+  (A's entry put back), then Twitcher's A shown: 2 alerts, 2 counts.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary

@@ -588,7 +588,8 @@ const AUDIENCE_HISTORY_MAX_AGE_S := 10.0
 # used up, put back, dated to the relay's copy, if a relay copy of the same key
 # pairs with it, see _route_audience; a Twitcher copy shown as owner gets one
 # when the kind moves to the relay, _pair_audience_history_on_handover) and
-# expires AUDIENCE_HISTORY_MAX_AGE_S after it arrived.
+# via_t: int (ticks ms when it got via_history: its arrival, or the handover),
+# and expires AUDIENCE_HISTORY_MAX_AGE_S after via_t.
 var _audience_recent: Array[Dictionary] = []
 # The owner ("twitch" / "relay") of each audience kind as the router last saw
 # it (_sync_audience_owners); a change hands the kind over.
@@ -708,9 +709,14 @@ func _on_relay_raided(data: RSTwitchEventData) -> void:
 # the entry (10 s) and the relay's live copy of a later same-key event would
 # be dropped against it while Twitcher's copy of that event, finding no entry,
 # is lost.
-# A via_history entry expires AUDIENCE_HISTORY_MAX_AGE_S after it arrived: the
-# relay's live copy is seconds behind Twitcher's, and a later real event must
-# not pair with it.
+# A via_history entry expires AUDIENCE_HISTORY_MAX_AGE_S after it got
+# via_history (via_t: its arrival, or the handover that paired it): the
+# relay's live copy is seconds behind Twitcher's, or, for a copy Twitcher sent
+# before ready, seconds behind ready (nivek flushes right after ready what
+# arrived during the replay), and a later real event must not pair with it.
+# Counted from the arrival instead, a Twitcher copy that came 7 to 9 s before
+# ready would expire a second or two after ready, before the relay's live copy
+# of the same event, which would then pair with nothing and be shown again.
 #
 # Safety net: a copy from the non-owner that pairs with an undelivered copy
 # means ownership moved without a handover (should not happen: the owners are
@@ -845,6 +851,9 @@ func _pair_audience_history_on_handover(kind: String) -> void:
 			i += 1
 			continue
 		shown["via_history"] = h
+		# Expires 10 s from now, not from its arrival: the relay's live copy of
+		# the event it may stand for comes right after ready (_prune_audience).
+		shown["via_t"] = Time.get_ticks_msec()
 		_audience_recent.remove_at(i)
 		_log.d("%s: Twitcher's copy shown before ready paired with the relay's replayed copy" % kind)
 
@@ -932,8 +941,11 @@ func _take_audience_pair(key: String, src: String, take_history: bool = false) -
 
 # Drops remembered entries older than the window, history entries whose
 # event is older than AUDIENCE_HISTORY_MAX_AGE_S, and Twitcher copies passed on
-# through a history entry (via_history) that arrived more than
-# AUDIENCE_HISTORY_MAX_AGE_S ago.
+# through a history entry (via_history) more than AUDIENCE_HISTORY_MAX_AGE_S
+# after they got it (via_t: their arrival, or the handover that paired them).
+# A via_history entry can't outlive the window: via_t is at most 10 s after
+# its arrival (a history entry is at most 10 s old at the handover, and the
+# Twitcher copy it pairs with arrived after it).
 func _prune_audience() -> void:
 	var now := Time.get_ticks_msec()
 	while not _audience_recent.is_empty() and now - int(_audience_recent[0]["t"]) > AUDIENCE_DEDUPE_WINDOW_MS:
@@ -942,7 +954,7 @@ func _prune_audience() -> void:
 		var e: Dictionary = _audience_recent[i]
 		if e.get("history", false) and _audience_history_age_s(e) > AUDIENCE_HISTORY_MAX_AGE_S:
 			_audience_recent.remove_at(i)
-		elif e.has("via_history") and float(now - int(e["t"])) > AUDIENCE_HISTORY_MAX_AGE_S * 1000.0:
+		elif e.has("via_history") and float(now - int(e.get("via_t", e["t"]))) > AUDIENCE_HISTORY_MAX_AGE_S * 1000.0:
 			_audience_recent.remove_at(i)
 
 
@@ -1017,7 +1029,8 @@ func _restore_audience_history(h: Dictionary, live: RSTwitchEventData = null) ->
 
 
 # `via_history`: the history entry this (Twitcher, delivered) copy used up;
-# marks the entry as via_history (see _prune_audience, _route_audience).
+# marks the entry as via_history, from now (via_t; see _prune_audience,
+# _route_audience).
 func _remember_audience(kind: String, key: String, src: String, data: RSTwitchEventData, delivered: bool,
 		via_history: Dictionary = {}) -> void:
 	if key.is_empty():
@@ -1026,6 +1039,7 @@ func _remember_audience(kind: String, key: String, src: String, data: RSTwitchEv
 		"delivered": delivered, "data": data}
 	if not via_history.is_empty():
 		e["via_history"] = via_history
+		e["via_t"] = e["t"]
 	_audience_recent.append(e)
 	while _audience_recent.size() > AUDIENCE_DEDUPE_MAX:
 		_audience_recent.remove_at(0)

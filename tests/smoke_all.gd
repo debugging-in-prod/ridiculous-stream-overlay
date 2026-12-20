@@ -4657,7 +4657,10 @@ func _test_relay_audience_handover() -> void:
 	var e3_via: bool = got.size() == 1 and RS._audience_recent.size() == 1 \
 		and RS._audience_recent[0].has("via_history")
 	if e3_via:
+		# 11 s pass (via_t: when it got via_history, here its arrival).
 		RS._audience_recent[0]["t"] = int(RS._audience_recent[0]["t"]) - 11_000
+		if RS._audience_recent[0].has("via_t"):
+			RS._audience_recent[0]["via_t"] = int(RS._audience_recent[0]["via_t"]) - 11_000
 	_relay_frame("subscribe", sub_body, _slots_time(0), "smoke-ho-e3-live-later")
 	await _physics_frames(2)
 	var e3_ok: bool = e3_via and got.size() == 2 and got[1].relay_event_id == "smoke-ho-e3-live-later"
@@ -4817,6 +4820,13 @@ func _test_relay_audience_handover() -> void:
 ##   (shown), ready (the two pair off: only a via_history copy left), 11 s pass
 ##   (every remembered entry aged), then a later same-key sub C from both
 ##   sources (relay first / Twitcher first) -> C shown once: 2 alerts, 2 counts.
+## - late_owner_copy_before_ready (subscribe; PR #95 hold): a backlog sub A
+##   8 s old kept as history, Twitcher's copy of a different same-key sub B
+##   while Twitcher still owns (shown), ready (A's entry pairs with it, via_t
+##   = ready), then Twitcher's B aged to 13 s past its arrival but 5 s past
+##   ready, the relay's live B -> dropped (A's entry put back), Twitcher's A
+##   -> shown through it: 2 alerts, 2 counts, both Twitcher's own copies;
+##   Twitcher's copy once more shows nothing.
 func _test_relay_audience_history_restore() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
@@ -4956,6 +4966,8 @@ func _test_relay_audience_history_restore() -> void:
 		var o_paired: bool = RS._audience_recent.size() == 1 and RS._audience_recent[0].has("via_history")
 		for e: Dictionary in RS._audience_recent:
 			e["t"] = int(e["t"]) - 11_000 # 11 s pass for everything remembered
+			if e.has("via_t"):
+				e["via_t"] = int(e["via_t"]) - 11_000 # ...also since the pairing at ready
 		var c_live_id := "smoke-hr-o-c-live-%s" % order
 		if order == "relay_c_first":
 			_relay_frame("subscribe", sub_body, _slots_time(0), c_live_id)
@@ -4970,6 +4982,43 @@ func _test_relay_audience_history_restore() -> void:
 			bad.append("owner_copy_before_ready/%s(a_shown=%s paired=%s two=%s passed=%d)" % [
 				order, o_a_shown, o_paired, o_two, got.size()])
 
+	# --- late_owner_copy_before_ready: via_history expires from the pairing ---
+	# (RSMain._pair_audience_history_on_handover sets via_t at ready; counted
+	# from its arrival, Twitcher's B would expire before the relay's live B.)
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	got.clear()
+	var alerted_l0: int = c.audience_alerted
+	var counts_l0: Array = _audience_counts()
+	_relay_frame("subscribe", sub_body, _slots_time(-8), "smoke-hr-l-a-replayed") # A, backlog, 8 s old
+	var l_kept: bool = history_left.call() == 1
+	_eventsub("channel.subscribe", sub_body) # Twitcher's B, Twitcher still owns subs
+	var l_b_shown: bool = twitch_copies.call(1)
+	_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0))
+	var l_paired: bool = RS.audience_source("subscribe") == relay and history_left.call() == 0 \
+		and RS._audience_recent.size() == 1 and RS._audience_recent[0].has("via_history")
+	# Twitcher's B arrived 8 s before ready and 5 s have passed since ready:
+	# 13 s past its arrival, 5 s past the pairing. Aged even without via_t
+	# (code without it must fail on the behaviour checks below, not here).
+	for e: Dictionary in RS._audience_recent:
+		e["t"] = int(e["t"]) - 13_000
+		if e.has("via_t"):
+			e["via_t"] = int(e["via_t"]) - 5_000
+	_relay_frame("subscribe", sub_body, _slots_time(0), "smoke-hr-l-b-live") # the relay's live B
+	await _physics_frames(2)
+	var l_b_dropped: bool = twitch_copies.call(1) and history_left.call() == 1
+	_eventsub("channel.subscribe", sub_body) # Twitcher's A, through A's put-back entry
+	await _physics_frames(2)
+	var l_two: bool = twitch_copies.call(2) and c.audience_alerted == alerted_l0 + 2 \
+		and _audience_counts() == [counts_l0[0] + 2, counts_l0[1]]
+	_eventsub("channel.subscribe", sub_body) # Twitcher once more: nothing owed
+	await _physics_frames(2)
+	var l_no_double: bool = got.size() == 2 and c.audience_alerted == alerted_l0 + 2 \
+		and _audience_counts() == [counts_l0[0] + 2, counts_l0[1]]
+	if not (l_kept and l_b_shown and l_paired and l_b_dropped and l_two and l_no_double):
+		bad.append("late_owner_copy_before_ready(kept=%s b_shown=%s paired=%s b_dropped=%s two=%s no_double=%s passed=%d)" % [
+			l_kept, l_b_shown, l_paired, l_b_dropped, l_two, l_no_double, got.size()])
+
 	RS.audience_followed.disconnect(grab)
 	RS.audience_subscribed.disconnect(grab)
 	RS.audience_raided.disconnect(grab)
@@ -4981,7 +5030,7 @@ func _test_relay_audience_history_restore() -> void:
 	s.names_on_screen_enabled = saved_names
 	s.event_alerts_enabled = saved_alerts
 	_report("relay_audience_history_restore", bad.is_empty(),
-		"reconnect_replayed_b(sub/raid/follow) reconnect_twitch_b_before_ready flagged_backfill_b owner_copy_before_ready(relay_c_first/twitch_c_first) bad=[%s]" % ",".join(bad))
+		"reconnect_replayed_b(sub/raid/follow) reconnect_twitch_b_before_ready flagged_backfill_b owner_copy_before_ready(relay_c_first/twitch_c_first) late_owner_copy_before_ready bad=[%s]" % ",".join(bad))
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).
