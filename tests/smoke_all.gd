@@ -3756,13 +3756,17 @@ func _test_relay_audience() -> void:
 
 ## A relay reconnect offline: what _on_open resets, then a ready frame with
 ## `types` as enabled_subscription_types (null: the field is left out, as an
-## older nivek such as dbbad0e sends it).
-func _relay_ready(types: Variant = null) -> void:
+## older nivek such as dbbad0e sends it) and, when given, `ts` as its server
+## timestamp (an RFC 3339 string; nivek's clock, so a ts away from the PC's
+## now simulates a PC clock running fast or slow).
+func _relay_ready(types: Variant = null, ts: String = "") -> void:
 	var relay: RSNivekRelay = RS.nivek_relay
 	relay._reset_connection_state()
 	var frame := {"type": "ready"}
 	if typeof(types) != TYPE_NIL:
 		frame["enabled_subscription_types"] = types
+	if not ts.is_empty():
+		frame["ts"] = ts
 	relay._on_message(JSON.stringify(frame).to_utf8_buffer())
 
 
@@ -4320,8 +4324,8 @@ func _test_relay_audience_cross_dedupe() -> void:
 ##   (audience_handed_over twitch +2). Enabling and revoking again delivers
 ##   nothing more; the relay's late live copies are dropped as duplicates.
 ## - c) old history never pairs: a pre-ready replayed relay sub 30 s old
-##   (over AUDIENCE_HISTORY_MAX_AGE_S) that pairs with nothing is not kept;
-##   then a different, new sub with the same key, whose two copies (Twitcher's
+##   (over AUDIENCE_HISTORY_MAX_AGE_S) that pairs with nothing is gone once
+##   ready (before ready it may sit provisionally, unpairable); then a different, new sub with the same key, whose two copies (Twitcher's
 ##   and the relay's live one, both belonging to the new sub) are sent
 ##   (1) Twitcher first while the relay owns, (2) relay first while the relay
 ##   owns, (3) from Twitcher while it still owns before ready and the relay's
@@ -4332,11 +4336,34 @@ func _test_relay_audience_cross_dedupe() -> void:
 ##   sub 2 s old pairs with nothing and is kept as a history entry; ready moves
 ##   subs to the relay and hands nothing over; Twitcher's copy arrives and the
 ##   relay sends NO new copy -> Twitcher's copy shown and counted exactly once
-##   (audience_history_delivered +1), nothing left remembered. History never
+##   (audience_history_delivered +1), only that copy left remembered (as
+##   delivered, via_history). History never
 ##   pairs with a relay copy: the relay's live copy of a different same-key sub
 ##   after ready is passed on as owner and the history entry stays. Expiry by
 ##   event age: a history entry whose relay_ts is moved 11 s back is dropped,
 ##   so Twitcher's copy then pairs with nothing and is not passed on.
+## - e) a later same-key sub (the hold on 0619811): a fresh backlog sub A kept
+##   as history, ready, then a different live sub B with the same key, in both
+##   orders: (1) Twitcher's B first: it uses up A's history entry and is shown,
+##   the relay's live B pairs with it (dropped, audience_cross_dupes relay +1)
+##   and puts A's entry back; (2) the relay's live B first: shown, Twitcher's B
+##   pairs with it rather than A's older history entry. Then Twitcher's delayed
+##   copy of A is shown through A's entry, and sending it once more shows
+##   nothing. Each sub alerted and counted once. A Twitcher copy shown through
+##   a history entry stops pairing AUDIENCE_HISTORY_MAX_AGE_S after it arrived:
+##   the relay's live copy of a later sub 11 s on is shown. e4) Twitcher's
+##   copy already shown through A's entry, then B's: (1) Twitcher's A, its B
+##   (waits), the relay's live B: the relay's B pairs with the waiting copy
+##   and is shown, A's entry is not put back; (2) Twitcher's A, the relay's
+##   live B (dropped, A's entry put back dated to B, so it outlives A's own
+##   limit), Twitcher's B shown through it; (3) Twitcher's B, its delayed A
+##   (waits), the relay's live B: shown. Each sub alerted and counted once;
+##   Twitcher's copy once more shows nothing.
+## - f) clock skew (the ready frame's ts gives nivek's clock): (1) PC clock
+##   30 s fast: a backlog sub 2 s old on nivek's clock (32 s by the PC's) is
+##   kept and Twitcher's copy is shown once; (2) PC clock 30 s slow: a backlog
+##   sub 20 s old on nivek's clock (in the PC's future) expires once ready
+##   arrives, and Twitcher's copy is not shown.
 func _test_relay_audience_handover() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
@@ -4470,7 +4497,10 @@ func _test_relay_audience_handover() -> void:
 		var counts_e0: Array = _audience_counts()
 		_relay_frame("subscribe", sub_body, _slots_time(-30), "smoke-ho-c-old-%s" % order)
 		await _physics_frames(2)
-		var forgotten: bool = got.is_empty() and RS._audience_recent.is_empty()
+		# Before ready it may sit as a provisional history entry (its age is
+		# judged on nivek's clock once ready arrives); nothing pairs with it
+		# then, and it must be gone once ready (checked at the end).
+		var forgotten: bool = got.is_empty()
 		# Both copies below belong to the new sub; after the first one only the
 		# expected passes have happened (twitch_first: none, Twitcher's copy did
 		# not pair with the old replayed sub).
@@ -4498,6 +4528,9 @@ func _test_relay_audience_handover() -> void:
 		await _physics_frames(2)
 		var once: bool = got.size() == 1 and c.audience_alerted == alerted_e0 + 1 \
 			and _audience_counts() == [counts_e0[0] + 1, counts_e0[1]]
+		for e: Dictionary in RS._audience_recent:
+			if e.get("history", false):
+				forgotten = false
 		if not (forgotten and first_ok and once):
 			c_bad.append("%s(forgotten=%s first=%d once=%s passed=%d)" % [order, forgotten, first_passed, once, got.size()])
 	var c_ok: bool = c_bad.is_empty()
@@ -4524,7 +4557,9 @@ func _test_relay_audience_handover() -> void:
 	var d1_ok: bool = d1_kept and d1_not_handed and twitch_copies.call(1) \
 		and c.audience_alerted == alerted_f0 + 1 and c.audience_skipped == skipped_f0 \
 		and _audience_counts() == [counts_f0[0] + 1, counts_f0[1]] \
-		and RS.audience_history_delivered == hist_f0 + 1 and RS._audience_recent.is_empty()
+		and RS.audience_history_delivered == hist_f0 + 1 and RS._audience_recent.size() == 1 \
+		and RS._audience_recent[0]["src"] == "twitch" and RS._audience_recent[0]["delivered"] \
+		and RS._audience_recent[0].has("via_history")
 
 	# --- d2) history never pairs with a relay copy ---
 	RS.clear_audience_dedupe()
@@ -4560,6 +4595,182 @@ func _test_relay_audience_handover() -> void:
 		and RS._audience_recent.size() == 1 and not RS._audience_recent[0].get("history", false)
 	var d_ok: bool = d1_ok and d2_ok and d3_ok
 
+	# --- e) a later same-key sub B after a fresh backlog sub A: each once ---
+	var e_bad: Array[String] = []
+	for order: String in ["twitch_b_first", "relay_b_first"]:
+		RS.clear_audience_dedupe()
+		relay._reset_connection_state()
+		got.clear()
+		var alerted_i0: int = c.audience_alerted
+		var skipped_i0: int = c.audience_skipped
+		var counts_i0: Array = _audience_counts()
+		var hist_i0: int = RS.audience_history_delivered
+		var rdupes_i0: int = RS.audience_cross_dupes["relay"]
+		var b_live_id := "smoke-ho-e-b-live-%s" % order
+		_relay_frame("subscribe", sub_body, _slots_time(-2), "smoke-ho-e-a-replayed-%s" % order) # A, backlog
+		_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0))
+		if order == "twitch_b_first":
+			_eventsub("channel.subscribe", sub_body) # Twitcher's copy of B
+			_relay_frame("subscribe", sub_body, _slots_time(0), b_live_id)
+		else:
+			_relay_frame("subscribe", sub_body, _slots_time(0), b_live_id)
+			_eventsub("channel.subscribe", sub_body) # Twitcher's copy of B
+		var e_b_once: bool = got.size() == 1
+		var e_hist_left := 0
+		for e: Dictionary in RS._audience_recent:
+			if e.get("history", false):
+				e_hist_left += 1
+		_eventsub("channel.subscribe", sub_body) # Twitcher's delayed copy of A
+		await _physics_frames(2)
+		var e_a_once: bool = got.size() == 2 and not got[1].relay_replay and got[1].relay_event_id.is_empty()
+		var e_first_ok: bool
+		if order == "twitch_b_first":
+			# Twitcher's B used up A's history entry and was shown; the relay's
+			# live B paired with it (dropped) and put the entry back for A.
+			e_first_ok = twitch_copies.call(2) and RS.audience_history_delivered == hist_i0 + 2 \
+				and RS.audience_cross_dupes["relay"] == rdupes_i0 + 1
+		else:
+			# The relay's live B was shown; Twitcher's B paired with it, not
+			# with A's older history entry, which A's copy then used.
+			e_first_ok = got.size() == 2 and got[0].relay_event_id == b_live_id \
+				and RS.audience_history_delivered == hist_i0 + 1
+		var e_counted: bool = c.audience_alerted == alerted_i0 + 2 and c.audience_skipped == skipped_i0 \
+			and _audience_counts() == [counts_i0[0] + 2, counts_i0[1]]
+		# Twitcher sending A once more: nothing left to pair with, not doubled.
+		_eventsub("channel.subscribe", sub_body)
+		await _physics_frames(2)
+		var e_no_double: bool = got.size() == 2 and c.audience_alerted == alerted_i0 + 2 \
+			and _audience_counts() == [counts_i0[0] + 2, counts_i0[1]]
+		if not (e_b_once and e_hist_left == 1 and e_a_once and e_first_ok and e_counted and e_no_double):
+			e_bad.append("%s(b_once=%s hist_left=%d a_once=%s first=%s counted=%s no_double=%s passed=%d)" % [
+				order, e_b_once, e_hist_left, e_a_once, e_first_ok, e_counted, e_no_double, got.size()])
+	# A Twitcher copy shown through a history entry stops pairing after
+	# AUDIENCE_HISTORY_MAX_AGE_S: the relay's live copy of a later sub 11 s on
+	# is shown.
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	got.clear()
+	_relay_frame("subscribe", sub_body, _slots_time(-2), "smoke-ho-e3-replayed")
+	_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0))
+	_eventsub("channel.subscribe", sub_body)
+	var e3_via: bool = got.size() == 1 and RS._audience_recent.size() == 1 \
+		and RS._audience_recent[0].has("via_history")
+	if e3_via:
+		RS._audience_recent[0]["t"] = int(RS._audience_recent[0]["t"]) - 11_000
+	_relay_frame("subscribe", sub_body, _slots_time(0), "smoke-ho-e3-live-later")
+	await _physics_frames(2)
+	var e3_ok: bool = e3_via and got.size() == 2 and got[1].relay_event_id == "smoke-ho-e3-live-later"
+	if not e3_ok:
+		e_bad.append("via_history_expires(via=%s passed=%d)" % [e3_via, got.size()])
+	# e4) Twitcher's copy of one of A / B already shown through A's history
+	# entry (via_history), then the other copies of a later same-key sub B:
+	# - twa_twb_rb (the d1 order, then B): Twitcher's B waits undelivered, the
+	#   relay's live B pairs with it (not with the via_history copy) and is
+	#   shown; A's entry is not put back.
+	# - twa_rb_twb: the relay's live B is dropped against the via_history copy
+	#   and puts the entry back dated to B (A is 8 s old, so A's own limit
+	#   would run out within 2 s), Twitcher's B is then shown through it.
+	# - twb_twa_rb: Twitcher's B shown through A's entry, Twitcher's delayed A
+	#   waits undelivered, the relay's live B pairs with it and is shown.
+	# Each sub alerted and counted once, and Twitcher sending its copy once
+	# more shows nothing.
+	for order: String in ["twa_twb_rb", "twa_rb_twb", "twb_twa_rb"]:
+		RS.clear_audience_dedupe()
+		relay._reset_connection_state()
+		got.clear()
+		var alerted_m0: int = c.audience_alerted
+		var skipped_g0: int = c.audience_skipped
+		var counts_m0: Array = _audience_counts()
+		var hist_g0: int = RS.audience_history_delivered
+		var rdupes_g0: int = RS.audience_cross_dupes["relay"]
+		var g_live_id := "smoke-ho-e4-b-live-%s" % order
+		var a_age := 8 if order == "twa_rb_twb" else 2
+		_relay_frame("subscribe", sub_body, _slots_time(-a_age), "smoke-ho-e4-a-replayed-%s" % order) # A, backlog
+		_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0))
+		_eventsub("channel.subscribe", sub_body) # Twitcher's A (or B in twb_twa_rb), through A's entry
+		var g_first_via: bool = got.size() == 1 and RS._audience_recent.size() == 1 \
+			and RS._audience_recent[0].has("via_history")
+		var g_redated := true
+		match order:
+			"twa_twb_rb", "twb_twa_rb":
+				_eventsub("channel.subscribe", sub_body) # Twitcher's other copy: waits undelivered
+				var waiting: bool = got.size() == 1 and RS._audience_recent.size() == 2 \
+					and not RS._audience_recent[1]["delivered"]
+				_relay_frame("subscribe", sub_body, _slots_time(0), g_live_id)
+				g_redated = waiting
+			"twa_rb_twb":
+				_relay_frame("subscribe", sub_body, _slots_time(0), g_live_id)
+				var restored: Array[Dictionary] = []
+				for e: Dictionary in RS._audience_recent:
+					if e.get("history", false):
+						restored.append(e)
+				g_redated = got.size() == 1 and restored.size() == 1 \
+					and absf(float(restored[0]["relay_ts"]) - Time.get_unix_time_from_system()) <= 3.0
+				if g_redated:
+					# 2 s pass (held time and event age): dated to A it would
+					# be 10 s or more old and expire; dated to B it is 2 s.
+					restored[0]["t"] = int(restored[0]["t"]) - 2_000
+					restored[0]["relay_ts"] = float(restored[0]["relay_ts"]) - 2.0
+				_eventsub("channel.subscribe", sub_body) # Twitcher's B
+		await _physics_frames(2)
+		var g_shown_ok: bool
+		if order == "twa_rb_twb":
+			g_shown_ok = twitch_copies.call(2) and RS.audience_history_delivered == hist_g0 + 2 \
+				and RS.audience_cross_dupes["relay"] == rdupes_g0 + 1
+		else:
+			g_shown_ok = got.size() == 2 and not got[0].relay_replay and got[0].relay_event_id.is_empty() \
+				and got[1].relay_event_id == g_live_id and RS.audience_history_delivered == hist_g0 + 1 \
+				and RS.audience_cross_dupes["relay"] == rdupes_g0
+		var g_no_history := true
+		for e: Dictionary in RS._audience_recent:
+			if e.get("history", false):
+				g_no_history = false
+		var g_counted: bool = c.audience_alerted == alerted_m0 + 2 and c.audience_skipped == skipped_g0 \
+			and _audience_counts() == [counts_m0[0] + 2, counts_m0[1]]
+		_eventsub("channel.subscribe", sub_body) # Twitcher once more: nothing owed
+		await _physics_frames(2)
+		var g_no_double: bool = got.size() == 2 and c.audience_alerted == alerted_m0 + 2 \
+			and _audience_counts() == [counts_m0[0] + 2, counts_m0[1]]
+		if not (g_first_via and g_redated and g_shown_ok and g_no_history and g_counted and g_no_double):
+			e_bad.append("%s(first_via=%s step2=%s shown=%s no_history=%s counted=%s no_double=%s passed=%d)" % [
+				order, g_first_via, g_redated, g_shown_ok, g_no_history, g_counted, g_no_double, got.size()])
+	var e_ok: bool = e_bad.is_empty()
+
+	# --- f) history age on nivek's clock (ready ts), not the PC's ---
+	# f1) PC clock 30 s fast: a backlog sub 2 s old on nivek's clock (32 s by
+	# the PC's) is kept and Twitcher's copy is shown once.
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	got.clear()
+	var alerted_j0: int = c.audience_alerted
+	var counts_j0: Array = _audience_counts()
+	var hist_j0: int = RS.audience_history_delivered
+	_relay_frame("subscribe", sub_body, _slots_time(-32), "smoke-ho-f1-replayed")
+	var f1_kept: bool = RS._audience_recent.size() == 1 and RS._audience_recent[0].get("history", false)
+	_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(-30))
+	var f1_offset: bool = relay.has_server_clock_offset() and absf(relay.server_clock_offset_s() - 30.0) <= 2.0
+	_eventsub("channel.subscribe", sub_body)
+	await _physics_frames(2)
+	var f1_ok: bool = f1_kept and f1_offset and twitch_copies.call(1) \
+		and RS.audience_history_delivered == hist_j0 + 1 and c.audience_alerted == alerted_j0 + 1 \
+		and _audience_counts() == [counts_j0[0] + 1, counts_j0[1]]
+	# f2) PC clock 30 s slow: a backlog sub 20 s old on nivek's clock (in the
+	# PC's future) may sit before ready, expires once ready gives the offset,
+	# and Twitcher's copy of a later sub with the same key is not shown.
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	got.clear()
+	var hist_k0: int = RS.audience_history_delivered
+	_relay_frame("subscribe", sub_body, _slots_time(10), "smoke-ho-f2-replayed")
+	var f2_pending: bool = RS._audience_recent.size() == 1 and RS._audience_recent[0].get("history", false)
+	_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(30))
+	var f2_offset: bool = relay.has_server_clock_offset() and absf(relay.server_clock_offset_s() + 30.0) <= 2.0
+	_eventsub("channel.subscribe", sub_body)
+	await _physics_frames(2)
+	var f2_ok: bool = f2_pending and f2_offset and got.is_empty() and RS.audience_history_delivered == hist_k0 \
+		and RS._audience_recent.size() == 1 and not RS._audience_recent[0].get("history", false)
+	var f_ok: bool = f1_ok and f2_ok
+
 	RS.audience_followed.disconnect(grab)
 	RS.audience_subscribed.disconnect(grab)
 	RS.clear_audience_dedupe()
@@ -4569,11 +4780,12 @@ func _test_relay_audience_handover() -> void:
 	s.nivek_relay_url = saved_url
 	s.names_on_screen_enabled = saved_names
 	s.event_alerts_enabled = saved_alerts
-	var ok: bool = a_ok and b_ok and c_ok and d_ok
+	var ok: bool = a_ok and b_ok and c_ok and d_ok and e_ok and f_ok
 	_report("relay_audience_handover", ok,
-		"relay_closes(handed=%s backlog_dropped=%s no_signal=%s rescue_uses_twitch_copy=%s) revocation(dropped=%s handed=%s not_again=%s late_relay_dropped=%s) old_history_never_pairs=%s(%s) fresh_history(kept=%s not_handed=%s twitch_copy_once=%s no_relay_pair=%s expires=%s)" % [
+		"relay_closes(handed=%s backlog_dropped=%s no_signal=%s rescue_uses_twitch_copy=%s) revocation(dropped=%s handed=%s not_again=%s late_relay_dropped=%s) old_history_never_pairs=%s(%s) fresh_history(kept=%s not_handed=%s twitch_copy_once=%s no_relay_pair=%s expires=%s) same_key_later_sub_once=%s(%s) clock_skew(fast_kept=%s/%s/%s slow_expired=%s/%s/%s)" % [
 		a1_handed, a1_ok, a2_ok, a3_ok, b_dropped, b_handed, b_once, b_ok, c_ok, ",".join(c_bad),
-		d1_kept, d1_not_handed, d1_ok, d2_ok, d3_ok])
+		d1_kept, d1_not_handed, d1_ok, d2_ok, d3_ok, e_ok, ",".join(e_bad),
+		f1_kept, f1_offset, f1_ok, f2_pending, f2_offset, f2_ok])
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).
@@ -11817,7 +12029,8 @@ func _goal_relay_save() -> Dictionary:
 	var relay: RSNivekRelay = RS.nivek_relay
 	return {"conn": relay._conn_seq, "ready": relay._ready_seen, "ts": relay._newest_ts,
 		"subs": relay._enabled_subscription_types.duplicate(),
-		"subs_known": relay._enabled_subscription_types_known}
+		"subs_known": relay._enabled_subscription_types_known,
+		"clock_offset": relay._server_clock_offset_s, "clock_offset_known": relay._server_clock_offset_known}
 
 
 func _goal_relay_restore(saved: Dictionary) -> void:
@@ -11827,6 +12040,8 @@ func _goal_relay_restore(saved: Dictionary) -> void:
 	relay._newest_ts = saved["ts"]
 	relay._enabled_subscription_types = (saved["subs"] as Dictionary).duplicate()
 	relay._enabled_subscription_types_known = saved["subs_known"]
+	relay._server_clock_offset_s = saved["clock_offset"]
+	relay._server_clock_offset_known = saved["clock_offset_known"]
 
 
 ## No goal frame before this check -> the bar was never built. Then, live:

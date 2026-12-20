@@ -583,7 +583,11 @@ const AUDIENCE_HISTORY_MAX_AGE_S := 10.0
 # relay_ts: float, base_age_s: float) are the relay's dropped replayed copies:
 # only a non-owner Twitcher copy pairs with one, a handover never passes one
 # on, and each expires AUDIENCE_HISTORY_MAX_AGE_S after the event happened
-# (_audience_history_age_s).
+# (_audience_history_age_s). A Twitcher copy passed on through a history entry
+# is remembered as delivered with via_history: Dictionary (the history entry it
+# used up, put back, dated to the relay's live copy, if the relay's live copy of
+# the same key pairs with it, see _route_audience) and expires
+# AUDIENCE_HISTORY_MAX_AGE_S after it arrived.
 var _audience_recent: Array[Dictionary] = []
 # The owner ("twitch" / "relay") of each audience kind as the router last saw
 # it (_sync_audience_owners); a change hands the kind over.
@@ -667,7 +671,30 @@ func _on_relay_raided(data: RSTwitchEventData) -> void:
 # never pairs with another relay copy, a Twitcher copy delivered as owner
 # never takes one, and a handover never passes one on. The age limit keeps an
 # old backlog event from pairing with a later, different event that has the
-# same key.
+# same key. A Twitcher copy matching both a remembered relay copy and a history
+# entry pairs with the remembered relay copy (_take_audience_pair): that is the
+# relay's live copy of the same live event, while the history entry is an
+# older event that only shares the key.
+#
+# A Twitcher copy passed on through a history entry is remembered as delivered
+# (via_history), so the relay's live copy of the same event pairs with it and
+# is dropped. The key can't tell whether that Twitcher copy was the backlog
+# event A or a later same-key event B (two gifted subs to the same viewer), so
+# the relay's live copy of B is handled by counting copies, not by guessing:
+# - Another Twitcher copy with the key is waiting (dropped as non-owner, not
+#   yet paired): Twitcher has then sent a copy of both A and B, one of them
+#   shown through the history entry, so the relay's live copy pairs with the
+#   waiting one and is shown (_take_audience_pair prefers it over the
+#   via_history entry). Nothing is owed any more.
+# - None waiting: the relay's live copy is dropped against the via_history
+#   entry, which stood for one of A and B, and exactly one Twitcher copy (the
+#   other one) is still owed. The history entry is put back for it
+#   (_restore_audience_history), dated to the relay's live copy, since the
+#   owed copy may be B's own, seconds behind the relay's, and A's original
+#   age limit could run out first. That Twitcher copy is then shown through it.
+# A via_history entry expires AUDIENCE_HISTORY_MAX_AGE_S after it arrived: the
+# relay's live copy is seconds behind Twitcher's, and a later real event must
+# not pair with it.
 #
 # Safety net: a copy from the non-owner that pairs with an undelivered copy
 # means ownership moved without a handover (should not happen: the owners are
@@ -683,9 +710,12 @@ func _route_audience(kind: String, data: RSTwitchEventData, source: Object) -> v
 	var paired := _take_audience_pair(key, src, src == "twitch" and not owner)
 	if paired.get("history", false):
 		# Twitcher's copy, the relay owns the kind and sent this event only in
-		# its replayed backlog (dropped then): pass Twitcher's copy on, once.
+		# its replayed backlog (dropped then): pass Twitcher's copy on, once,
+		# and remember it as delivered so the relay's live copy pairs with it
+		# should this copy have been a later same-key event instead.
 		audience_history_delivered += 1
 		audience_routed[src] += 1
+		_remember_audience(kind, key, src, data, true, paired)
 		_log.d("%s from %s passed on: the relay sent it only in its replayed backlog" % [kind, src])
 		_emit_audience(kind, data)
 		return
@@ -708,6 +738,12 @@ func _route_audience(kind: String, data: RSTwitchEventData, source: Object) -> v
 	if paired.get("delivered", false):
 		audience_cross_dupes[src] += 1
 		_log.d("%s from %s dropped: the other source already delivered it" % [kind, src])
+		if src == "relay" and not historical and paired.has("via_history"):
+			# No other Twitcher copy with this key was waiting (it would have
+			# paired first): the Twitcher copy that used up the history entry
+			# was either this live event or the backlog one, and Twitcher's
+			# copy of the other is still owed. Put the entry back for it.
+			_restore_audience_history(paired["via_history"], data)
 		return
 	if paired.is_empty():
 		_remember_audience(kind, key, src, data, true)
@@ -807,24 +843,45 @@ func clear_audience_dedupe() -> void:
 # Drops expired entries, then removes and returns the oldest unpaired entry
 # for `key` from the source other than `src` ({} when none, or when key is "").
 # History entries are skipped unless `take_history` (a Twitcher copy arriving
-# while the relay owns the kind).
+# while the relay owns the kind). Preference, oldest first within each: a plain
+# entry, then a Twitcher copy passed on through a history entry (via_history),
+# then a history entry. A remembered relay copy is the relay's copy of a live
+# event, a better match than a backlog event that only shares the key; and a
+# plain Twitcher copy is a copy of a live event the relay is still to send,
+# while a via_history one may stand for the backlog event, which the relay
+# never sends live (see _route_audience).
 func _take_audience_pair(key: String, src: String, take_history: bool = false) -> Dictionary:
 	_prune_audience()
 	if key.is_empty():
 		return {}
+	var via_i := -1
+	var history_i := -1
 	for i in _audience_recent.size():
 		var e: Dictionary = _audience_recent[i]
 		if e["key"] != key or e["src"] == src:
 			continue
-		if e.get("history", false) and not take_history:
+		if e.get("history", false):
+			if take_history and history_i < 0:
+				history_i = i
+			continue
+		if e.has("via_history"):
+			if via_i < 0:
+				via_i = i
 			continue
 		_audience_recent.remove_at(i)
 		return e
-	return {}
+	var at := via_i if via_i >= 0 else history_i
+	if at < 0:
+		return {}
+	var taken: Dictionary = _audience_recent[at]
+	_audience_recent.remove_at(at)
+	return taken
 
 
-# Drops remembered entries older than the window, and history entries whose
-# event is older than AUDIENCE_HISTORY_MAX_AGE_S.
+# Drops remembered entries older than the window, history entries whose
+# event is older than AUDIENCE_HISTORY_MAX_AGE_S, and Twitcher copies passed on
+# through a history entry (via_history) that arrived more than
+# AUDIENCE_HISTORY_MAX_AGE_S ago.
 func _prune_audience() -> void:
 	var now := Time.get_ticks_msec()
 	while not _audience_recent.is_empty() and now - int(_audience_recent[0]["t"]) > AUDIENCE_DEDUPE_WINDOW_MS:
@@ -833,22 +890,38 @@ func _prune_audience() -> void:
 		var e: Dictionary = _audience_recent[i]
 		if e.get("history", false) and _audience_history_age_s(e) > AUDIENCE_HISTORY_MAX_AGE_S:
 			_audience_recent.remove_at(i)
+		elif e.has("via_history") and float(now - int(e["t"])) > AUDIENCE_HISTORY_MAX_AGE_S * 1000.0:
+			_audience_recent.remove_at(i)
 
 
-# Age in seconds of the event behind a history entry: the largest of the local
-# clock minus its relay_ts, and its age on nivek's clock when it was replayed
-# (newest relay ts then minus its relay_ts) plus the time held since. Each is
-# a lower bound that holds without the other (a PC clock running slow, or a
-# ready frame without a ts), so the larger one is used.
+# Age in seconds of the event behind a history entry, on nivek's clock where
+# possible, never the PC's alone (a PC clock running fast would drop a fresh
+# entry, one running slow would keep an old one):
+# - its age on nivek's clock when it was replayed (newest relay ts then minus
+#   its relay_ts) plus the time held since: a lower bound that needs no clock
+#   at all, but is about 0 for the newest backlog event;
+# - once the relay is ready: nivek's "now" (the PC clock minus the offset
+#   measured on the ready frame's ts, RSNivekRelay.server_clock_offset_s)
+#   minus its relay_ts. Only with a ready frame without a ts (no offset) is the
+#   PC clock used as is, as the best estimate there is.
+# The larger one is used. Before ready only the first counts: the entry is
+# kept provisionally (nothing pairs with a history entry before the relay is
+# ready and owns the kind), and every pairing prunes first, so it is judged on
+# nivek's clock before it can pair.
 func _audience_history_age_s(e: Dictionary) -> float:
 	var held_s := float(Time.get_ticks_msec() - int(e["t"])) / 1000.0
-	var local_age_s := Time.get_unix_time_from_system() - float(e["relay_ts"])
-	return maxf(local_age_s, float(e["base_age_s"]) + held_s)
+	var replay_age_s := float(e["base_age_s"]) + held_s
+	if nivek_relay == null or not nivek_relay.is_ready():
+		return replay_age_s
+	var server_now := Time.get_unix_time_from_system() - nivek_relay.server_clock_offset_s()
+	return maxf(server_now - float(e["relay_ts"]), replay_age_s)
 
 
 # Keeps a dropped replayed relay copy that paired with nothing as a history
 # entry (see _route_audience), unless it has no relay_ts (age unknown) or the
-# event is already older than AUDIENCE_HISTORY_MAX_AGE_S.
+# event is already older than AUDIENCE_HISTORY_MAX_AGE_S (_audience_history_age_s:
+# before ready only its age within the backlog counts; it is judged on nivek's
+# clock once ready arrives).
 func _remember_audience_history(kind: String, key: String, data: RSTwitchEventData) -> void:
 	if key.is_empty() or data == null or data.relay_ts < 0.0:
 		return
@@ -862,11 +935,43 @@ func _remember_audience_history(kind: String, key: String, data: RSTwitchEventDa
 		_audience_recent.remove_at(0)
 
 
-func _remember_audience(kind: String, key: String, src: String, data: RSTwitchEventData, delivered: bool) -> void:
+# Puts a history entry used up by a Twitcher copy back (see _route_audience)
+# for the one Twitcher copy still owed, unless it has expired. `live` is the
+# relay's live copy that paired with that Twitcher copy: the entry is dated to
+# it (its relay_ts, held from now), because the owed copy may be Twitcher's
+# copy of that live event, which arrives within seconds of it, even when the
+# backlog event's own age limit runs out first. Kept in arrival order.
+func _restore_audience_history(h: Dictionary, live: RSTwitchEventData = null) -> void:
+	if h.is_empty():
+		return
+	var e: Dictionary = h.duplicate()
+	if live != null and live.relay_ts > float(h["relay_ts"]):
+		e["relay_ts"] = live.relay_ts
+		e["base_age_s"] = 0.0
+		e["t"] = Time.get_ticks_msec()
+	if _audience_history_age_s(e) > AUDIENCE_HISTORY_MAX_AGE_S:
+		return
+	var at := _audience_recent.size()
+	for i in _audience_recent.size():
+		if int(_audience_recent[i]["t"]) > int(e["t"]):
+			at = i
+			break
+	_audience_recent.insert(at, e)
+	while _audience_recent.size() > AUDIENCE_DEDUPE_MAX:
+		_audience_recent.remove_at(0)
+
+
+# `via_history`: the history entry this (Twitcher, delivered) copy used up;
+# marks the entry as via_history (see _prune_audience, _route_audience).
+func _remember_audience(kind: String, key: String, src: String, data: RSTwitchEventData, delivered: bool,
+		via_history: Dictionary = {}) -> void:
 	if key.is_empty():
 		return
-	_audience_recent.append({"kind": kind, "key": key, "src": src, "t": Time.get_ticks_msec(),
-		"delivered": delivered, "data": data})
+	var e := {"kind": kind, "key": key, "src": src, "t": Time.get_ticks_msec(),
+		"delivered": delivered, "data": data}
+	if not via_history.is_empty():
+		e["via_history"] = via_history
+	_audience_recent.append(e)
 	while _audience_recent.size() > AUDIENCE_DEDUPE_MAX:
 		_audience_recent.remove_at(0)
 

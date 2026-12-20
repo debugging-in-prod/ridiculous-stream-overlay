@@ -797,18 +797,38 @@ data.
   both shown at once, the sub counted once; enabling and revoking again shows
   nothing more, and the relay's late live copies are dropped. c) A pre-ready
   replayed relay sub 30 s old (over `AUDIENCE_HISTORY_MAX_AGE_S`) that pairs
-  with nothing is not kept; a different, new sub with the same key, with both
+  with nothing is gone once ready (before it, it may sit provisionally); a
+  different, new sub with the same key, with both
   its copies (Twitcher first or relay first while the relay owns, or Twitcher
   as owner before ready and the relay's copy after), is shown and counted
   once, and with Twitcher first its copy is not passed on before the relay's
   (it did not pair with the old replayed sub). d) A pre-ready replayed relay
   sub 2 s old is kept as a history entry, ready hands nothing over, then
   Twitcher's copy arrives and the relay sends no new copy: Twitcher's copy
-  shown and counted exactly once (`audience_history_delivered`), nothing left
-  remembered. The relay's live copy of a different same-key sub after ready
-  doesn't pair with the history entry (shown once, the entry stays). A history
-  entry whose `relay_ts` is moved 11 s back expires, and Twitcher's copy then
-  pairs with nothing.
+  shown and counted exactly once (`audience_history_delivered`), and only that
+  copy left remembered (as delivered, `via_history`). The relay's live copy of
+  a different same-key sub after ready doesn't pair with the history entry
+  (shown once, the entry stays). A history entry whose `relay_ts` is moved
+  11 s back expires, and Twitcher's copy then pairs with nothing. e) A fresh
+  backlog sub A kept as history, ready, then a different live sub B with the
+  same key, in both orders: Twitcher's copy of B first (it uses up A's entry
+  and is shown; the relay's live B pairs with it, is dropped and puts A's
+  entry back) or the relay's live B first (shown; Twitcher's B pairs with it,
+  not with A's older entry). Then Twitcher's delayed copy of A is shown, and
+  sending it again shows nothing: each sub alerted and counted once. A
+  Twitcher copy shown through a history entry stops pairing after 11 s, so the
+  relay's live copy of a later sub is shown. With Twitcher's copy already
+  shown through A's entry and then B's copies: Twitcher's A, Twitcher's B
+  (waits), the relay's live B (pairs with the waiting copy, shown; A's entry
+  not put back); Twitcher's A, the relay's live B (dropped, A's entry put back
+  dated to B so it outlives A's own 10 s), Twitcher's B (shown through it);
+  Twitcher's B, Twitcher's delayed A (waits), the relay's live B (shown). Each
+  sub alerted and counted once, and Twitcher's copy once more shows nothing.
+  f) Clock skew, via the ready
+  frame's `ts`: with the PC clock 30 s fast a backlog sub 2 s old on nivek's
+  clock is kept and Twitcher's copy shown once; with it 30 s slow a backlog
+  sub 20 s old (in the PC's future) expires once ready arrives and Twitcher's
+  copy is not shown.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary

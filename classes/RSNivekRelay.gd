@@ -219,6 +219,15 @@ var _conn_seq: int = 0
 # or the ready frame if it carries one); -1.0 until one arrives. Reset on every
 # (re)connect. Lets the slots check judge a replayed spin by server time.
 var _newest_ts: float = -1.0
+# How far the PC clock is ahead of nivek's (negative: behind), in seconds:
+# local unix time minus the ready frame's server `ts` when that frame arrived.
+# Known only once a ready frame with a ts arrives on the current connection;
+# reset on every (re)connect with the rest of the connection state. Lets RSMain
+# judge a replayed event's age on nivek's clock instead of the PC's
+# (RSMain._audience_history_age_s), so a PC clock running fast or slow can't
+# keep or drop it wrongly.
+var _server_clock_offset_s: float = 0.0
+var _server_clock_offset_known: bool = false
 # Slots spins replayed before "ready": [{data: Dictionary, ts: float}]. Held
 # until the backlog is over (ready, or the socket closing first) so each one is
 # judged against the newest ts of the WHOLE replay, not just the events before
@@ -319,6 +328,21 @@ func restart() -> void:
 ## True once the server has replayed up to our cursor and said "ready".
 func is_ready() -> bool:
 	return _ready_seen
+
+
+## True once the current connection's ready frame carried a server `ts`, so
+## server_clock_offset_s() is known.
+func has_server_clock_offset() -> bool:
+	return _server_clock_offset_known
+
+
+## Seconds the PC clock is ahead of nivek's (negative: behind), measured when
+## the current connection's ready frame arrived (local unix time minus its
+## `ts`; the frame's transit time makes it a little larger, never smaller).
+## nivek's "now" is Time.get_unix_time_from_system() minus this. 0.0 while
+## has_server_clock_offset() is false.
+func server_clock_offset_s() -> float:
+	return _server_clock_offset_s if _server_clock_offset_known else 0.0
 
 
 ## The EventSub types nivek last confirmed on this connection (ready frame or
@@ -503,11 +527,13 @@ func _log_audience_owners(field_sent: bool) -> void:
 
 
 ## Per-connection state, cleared when a connection opens (and on restart): not
-## ready yet, no server ts seen, no seq seen. The smoke test calls this to
+## ready yet, no server ts or clock offset seen, no seq seen. The smoke test calls this to
 ## simulate a reconnect offline (_on_open needs a socket).
 func _reset_connection_state() -> void:
 	_ready_seen = false
 	_newest_ts = -1.0
+	_server_clock_offset_s = 0.0
+	_server_clock_offset_known = false
 	_conn_seq = 0
 	_enabled_subscription_types.clear()
 	_enabled_subscription_types_known = false
@@ -540,7 +566,11 @@ func _on_message(bytes: PackedByteArray) -> void:
 	match str(frame.get("type", "")):
 		_MSG_READY:
 			_ready_seen = true
-			_newest_ts = maxf(_newest_ts, frame_ts(frame))
+			var ready_ts := frame_ts(frame)
+			_newest_ts = maxf(_newest_ts, ready_ts)
+			if ready_ts >= 0.0:
+				_server_clock_offset_s = Time.get_unix_time_from_system() - ready_ts
+				_server_clock_offset_known = true
 			# Field omitted (nivek doesn't know yet, or an older nivek): keep
 			# whatever a `subscriptions` frame already set on this connection
 			# (empty otherwise); a later `subscriptions` frame fills it in.

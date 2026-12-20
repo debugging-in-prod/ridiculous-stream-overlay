@@ -287,12 +287,27 @@ the subscription before sending its copy. A replayed relay copy (pre-ready
 backlog, or flagged replay/backfill) is history: it may cancel one copy
 Twitcher delivered. One that pairs with nothing is kept as a history entry
 only while the event is at most 10 s old by its `ts`
-(`AUDIENCE_HISTORY_MAX_AGE_S`; older or untimestamped: not kept). Only a
-Twitcher copy that arrives while the relay owns the kind pairs with it, and
-that Twitcher copy is shown (`audience_history_delivered`): an event that
-reached nivek while the relay was disconnected comes back only in the
+(`AUDIENCE_HISTORY_MAX_AGE_S`; older or untimestamped: not kept). The age is
+measured on nivek's clock: the ready frame's `ts` gives the PC clock's offset
+(`RSNivekRelay.server_clock_offset_s`), so a PC clock running fast or slow
+neither drops a fresh entry nor keeps an old one (before ready an entry is
+kept provisionally, judged by its age within the backlog, and nothing can
+pair with it then). Only a Twitcher copy that arrives while the relay owns
+the kind pairs with it, and only when no remembered relay copy of the same
+key matches (that one is the relay's copy of a live event, a better match),
+and that Twitcher copy is shown (`audience_history_delivered`): an event
+that reached nivek while the relay was disconnected comes back only in the
 pre-ready backlog, so when ready moves the kind to the relay before
-Twitcher's copy arrives, Twitcher's copy is the one shown and counted. A
+Twitcher's copy arrives, Twitcher's copy is the one shown and counted. That
+Twitcher copy is then remembered as delivered for 10 s: if it was really a
+later event with the same key (two gifted subs to the same viewer), the
+relay's live copy of that event pairs with it and is dropped, and the
+history entry is put back (dated to the relay's live copy) for the one
+Twitcher copy still owed, which is then shown. If another Twitcher copy
+with the same key is already waiting (dropped while the relay owns the
+kind), Twitcher has sent copies of both events, so the relay's live copy
+pairs with that waiting copy instead and is shown, and nothing is put
+back. A
 history entry never pairs with another relay copy, is never passed on by a
 handover, and expires by event age, so an old backlog event can't pair with
 a later, different event with the same key. If ownership ever moved without a handover, a copy
