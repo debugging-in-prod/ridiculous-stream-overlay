@@ -866,7 +866,14 @@ func load_settings():
 		# RSSettings.is_cut_off), and the defaults are now in memory: keep the
 		# file, back it up and refuse every save this session.
 		loader.quarantine_unreadable_settings()
-	elif settings != null and not settings.migrated_keys.is_empty():
+	elif loader.last_load_main_unusable:
+		# settings.tres exists but could not be used (unreadable, not an
+		# RSSettings, or cut off), and the settings came from a complete
+		# settings.tmp.tres instead. Keep a verified copy of the broken file
+		# before any save replaces it; without one nothing is saved this
+		# session (the loader blocks saves and the config window warns).
+		loader.backup_unusable_settings_before_recovery()
+	if not loader.last_load_unreadable and settings != null and not settings.migrated_keys.is_empty():
 		# An older settings.tres with renamed keys (RSSettings.LEGACY_RENAMED_KEYS):
 		# their values are already in the new properties. Keep a copy of the file
 		# as it is, then save once (debounced) so the file holds the new keys;

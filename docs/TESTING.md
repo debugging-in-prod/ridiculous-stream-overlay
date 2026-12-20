@@ -277,7 +277,8 @@ What it adds on top of the wrapper:
   `config_twitch_channel_tooltip`, `config_height_lock`),
   `config_shown_once OK resized_while_shown=[]` and the paid ledger's
   unreadable-file rename (`paid_ledger_bad_preserved`) and the settings file
-  checks (`settings_cut_off_detection`, `settings_unknown_keys_kept`) next to
+  checks (`settings_cut_off_detection`, `settings_recovery_backup`,
+  `settings_unknown_keys_kept`) next to
   the earlier required ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
@@ -691,6 +692,18 @@ data.
   value in either order; a file with neither loads false with nothing
   migrated. `RS.settings` and `settings.tres` are not touched; the boot path
   is `upgrade_turn_stream_off`.
+- `settings_recovery_backup`: `RSLoader.backup_unusable_settings_before_recovery`
+  (run by `RSMain.load_settings` when `settings.tres` is unusable but a
+  complete `settings.tmp.tres` was loaded) on a fresh `RSLoader` and a temp
+  `settings.tres` in a folder of the throwaway data dir: a verified
+  `settings.tres.unreadable-<UTC time>` copy, saves not blocked, the file
+  unchanged, a second call reuses the copy; a copy cut short halfway
+  (`backup_copy_fail_for_test`) leaves no backup and no
+  `settings.tres.partial-*` file and blocks saving; a partial file left by an
+  earlier crash is removed by the next backup; no file: nothing to keep.
+  Backups are written as `<file>.partial-<tag>-<UTC time>`, verified, then
+  renamed (`RSLoader._backup_settings_copy`). `RS.loader` and `RS.settings`
+  are not touched.
 - `settings_cut_off_detection`: `RSSettings.is_cut_off` on temp files in the
   throwaway data dir, made from one `ResourceSaver` save of an `RSSettings`
   with a few non-default values (it must hold `settings_file_begin` right

@@ -1060,6 +1060,12 @@ func refresh_settings_warning() -> void:
 				RSSettings.get_settings_filepath(),
 				("Backup copy: %s" % backup) if not backup.is_empty() else "A backup copy could not be written.",
 			]
+		elif loader.settings_recovery_backup_failed:
+			text = "Your settings were recovered from %s because %s %s, but no backup copy of it could be written, so it was not changed and nothing will be saved until you restart.\nMake sure its folder is writable, then restart the overlay." % [
+				loader.last_loaded_path,
+				RSSettings.get_settings_filepath(),
+				"is incomplete (cut off)" if loader.last_load_cut_off else "could not be used",
+			]
 		elif loader.settings_migration_backup_failed:
 			text = "Your settings were loaded, but no backup copy of the file could be written before updating it to this version, so it was not changed and nothing will be saved until you restart.\nFile: %s\nMake sure its folder is writable, then restart the overlay." % loader.last_loaded_path
 		else:

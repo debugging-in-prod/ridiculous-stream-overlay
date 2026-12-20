@@ -631,6 +631,7 @@ func _run() -> void:
 	_test_settings_retired_shut_down_stream_reward()
 	_test_settings_turn_stream_off_migration()
 	_test_settings_cut_off_detection()
+	_test_settings_recovery_backup()
 	_test_settings_unknown_keys_kept()
 	_test_settings_interactions_defaults()
 	_test_settings_share_diagnostics_default()
@@ -2193,6 +2194,111 @@ func _test_settings_turn_stream_off_migration() -> void:
 	_report(NAME, migrated and kept and resaved and new_wins and none_ok and cleaned,
 		"legacy_true_loads_new_true=%s obs_kept_reward_ignored=%s saved_with_new_key_only=%s new_key_wins=%s no_key_loads_false=%s cleaned=%s" % [
 		migrated, kept, resaved, new_wins, none_ok, cleaned])
+
+
+## Settings recovered from settings.tmp.tres next to an unusable settings.tres
+## (RSLoader.backup_unusable_settings_before_recovery, called by
+## RSMain.load_settings), and backup copies that never leave a partial file
+## (RSLoader._backup_settings_copy). On a fresh RSLoader (RS.loader and
+## RS.settings are not touched) and a temp "settings.tres" in a folder of the
+## smoke data dir, removed afterwards:
+## - recovered: a verified "<file>.unreadable-<stamp>" copy, saves not blocked,
+##   the original unchanged, no "<file>.partial-*" left; a second call reuses
+##   the same copy.
+## - copy_fails: the copy cut short halfway (backup_copy_fail_for_test): no
+##   backup and no partial file left, the original unchanged, saving blocked
+##   (settings_recovery_backup_failed; the expected block error is consumed).
+## - stale_partial: a partial file of ours left by an earlier crash is removed
+##   by the next backup.
+## - missing: no settings file -> nothing to keep, true, no block.
+func _test_settings_recovery_backup() -> void:
+	_begin()
+	const NAME := "settings_recovery_backup"
+	var dir := ProjectSettings.globalize_path("user://smoke_recovery_backup")
+	if not _in_smoke_dir(dir):
+		_report(NAME, false, "temp dir not in the smoke data dir: %s" % dir)
+		return
+	DirAccess.make_dir_recursive_absolute(dir)
+	var main := dir.path_join("settings.tres")
+	var main_text := "[gd_resource type=\"Resource\" format=3]\n\n[resource]\nsettings_file_begin = true\nthanks_min_bits = 4321\n"
+	var list := func() -> PackedStringArray:
+		var out := PackedStringArray()
+		var da := DirAccess.open(dir)
+		if da != null:
+			for f: String in da.get_files():
+				out.append(f)
+		out.sort()
+		return out
+	var clear := func() -> void:
+		for f: String in list.call():
+			DirAccess.remove_absolute(dir.path_join(f))
+	var no_partial := func() -> bool:
+		for f: String in list.call():
+			if f.begins_with("settings.tres.partial-"):
+				return false
+		return true
+	var bad := PackedStringArray()
+	clear.call()
+	_write_test_file(main, main_text)
+	var original := FileAccess.get_file_as_bytes(main)
+
+	# --- recovered ---
+	var l1 := RSLoader.new()
+	l1.last_load_cut_off = true
+	var ok1: bool = l1.backup_unusable_settings_before_recovery(main)
+	var backup: String = l1.settings_recovery_backup_path
+	var rec_ok: bool = ok1 and not backup.is_empty() and backup.get_file().begins_with("settings.tres.unreadable-") \
+		and FileAccess.get_file_as_bytes(backup) == original and FileAccess.get_file_as_bytes(main) == original \
+		and not l1.is_settings_save_blocked() and not l1.settings_recovery_backup_failed and no_partial.call() \
+		and list.call().size() == 2
+	if not rec_ok:
+		bad.append("recovered(ok=%s backup=%s blocked=%s files=%s)" % [ok1, backup.get_file(), l1.is_settings_save_blocked(), list.call()])
+	var ok1b: bool = l1.backup_unusable_settings_before_recovery(main)
+	if not (ok1b and l1.settings_recovery_backup_path == backup and list.call().size() == 2):
+		bad.append("reused(ok=%s path=%s files=%s)" % [ok1b, l1.settings_recovery_backup_path.get_file(), list.call()])
+	l1.free()
+
+	# --- copy_fails --- (the earlier copy removed, so it is not reused)
+	DirAccess.remove_absolute(backup)
+	var l2 := RSLoader.new()
+	l2.last_load_cut_off = true
+	l2.backup_copy_fail_for_test = true
+	var ok2: bool = l2.backup_unusable_settings_before_recovery(main)
+	var errs := _logger.take()
+	var errs_expected := true
+	for e: String in errs:
+		if not e.contains("Settings saving is blocked"):
+			errs_expected = false
+	var fail_ok: bool = not ok2 and l2.settings_recovery_backup_path.is_empty() and l2.settings_recovery_backup_failed \
+		and l2.is_settings_save_blocked() and list.call() == PackedStringArray(["settings.tres"]) \
+		and FileAccess.get_file_as_bytes(main) == original and errs_expected
+	if not fail_ok:
+		bad.append("copy_fails(ok=%s blocked=%s files=%s errs=%s)" % [ok2, l2.is_settings_save_blocked(), list.call(), errs])
+	l2.free()
+
+	# --- stale_partial ---
+	var stale := dir.path_join("settings.tres.partial-unreadable-19990101T000000Z")
+	_write_test_file(stale, "half")
+	var l3 := RSLoader.new()
+	var ok3: bool = l3.backup_unusable_settings_before_recovery(main)
+	var stale_ok: bool = ok3 and not FileAccess.file_exists(stale) and no_partial.call() \
+		and FileAccess.get_file_as_bytes(l3.settings_recovery_backup_path) == original
+	if not stale_ok:
+		bad.append("stale_partial(ok=%s files=%s)" % [ok3, list.call()])
+	l3.free()
+
+	# --- missing ---
+	clear.call()
+	var l4 := RSLoader.new()
+	var ok4: bool = l4.backup_unusable_settings_before_recovery(main)
+	if not (ok4 and l4.settings_recovery_backup_path.is_empty() and not l4.is_settings_save_blocked() and list.call().is_empty()):
+		bad.append("missing(ok=%s files=%s)" % [ok4, list.call()])
+	l4.free()
+
+	clear.call()
+	DirAccess.remove_absolute(dir)
+	_report(NAME, bad.is_empty() and not DirAccess.dir_exists_absolute(dir),
+		"recovered reused copy_fails stale_partial missing bad=[%s] dir_removed=%s" % [", ".join(bad), not DirAccess.dir_exists_absolute(dir)])
 
 
 ## Cut-off detection (RSSettings.is_cut_off, #48). Godot's text loader accepts a

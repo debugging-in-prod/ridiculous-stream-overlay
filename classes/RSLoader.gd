@@ -41,12 +41,26 @@ var settings_cut_off: bool = false
 var settings_migration_backup_path: String = ""
 ## True when that copy could not be written: saving is blocked this session.
 var settings_migration_backup_failed: bool = false
+## True when the last load_settings() found settings.tres but could not use it
+## (unreadable, not an RSSettings, or cut off), whether or not a usable
+## settings.tmp.tres was loaded instead.
+var last_load_main_unusable: bool = false
+## Copy of an unusable settings.tres kept when the settings were recovered from
+## settings.tmp.tres instead (backup_unusable_settings_before_recovery), "" if
+## none was needed or made.
+var settings_recovery_backup_path: String = ""
+## True when that copy could not be written: saving is blocked this session.
+var settings_recovery_backup_failed: bool = false
+## Test seam (smoke settings_recovery_backup): makes the next backup copy
+## fail halfway, leaving a partial file for the cleanup to remove.
+var backup_copy_fail_for_test: bool = false
 
 
 func load_settings(p_default: RSSettings = null) -> RSSettings:
 	var path_to_settings_file := RSSettings.get_settings_filepath()
 	last_load_unreadable = false
 	last_load_cut_off = false
+	last_load_main_unusable = false
 	last_loaded_path = ""
 	if FileAccess.file_exists(path_to_settings_file):
 		# settings.tres always wins when it loads. A leftover settings.tmp.tres
@@ -61,6 +75,7 @@ func load_settings(p_default: RSSettings = null) -> RSSettings:
 		var loaded_settings = ResourceLoader.load(path_to_settings_file)
 		if loaded_settings == null:
 			_log.w("[load_settings] Failed to load settings or was null: %s" % [path_to_settings_file])
+			last_load_main_unusable = true
 			var from_tmp := _load_settings_tmp()
 			last_load_unreadable = from_tmp == null
 			return from_tmp if from_tmp != null else p_default
@@ -68,6 +83,7 @@ func load_settings(p_default: RSSettings = null) -> RSSettings:
 			_log.e("[load_settings] %s is incomplete: it ends before its last line (%s), so it was cut off; not using it" % [
 				path_to_settings_file, RSSettings.FILE_END_KEY])
 			last_load_cut_off = true
+			last_load_main_unusable = true
 			var tmp_for_cut := _load_settings_tmp()
 			last_load_unreadable = tmp_for_cut == null
 			return tmp_for_cut if tmp_for_cut != null else p_default
@@ -75,6 +91,7 @@ func load_settings(p_default: RSSettings = null) -> RSSettings:
 			last_loaded_path = path_to_settings_file
 			return loaded_settings
 		_log.e("[load_settings] Expected RSSettings but found %s at %s" % [RSUtl.get_type_string(loaded_settings), path_to_settings_file])
+		last_load_main_unusable = true
 		var tmp_settings := _load_settings_tmp()
 		last_load_unreadable = tmp_settings == null
 		return tmp_settings if tmp_settings != null else p_default
@@ -211,6 +228,32 @@ func backup_settings_before_migration() -> bool:
 	return false
 
 
+## For settings recovered from settings.tmp.tres because settings.tres exists
+## but could not be used (last_load_main_unusable without
+## last_load_unreadable: unreadable, not an RSSettings, or cut off): a verified
+## copy of that settings.tres as "<file>.unreadable-<YYYYMMDDTHHMMSSZ>" (as
+## quarantine_unreadable_settings makes), kept before any save replaces it with
+## the recovered settings. When the copy can't be written, nothing may rewrite
+## the file: saving is blocked for the session (settings_recovery_backup_failed,
+## the config window warns), as for backup_settings_before_migration. `path`:
+## the settings file (default: settings.tres; the smoke test passes a temp
+## file). Returns true when the copy exists.
+func backup_unusable_settings_before_recovery(path: String = "") -> bool:
+	if path.is_empty():
+		path = RSSettings.get_settings_filepath()
+	if not FileAccess.file_exists(path):
+		return true # nothing on disk to keep
+	settings_recovery_backup_path = _backup_unreadable_settings(path)
+	if not settings_recovery_backup_path.is_empty():
+		_log.w("Settings: %s %s; using the recovered settings, a copy of it was kept: %s" % [
+			path, "is incomplete (cut off)" if last_load_cut_off else "could not be used", settings_recovery_backup_path])
+		return true
+	settings_recovery_backup_failed = true
+	block_settings_save("%s %s and no backup copy of it could be written before replacing it with the settings recovered from %s" % [
+		path, "is incomplete (cut off)" if last_load_cut_off else "could not be used", _settings_tmp_filepath().get_file()])
+	return false
+
+
 ## Byte copy of an unreadable `path` as "<path>.unreadable-<YYYYMMDDTHHMMSSZ>"
 ## (_backup_settings_copy).
 func _backup_unreadable_settings(path: String) -> String:
@@ -222,6 +265,11 @@ func _backup_unreadable_settings(path: String) -> String:
 ## "<path>.<tag>-*" backup with the same bytes is reused, so relaunching with
 ## the same file doesn't pile up copies. Returns the backup path, or "" if no
 ## verified copy could be written.
+## Never leaves a partial backup: the bytes go to "<path>.partial-<tag>-<stamp>"
+## first (a name the reuse scan above never matches), are verified, then the
+## file is renamed to the backup name (the destination never exists, so the
+## rename works on Windows too). A failed or short copy is removed; partial
+## files of ours left by an earlier crash are removed first.
 func _backup_settings_copy(path: String, tag: String) -> String:
 	var original := FileAccess.get_file_as_bytes(path)
 	if FileAccess.get_open_error() != OK:
@@ -240,12 +288,46 @@ func _backup_settings_copy(path: String, tag: String) -> String:
 	while FileAccess.file_exists(backup):
 		backup = "%s.%s-%s-%d" % [path, tag, stamp, n]
 		n += 1
-	if DirAccess.copy_absolute(path, backup) != OK:
+	var partial_prefix := "%s.partial-%s-" % [path.get_file(), tag]
+	if da != null:
+		for f: String in da.get_files():
+			if f.begins_with(partial_prefix):
+				DirAccess.remove_absolute(dir.path_join(f)) # ours, from an earlier crash
+	var partial := dir.path_join("%s%s" % [partial_prefix, stamp])
+	n = 1
+	while FileAccess.file_exists(partial):
+		partial = dir.path_join("%s%s-%d" % [partial_prefix, stamp, n])
+		n += 1
+	var err := _copy_for_backup(path, partial, original)
+	if err != OK or FileAccess.get_file_as_bytes(partial) != original:
+		_remove_partial_backup(partial)
+		return ""
+	if DirAccess.rename_absolute(partial, backup) != OK:
+		_remove_partial_backup(partial)
 		return ""
 	if FileAccess.get_file_as_bytes(backup) != original:
-		DirAccess.remove_absolute(backup) # our own partial copy, never the original
+		DirAccess.remove_absolute(backup) # our own copy, never the original
 		return ""
 	return backup
+
+
+# The byte copy behind _backup_settings_copy. backup_copy_fail_for_test (one
+# shot) writes half the bytes and fails, like a copy cut short.
+func _copy_for_backup(from: String, to: String, original: PackedByteArray) -> Error:
+	if backup_copy_fail_for_test:
+		backup_copy_fail_for_test = false
+		var f := FileAccess.open(to, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(original.slice(0, int(original.size() * 0.5)))
+			f.close()
+		return ERR_FILE_CANT_WRITE
+	return DirAccess.copy_absolute(from, to)
+
+
+# Removes our partial backup file, if it was created.
+func _remove_partial_backup(partial: String) -> void:
+	if FileAccess.file_exists(partial):
+		DirAccess.remove_absolute(partial)
 
 
 func load_sfx_from_sfx_folder(sfx_name: String) -> AudioStream:
