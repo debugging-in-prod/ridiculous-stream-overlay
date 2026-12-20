@@ -157,7 +157,10 @@ that removes the need for users to bring their own Twitch client ID/secret.
   in through nivek (browser consent stays with the streamer); what replaces
   "Connect with Twitcher" in the config window; what `RS.cheer_source()` and
   `RS.redemption_source()` fall back to without a relay token once Twitcher
-  is gone.
+  is gone; whether they should fall back while the relay is configured but
+  disconnected or rejected (today cheers and redemptions then don't fire
+  live; redemptions made meanwhile replay at the next connect, counted but
+  with no effect; see `docs/FEATURES.md` 2a).
 - Open question for Kevin (his call): after the switch, are the saved client
   ID and secret, `broadcaster_id` and the Twitcher OAuth files kept, ignored
   or deleted?
