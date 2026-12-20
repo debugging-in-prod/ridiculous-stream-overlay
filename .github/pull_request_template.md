@@ -9,6 +9,10 @@
 
 ## Checklist
 
-- [ ] User settings preserved across update (no reset, migration if format or location changed)
+- [ ] User settings preserved across update (no reset, migration if format or location changed).
+      **How existing user data is preserved or migrated:**
+      <!-- Required: one or two sentences, e.g. "no settings change", "new key
+           with a default, old files load unchanged", "renamed key in
+           LEGACY_RENAMED_KEYS, covered by upgrade_vN". -->
 - [ ] verify_isolation.sh passes (incl. upgrade tests)
 - [ ] No secrets, tokens or user data in code, fixtures or logs

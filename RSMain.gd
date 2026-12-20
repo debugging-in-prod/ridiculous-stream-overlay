@@ -835,15 +835,24 @@ func load_settings():
 	_log.i("Loading settings from %s..." % RSSettings.data_dir)
 	settings = loader.load_settings(settings)
 	if loader.last_load_unreadable:
-		# settings.tres exists but could not be read, and the defaults are now in
-		# memory: keep the file, back it up and refuse every save this session.
+		# settings.tres exists but could not be read (or was cut off, see
+		# RSSettings.is_cut_off), and the defaults are now in memory: keep the
+		# file, back it up and refuse every save this session.
 		loader.quarantine_unreadable_settings()
 	elif settings != null and not settings.migrated_keys.is_empty():
 		# An older settings.tres with renamed keys (RSSettings.LEGACY_RENAMED_KEYS):
-		# their values are already in the new properties. Save once (debounced)
-		# so the file holds the new keys; nothing is reset. Names only, no values.
-		_log.i("Settings: migrated renamed key(s) %s; saving them under the new names." % ", ".join(settings.migrated_keys))
-		mark_settings_dirty()
+		# their values are already in the new properties. Keep a copy of the file
+		# as it is, then save once (debounced) so the file holds the new keys;
+		# nothing is reset. Without the copy nothing is saved this session (the
+		# loader blocks saves and the config window warns). Names only, no values.
+		if loader.backup_settings_before_migration():
+			_log.i("Settings: migrated renamed key(s) %s; saving them under the new names." % ", ".join(settings.migrated_keys))
+			mark_settings_dirty()
+		else:
+			_log.e("Settings: renamed key(s) %s not saved under the new names: no backup copy could be written." % ", ".join(settings.migrated_keys))
+	if settings != null and not settings.unknown_keys().is_empty():
+		# Keys from a newer version: kept as they are and written back on save.
+		_log.i("Settings: keeping %d key(s) this version doesn't know: %s" % [settings.unknown_keys().size(), ", ".join(settings.unknown_keys())])
 
 
 ## Returns OK when settings.tres was written. Files that must match what is

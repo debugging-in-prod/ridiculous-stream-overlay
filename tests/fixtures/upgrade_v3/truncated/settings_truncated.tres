@@ -1,0 +1,23 @@
+[gd_resource type="Resource" script_class="RSSettings" format=3]
+
+[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]
+
+[resource]
+script = ExtResource("1_rsset")
+settings_file_begin = true
+; upgrade_v3 fixture: a comment line, as a hand edit could leave one
+welcome_version = "2024.11.10.1"
+twitch_scopes = Array[String](["chat:read", "bits:read"])
+app_scale = 1.25
+debug_mode = true
+chat_notifications_enabled = false
+slots_widget_enabled = false
+kevin_channel_extras = true
+cheer_reward_title = "Fixture Cheer"
+max_messages_in_chat = 42
+obs_use_module = false
+obs_websocket_url = "ws://127.0.0.1"
+obs_websocket_port = 4466
+obs_websocket_password = "fixture-obs-password-not-real"
+nivek_relay_url = ""
+nivek_device_token = "fixture-device-token-not-real"

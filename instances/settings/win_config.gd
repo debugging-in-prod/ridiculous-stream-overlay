@@ -1055,10 +1055,13 @@ func refresh_settings_warning() -> void:
 	if loader != null and loader.is_settings_save_blocked():
 		if loader.settings_quarantined:
 			var backup: String = loader.settings_backup_path
-			text = "Your settings file could not be read. It was not changed, and nothing will be saved until you restart.\nFile: %s\n%s\nFix or restore the file (or delete it to start fresh), then restart the overlay." % [
+			text = "Your settings file %s. It was not changed, and nothing will be saved until you restart.\nFile: %s\n%s\nFix or restore the file (or delete it to start fresh), then restart the overlay." % [
+				"is incomplete (cut off)" if loader.settings_cut_off else "could not be read",
 				RSSettings.get_settings_filepath(),
 				("Backup copy: %s" % backup) if not backup.is_empty() else "A backup copy could not be written.",
 			]
+		elif loader.settings_migration_backup_failed:
+			text = "Your settings were loaded, but no backup copy of the file could be written before updating it to this version, so it was not changed and nothing will be saved until you restart.\nFile: %s\nMake sure its folder is writable, then restart the overlay." % loader.last_loaded_path
 		else:
 			text = "Your settings could not be loaded (%s). Your files were not changed, and nothing will be saved until you restart. Fix the file, then restart the overlay." % loader.settings_save_block_reason
 	lb_settings_warning.text = text
