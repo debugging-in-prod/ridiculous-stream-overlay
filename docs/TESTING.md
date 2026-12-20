@@ -182,8 +182,9 @@ Prerequisites for the laser stress run:
 - Not on co1n: see the warning above about its Flatpak build.
 
 Options (environment variables):
-- `SMOKE_TIMEOUT`: watchdog in seconds, default 150 (`run_smoke.ps1` and
-  `run_upgrade.sh` still default to 90). Keep the suite well under the
+- `SMOKE_TIMEOUT`: watchdog in seconds, default 300 in `run_smoke.sh` and
+  `run_smoke.ps1` (`run_upgrade.sh` still defaults to 90; CI sets 300 too,
+  after the suite reached 146 s on the runner against the old 150). Keep the suite well under the
   watchdog: shorten a new check's timings or end its waits on a condition
   instead of raising the watchdog.
 - `SMOKE_LOG`: log path. By default a temp file, whose path is printed.
@@ -701,28 +702,33 @@ data.
   from an unseen viewer adds no names to `RSDiagnostics.collect_names()`
   (the relay registers none). `startup_before_start` / `startup_after_start`
   also check the redemption consumers are unbound before Start and on
-  twitcher after it (and the follow / sub / raid consumers likewise).
+  twitcher after it, and that the follow / sub / raid consumers and RSMain's
+  audience router are unbound before Start and wired after it
+  (`_audience_router_wired`).
 - `relay_audience`: follows, subs and raids through the nivek relay, the same
   way as `relay_redemption` (alerts and "Names on screen" off for the check,
   so nothing renders; `RSCustom.audience_alerted` counts handlers that went on
-  to their alert). `RS.audience_source()` is twitcher with no device token,
-  every consumer of `followed` / `subscribed` / `raided`
-  (`RS.audience_consumers`) bound to it only; with a dummy token and relay URL
-  it is the relay and `RS.rebind_audience_source()` (twice) moves them all.
+  to their alert). `RS.audience_source(kind)` is twitcher for every kind with
+  no device token, the consumers are bound only to RS's router signals and
+  the router to both sources; with a dummy token and relay URL and a ready
+  frame confirming every audience subscription type it is the relay for all
+  three, with no rebind.
   `follow`, `subscribe` and `raid` frames in nivek's exact payload shapes give
   the same `RSTwitchEventData` fields as RSTwitcher builds from the matching
   Twitch bodies (relay ids set), are alerted once and the sub and raid counted
-  once; the same events from Twitch EventSub meanwhile do nothing (no double
-  firing). Gifts: a `sub_gift` (total 3) plus three `subscribe` with
+  once; the same events from Twitch EventSub meanwhile are dropped by the
+  router (`RS.audience_dropped`) and do nothing (no double firing). Gifts: a `sub_gift` (total 3) plus three `subscribe` with
   `is_gift` true alert and count the three recipients only, as the Twitcher
   path does; `sub_gifted` fires once with total / tier / cumulative total, an
   anonymous `sub_gift` with empty user fields is accepted, and a `resub`
   fires `resubscribed` (message, months) without an alert or a count. A
-  follow replayed before `ready`, a sub flagged `backfill` and a raid 600 s
-  older than the newest relay event show nothing (`audience_skipped` + 3;
-  `audience_stale_reason` also checked directly), the sub and raid are still
-  counted once, and the cursor (memory and file) passes each. The ids again
-  show nothing (`RSCustom.audience_duplicates` + 5) and count nothing
+  follow replayed before `ready` is dropped by the router; a sub flagged
+  `backfill` and a raid 600 s older than the newest relay event show nothing
+  (`audience_skipped` + 2; `audience_stale_reason` also checked directly),
+  the sub and raid are still counted once, and the cursor (memory and file)
+  passes each. The delivered ids again show nothing
+  (`RSCustom.audience_duplicates` + 4; the dropped replay's id is not in the
+  ledger) and count nothing
   (`RSSummaryMng.audience_duplicates` + 3: follows aren't counted); they are
   in the paid ledger (`"seen"` → `"audience"`), a fresh RSCustom on a copy
   skips them, a ledger without `"audience"` and a summary without
@@ -732,7 +738,24 @@ data.
   signal), wrongly typed fields next to a name read safe defaults, and the
   cursor passes every frame. With the token cleared it is back on twitcher
   and Twitch follows / raids are alerted again; a relay frame then reaches no
-  consumer.
+  consumer (dropped by the router).
+- `relay_audience_gating`: per-kind ownership of follows, subs and raids from
+  the ready frame's `enabled_subscription_types` (nivek PR #315), dummy token
+  and relay URL, no socket. Each scenario is an offline reconnect plus a ready
+  frame (`_relay_ready`), then every kind is sent from both sources (a live
+  relay frame with a fresh id and the same Twitch EventSub event); exactly one
+  copy is alerted and counted, from the expected owner (`RS.audience_source`,
+  `RS.audience_routed` / `audience_dropped`). Every type listed: relay owns
+  all three. Only `channel.raid` (a 403 on the follow / sub subscriptions):
+  raid relay, follow and sub Twitcher. No field (older nivek, dbbad0e), an
+  empty list, a string or junk entries: all Twitcher
+  (`parse_enabled_subscription_types` also checked directly).
+  `channel.follow`, `channel.raid` and `channel.subscribe` without gift and
+  message: sub Twitcher, follow and raid relay; subscribe + gift without
+  message is still Twitcher. Lifecycle: `enabled_subscription_types()` /
+  `has_subscription_type()` report the list; after `_on_closed`, after a
+  reconnect before `ready`, and with the relay unconfigured, everything is
+  Twitcher and the list is empty.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary

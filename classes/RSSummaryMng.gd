@@ -41,11 +41,11 @@ func connect_twitcher_events() -> void:
 	# Cheers come from the nivek relay when configured, else direct from Twitch,
 	# so bit totals track whichever source is actually delivering cheers.
 	RS.cheer_source().cheered.connect(_on_cheered)
-	# Raids and subs: the same source rule (RS.audience_source()), so the counts
-	# track whichever source delivers them and nothing is counted twice.
-	var audience: Object = RS.audience_source()
-	audience.raided.connect(_on_raided)
-	audience.subscribed.connect(_on_subscribed)
+	# Raids and subs through RSMain's router (RS.audience_source(kind) per
+	# kind), so the counts track whichever source owns each kind and nothing
+	# is counted twice.
+	RS.audience_raided.connect(_on_raided)
+	RS.audience_subscribed.connect(_on_subscribed)
 #endregion
 
 
@@ -126,8 +126,8 @@ var audience_duplicates: int = 0
 
 
 # Relay raids and subs count like redemptions: every one once, including one
-# RSCustom skipped as replayed or stale (it is a real raid or sub, just not
-# live); an id this summary already counted ("<kind>:<relay_event_id>" in
+# RSCustom skipped as flagged replay or stale (it is a real raid or sub, just
+# not live; the pre-ready backlog is dropped earlier by RSMain's router); an id this summary already counted ("<kind>:<relay_event_id>" in
 # RSSummary.counted_audience, saved with the counts) is not counted again.
 # Events without an id (the direct-Twitch path) always count. Gifts: each
 # recipient's subscribe (is_gift true) counts for the recipient, as on the

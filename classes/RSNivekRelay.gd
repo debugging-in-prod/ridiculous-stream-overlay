@@ -8,8 +8,9 @@ class_name RSNivekRelay
 ## sources RSMain.cheer_source() / RSMain.redemption_source() returns, so only
 ## one delivers), power-ups and Extension interactions as RSTwitchEventData
 ## too, follows, subs and incoming raids as the same RSTwitchEventData signals
-## as RSTwitcher.followed / subscribed / raided (consumers bind to
-## RSMain.audience_source(), so only one delivers; gift batches and shared
+## as RSTwitcher.followed / subscribed / raided (RSMain routes both sources
+## per kind, RSMain.audience_source(kind): the relay's copy only while it owns
+## the kind, handles_audience_kind, else Twitcher's; gift batches and shared
 ## resubs as the relay-only sub_gifted / resubscribed), and slot machine spins
 ## (kind "slots") and roulette spins (kind "roulette") as raw payload
 ## Dictionaries (slots_spun, roulette_spun). Unknown
@@ -69,8 +70,9 @@ signal cheered(data: RSTwitchEventData)
 ## RSTwitcher fills (redemption_event_body).
 signal channel_points_redeemed(data: RSTwitchEventData)
 
-## Mirror RSTwitcher.followed / subscribed / raided so consumers can bind to
-## either source (RSMain.audience_source()). `data` has the type
+## Mirror RSTwitcher.followed / subscribed / raided. RSMain listens to both
+## and passes each kind on from one source only (RSMain.audience_source(kind),
+## handles_audience_kind). `data` has the type
 ## "channel.follow" / "channel.subscribe" / "channel.raid" and the same fields
 ## RSTwitcher fills, rebuilt from nivek's FollowPayload / SubscribePayload /
 ## RaidPayload (audience_event_body). Like Twitch, a gift of N subs also comes
@@ -168,6 +170,18 @@ const AUDIENCE_TYPES: Dictionary = {
 	"resub": "channel.subscription.message",
 	"raid": "channel.raid",
 }
+## The EventSub subscription types nivek must have confirmed (ready frame
+## `enabled_subscription_types`) before the relay owns follow / subscribe /
+## raid (handles_audience_kind); until then Twitcher delivers that kind
+## (RSMain.audience_source). subscribe needs all three sub types, so gifted
+## subs and resubs are never lost when nivek has only some of them (a 403 on
+## subscription creation, e.g. the broadcaster lacks a scope, is logged and
+## skipped on nivek's side).
+const AUDIENCE_REQUIRED_SUBSCRIPTIONS: Dictionary = {
+	"follow": ["channel.follow"],
+	"subscribe": ["channel.subscribe", "channel.subscription.gift", "channel.subscription.message"],
+	"raid": ["channel.raid"],
+}
 const _KIND_SLOTS := "slots"
 const _KIND_ROULETTE := "roulette"
 const _KIND_GOAL := "goal"
@@ -205,6 +219,13 @@ var _replayed_roulette: Array[Dictionary] = []
 # by _flush_replayed_goal when the backlog is over. {} when none.
 var _replayed_goal: Dictionary = {}
 var _replayed_goal_unlocked: Dictionary = {}
+# EventSub subscription types nivek confirmed in the ready frame of the
+# current connection (`enabled_subscription_types`, a set: type -> true).
+# Empty until "ready", when the field is absent (an older nivek, or none
+# confirmed), and after the socket closes or restarts (_reset_connection_state,
+# _on_closed), so follow / sub / raid fall back to Twitcher whenever the relay
+# is not connected and caught up.
+var _enabled_subscription_types: Dictionary = {}
 ## Goal frames dropped because the payload failed goal_parse (read by the
 ## smoke test). The cursor still advances past them.
 var goal_frames_invalid: int = 0
@@ -220,10 +241,10 @@ var events_skipped: int = 0
 var cursor_resets: int = 0
 
 
-## True when the relay is configured. When false, RSMain.cheer_source(),
-## RSMain.redemption_source() and RSMain.audience_source() fall back to the
-## direct-Twitch path so cheers, channel-point redemptions, follows, subs and
-## raids keep working as before.
+## True when the relay is configured. When false, RSMain.cheer_source() and
+## RSMain.redemption_source() fall back to the direct-Twitch path so cheers and
+## channel-point redemptions keep working as before (follows, subs and raids
+## need more than this: handles_audience_kind).
 func is_enabled() -> bool:
 	return not _url().is_empty() and not _token().is_empty()
 
@@ -278,6 +299,51 @@ func restart() -> void:
 ## True once the server has replayed up to our cursor and said "ready".
 func is_ready() -> bool:
 	return _ready_seen
+
+
+## The EventSub subscription types the current connection's ready frame
+## confirmed (sorted; empty before ready, after a close, or when nivek sent
+## none).
+func enabled_subscription_types() -> PackedStringArray:
+	var out := PackedStringArray(_enabled_subscription_types.keys())
+	out.sort()
+	return out
+
+
+## True when the current connection's ready frame listed `sub_type`.
+func has_subscription_type(sub_type: String) -> bool:
+	return _enabled_subscription_types.has(sub_type)
+
+
+## True when the relay owns the audience `kind` ("follow", "subscribe",
+## "raid") right now: configured, caught up ("ready") on an open connection,
+## and every type in AUDIENCE_REQUIRED_SUBSCRIPTIONS[kind] was in that ready
+## frame's enabled_subscription_types. False for any other kind. When false,
+## RSMain routes the kind from Twitcher instead and drops the relay's copy.
+func handles_audience_kind(kind: String) -> bool:
+	if not AUDIENCE_REQUIRED_SUBSCRIPTIONS.has(kind) or not _ready_seen or not is_enabled():
+		return false
+	for sub_type: String in AUDIENCE_REQUIRED_SUBSCRIPTIONS[kind]:
+		if not _enabled_subscription_types.has(sub_type):
+			return false
+	return true
+
+
+## The ready frame's `enabled_subscription_types` as a set (type -> true).
+## Absent, null or not an array (an older nivek, e.g. dbbad0e, omits it) reads
+## empty; non-string or blank entries are left out. Static for the smoke test.
+static func parse_enabled_subscription_types(frame: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	var v: Variant = frame.get("enabled_subscription_types")
+	if typeof(v) != TYPE_ARRAY:
+		return out
+	for item: Variant in v:
+		if typeof(item) != TYPE_STRING:
+			continue
+		var t := (item as String).strip_edges()
+		if not t.is_empty():
+			out[t] = true
+	return out
 
 
 ## Which of the three sources in _token() is actually supplying the token.
@@ -390,6 +456,23 @@ func _on_open() -> void:
 	status_changed.emit()
 
 
+# One info line at ready: which audience kinds the relay owns now and, for
+# the rest, which subscription types nivek did not confirm (type names only).
+func _log_audience_owners(field_sent: bool) -> void:
+	var parts: Array[String] = []
+	for kind: String in AUDIENCE_REQUIRED_SUBSCRIPTIONS:
+		if handles_audience_kind(kind):
+			parts.append("%s=relay" % kind)
+		else:
+			var missing: Array[String] = []
+			for sub_type: String in AUDIENCE_REQUIRED_SUBSCRIPTIONS[kind]:
+				if not _enabled_subscription_types.has(sub_type):
+					missing.append(sub_type)
+			parts.append("%s=twitch (missing %s)" % [kind, ", ".join(missing)])
+	var note := "" if field_sent else " (ready frame has no enabled_subscription_types: older nivek)"
+	_log.i("nivek relay audience sources: %s%s" % ["; ".join(parts), note])
+
+
 ## Per-connection state, cleared when a connection opens (and on restart): not
 ## ready yet, no server ts seen, no seq seen. The smoke test calls this to
 ## simulate a reconnect offline (_on_open needs a socket).
@@ -397,12 +480,16 @@ func _reset_connection_state() -> void:
 	_ready_seen = false
 	_newest_ts = -1.0
 	_conn_seq = 0
+	_enabled_subscription_types.clear()
 
 
 func _on_closed() -> void:
 	# WebsocketClient reconnects on its own with backoff; _on_open re-sends hello
 	# from the (advanced) cursor, so this is informational.
 	_log.i("nivek relay connection closed; will reconnect")
+	# Not connected: follow / sub / raid go back to Twitcher until the next
+	# ready frame confirms them again (RSMain.audience_source).
+	_enabled_subscription_types.clear()
 	# Closed mid-replay: their seqs are already in the cursor, so judge the held
 	# spins now with what this connection saw rather than lose them silently.
 	_flush_replayed_slots()
@@ -423,7 +510,9 @@ func _on_message(bytes: PackedByteArray) -> void:
 		_MSG_READY:
 			_ready_seen = true
 			_newest_ts = maxf(_newest_ts, frame_ts(frame))
+			_enabled_subscription_types = parse_enabled_subscription_types(frame)
 			_log.i("nivek relay caught up (ready) at seq %d" % _last_seq)
+			_log_audience_owners(frame.has("enabled_subscription_types"))
 			_flush_replayed_slots()
 			_flush_replayed_roulette()
 			_flush_replayed_goal()
@@ -515,8 +604,8 @@ func _handle_event(event: Variant) -> void:
 			# nivek's flat audience payloads rebuilt into the Twitch body shape
 			# RSTwitcher hands the parser, so consumers get an identical event
 			# whichever source delivered it. follow / subscribe / raid are
-			# emitted whether or not the relay is the audience source: only the
-			# active source has the consumers bound (RSMain.audience_source).
+			# emitted whether or not the relay owns the kind: RSMain drops them
+			# unless handles_audience_kind (RSMain.audience_source(kind)).
 			# Dedupe and the replayed / stale skip happen in the consumers
 			# (RSCustom.on_followed / on_subscribed / on_raided, RSSummaryMng),
 			# like redemptions. Only usernames are logged, never ids.

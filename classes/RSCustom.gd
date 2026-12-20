@@ -371,12 +371,12 @@ func start():
 	# Channel-point redemptions, like cheers: the nivek relay when configured,
 	# else direct from Twitch (RS.rebind_redemption_source re-points it).
 	RS.redemption_source().channel_points_redeemed.connect(on_channel_points_redeemed)
-	# Follows, subs and raids: same rule (RS.audience_source(), re-pointed by
-	# RS.rebind_audience_source), so one source delivers each event.
-	var audience: Object = RS.audience_source()
-	audience.followed.connect(on_followed)
-	audience.raided.connect(on_raided)
-	audience.subscribed.connect(on_subscribed)
+	# Follows, subs and raids: RSMain's router passes each kind on from the
+	# source that owns it (RS.audience_source(kind): the relay once nivek
+	# confirmed the subscription, else Twitcher), so each event arrives once.
+	RS.audience_followed.connect(on_followed)
+	RS.audience_raided.connect(on_raided)
+	RS.audience_subscribed.connect(on_subscribed)
 	# Cheers come from the nivek relay when configured, else direct from Twitch.
 	RS.cheer_source().cheered.connect(on_cheered)
 	# Custom Power-ups exist only on the relay -- twitcher has no equivalent event.
@@ -884,8 +884,10 @@ func _redemption_duplicate(data: RSTwitchEventData) -> bool:
 # ("<kind>:<relay_event_id>" in audience_seen, saved to the paid ledger before
 # the alert) shows nothing (audience_duplicates), then a replayed or stale one
 # shows nothing (audience_skipped). One info line each, username only.
-# RSSummaryMng counts on its own (a replayed sub or raid is still counted,
-# once), and the relay advances its cursor either way.
+# RSSummaryMng counts on its own (a flagged-replay or stale sub or raid is
+# still counted, once), and the relay advances its cursor either way. The
+# relay's pre-ready backlog never gets here: RSMain's router drops it (Twitcher
+# owned the kind until ready, RSMain._route_audience).
 func _audience_refused(kind: String, data: RSTwitchEventData, who: String) -> bool:
 	if not data.relay_event_id.is_empty():
 		if audience_seen.check_and_record("%s:%s" % [kind, data.relay_event_id]):

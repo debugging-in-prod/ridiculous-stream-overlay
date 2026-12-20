@@ -751,9 +751,10 @@ func _on_ln_device_token_text_submitted(_new_text: String) -> void:
 
 
 ## Saves the token; once the overlay is running, also reconnects the relay with
-## it and re-points the cheer, redemption and follow / sub / raid consumers
-## (enabling the relay changes what RSMain.cheer_source() / redemption_source()
-## / audience_source() return). Before
+## it and re-points the cheer and redemption consumers (enabling the relay
+## changes what RSMain.cheer_source() / redemption_source() return; follows,
+## subs and raids need no rebind: RSMain routes them per event, and the
+## restarted relay owns none until its next ready frame). Before
 ## Start the relay is not running: it
 ## starts with the overlay and picks the saved token up then.
 func apply_device_token() -> void:
@@ -767,7 +768,6 @@ func apply_device_token() -> void:
 			RS.nivek_relay.restart()
 		RS.rebind_cheer_source()
 		RS.rebind_redemption_source()
-		RS.rebind_audience_source()
 	refresh_relay_status()
 	# Pairing (or unpairing) changes whether Send diagnostics can send.
 	refresh_diagnostics_controls()

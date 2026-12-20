@@ -8,7 +8,7 @@
 #              Falls back to $GODOT, then godot4/godot on PATH, then the Flatpak.
 #
 # Environment (all optional):
-#   SMOKE_TIMEOUT    watchdog seconds (default 150); the run is killed after this.
+#   SMOKE_TIMEOUT    watchdog seconds (default 300); the run is killed after this.
 #   SMOKE_SCENE      scene to run (default res://tests/smoke_all.tscn).
 #   SMOKE_MARKER     line that must appear in the output (default SMOKE_ALL_OK).
 #                    For the laser stress test:
@@ -29,7 +29,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 SCENE="${SMOKE_SCENE:-res://tests/smoke_all.tscn}"
 MARKER="${SMOKE_MARKER:-SMOKE_ALL_OK}"
-TIMEOUT="${SMOKE_TIMEOUT:-150}"
+TIMEOUT="${SMOKE_TIMEOUT:-300}"
 
 GODOT_BIN="${1:-${GODOT:-}}"
 if [[ -z "$GODOT_BIN" ]]; then

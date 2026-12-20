@@ -332,10 +332,12 @@ func _activate_overlay() -> void:
 # user starts the overlay (never at launch). Same order as the old boot path:
 # Twitch, then the relay before the cheer, redemption and follow / sub / raid
 # consumers (custom, summary_mng) bind, so cheer_source() / redemption_source()
-# / audience_source() resolve to it when it is configured.
+# resolve to it when it is configured. Follows, subs and raids go through the
+# audience router (wired here, before the consumers bind to its signals).
 func _start_sources() -> void:
 	twitcher.start()
 	nivek_relay.start()
+	_wire_audience_router()
 	custom.start()
 	slots.start()
 	roulette.start()
@@ -501,17 +503,85 @@ func redemption_source() -> Object:
 	return twitcher
 
 
-## The signal source for follows, subs and incoming raids, same rule as
-## cheer_source(): the nivek relay when it is configured (device token and relay
-## URL), otherwise the direct-Twitch path. Both expose `followed`, `subscribed`
-## and `raided` (RSTwitchEventData), so exactly one delivers and consumers
-## (RSCustom alerts, RSSummaryMng counts) bind to it. Configured, not
-## connected: while the relay is down or its token is rejected these don't
-## fire live (no fallback to Twitch).
-func audience_source() -> Object:
-	if nivek_relay and nivek_relay.is_enabled():
+## Follows, subs and incoming raids, routed per kind ("follow", "subscribe",
+## "raid"): the nivek relay when it owns the kind right now, otherwise
+## Twitcher. The relay owns a kind only while it is configured, connected and
+## caught up ("ready"), and that ready frame's enabled_subscription_types
+## confirmed every EventSub type the kind needs
+## (RSNivekRelay.handles_audience_kind; subscribe needs channel.subscribe,
+## channel.subscription.gift and channel.subscription.message). An older
+## nivek without the field, a scope nivek lacks (403 on subscription
+## creation), the relay down, or before ready: Twitcher. Unknown kind: twitcher.
+func audience_source(kind: String) -> Object:
+	if nivek_relay != null and nivek_relay.handles_audience_kind(kind):
 		return nivek_relay
 	return twitcher
+
+
+## Follows, subs and raids from whichever source owns the kind at the moment
+## the event arrives (audience_source(kind)), each event once. RSCustom (alerts)
+## and RSSummaryMng (counts) bind here, never to RSTwitcher or RSNivekRelay
+## directly. Both sources stay wired (_wire_audience_router), and the copy from
+## the other source is dropped (audience_dropped), so a relay coming up or going
+## down mid-stream needs no rebind and nothing is shown or counted twice.
+signal audience_followed(data: RSTwitchEventData)
+signal audience_subscribed(data: RSTwitchEventData)
+signal audience_raided(data: RSTwitchEventData)
+
+## Audience events passed on, per source (read by the smoke test).
+var audience_routed := {"twitch": 0, "relay": 0}
+## Audience events dropped because the other source owned their kind.
+var audience_dropped := {"twitch": 0, "relay": 0}
+
+
+# Connects both sources' followed / subscribed / raided to the router, once
+# (idempotent). Called from _start_sources, never at launch.
+func _wire_audience_router() -> void:
+	var pairs: Array = [
+		[twitcher, &"followed", _on_twitch_followed], [twitcher, &"subscribed", _on_twitch_subscribed],
+		[twitcher, &"raided", _on_twitch_raided],
+		[nivek_relay, &"followed", _on_relay_followed], [nivek_relay, &"subscribed", _on_relay_subscribed],
+		[nivek_relay, &"raided", _on_relay_raided],
+	]
+	for pair: Array in pairs:
+		var source: Object = pair[0]
+		if source != null and not source.is_connected(pair[1], pair[2]):
+			source.connect(pair[1], pair[2])
+
+
+func _on_twitch_followed(data: RSTwitchEventData) -> void:
+	_route_audience("follow", data, twitcher)
+func _on_twitch_subscribed(data: RSTwitchEventData) -> void:
+	_route_audience("subscribe", data, twitcher)
+func _on_twitch_raided(data: RSTwitchEventData) -> void:
+	_route_audience("raid", data, twitcher)
+func _on_relay_followed(data: RSTwitchEventData) -> void:
+	_route_audience("follow", data, nivek_relay)
+func _on_relay_subscribed(data: RSTwitchEventData) -> void:
+	_route_audience("subscribe", data, nivek_relay)
+func _on_relay_raided(data: RSTwitchEventData) -> void:
+	_route_audience("raid", data, nivek_relay)
+
+
+# Passes `data` on only when `source` owns `kind` right now. The relay's
+# replayed backlog arrives before "ready", so it is always dropped: Twitcher
+# owned the kind then (and delivered live what happened while the relay was
+# down); the relay's cursor still moves past it. Debug log only (a follow-bot
+# wave would flood info), no names.
+func _route_audience(kind: String, data: RSTwitchEventData, source: Object) -> void:
+	var src := "relay" if source == nivek_relay else "twitch"
+	if audience_source(kind) != source:
+		audience_dropped[src] += 1
+		_log.d("%s from %s dropped: %s is handled by the other source" % [kind, src, kind])
+		return
+	audience_routed[src] += 1
+	match kind:
+		"follow":
+			audience_followed.emit(data)
+		"subscribe":
+			audience_subscribed.emit(data)
+		"raid":
+			audience_raided.emit(data)
 
 
 ## Re-points the cheer consumers at whatever cheer_source() now returns.
@@ -534,32 +604,6 @@ func rebind_redemption_source() -> void:
 		return
 	var consumers: Array[Callable] = [custom.on_channel_points_redeemed, summary_mng._on_channel_points_redeemed]
 	_rebind_source(&"channel_points_redeemed", redemption_source(), consumers)
-
-
-## Re-points the follow / sub / raid consumers at whatever audience_source()
-## now returns, like rebind_cheer_source (same rules: called when the device
-## token changes, idempotent, a no-op before Start).
-func rebind_audience_source() -> void:
-	if not overlay_active:
-		return
-	var active: Object = audience_source()
-	_rebind_source(&"followed", active, audience_consumers(&"followed"))
-	_rebind_source(&"subscribed", active, audience_consumers(&"subscribed"))
-	_rebind_source(&"raided", active, audience_consumers(&"raided"))
-
-
-## The consumers bound to one audience signal (followed, subscribed, raided)
-## of audience_source(). The smoke test checks the binding with it.
-func audience_consumers(signal_name: StringName) -> Array[Callable]:
-	var out: Array[Callable] = []
-	match signal_name:
-		&"followed":
-			out = [custom.on_followed]
-		&"subscribed":
-			out = [custom.on_subscribed, summary_mng._on_subscribed]
-		&"raided":
-			out = [custom.on_raided, summary_mng._on_raided]
-	return out
 
 
 # Connects each consumer to `signal_name` on `active` and disconnects it from
