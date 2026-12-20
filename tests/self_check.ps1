@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Usage:
-    powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 [-Godot PATH] [-Online] [-NoGodot] [-UserDir DIR] [-EnvFile FILE]
+    powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 [-Godot PATH] [-Online] [-Auth] [-NoGodot] [-UserDir DIR] [-EnvFile FILE]
 
   Prints one plain line per check:
     PASS <check> <detail>
@@ -17,7 +17,30 @@
                  $env:GODOT, then godot_console / godot4 / godot on PATH.
                  A bare name (e.g. -Godot godot) is looked up on PATH.
   -Online        Also check that the nivek relay host and Twitch answer over
-                 HTTPS. Off by default: without it nothing here uses the network.
+                 HTTPS. Sends no credentials. Off by default: without it (and
+                 without -Auth) nothing here uses the network.
+  -Auth          Also log in (needs Godot): relay_auth sends the device token
+                 in the relay's hello frame (since = the overlay's saved relay
+                 cursor, read-only) and PASSes when nivek answers "ready" or
+                 replays events; twitch_token sends the saved Twitch token to
+                 https://id.twitch.tv/oauth2/validate (PASS on 200, FAIL on 401,
+                 SKIP on 401 when the saved token has expired and a non-empty
+                 refresh token is saved (decrypted in process, never printed
+                 or sent; the overlay refreshes it when it connects),
+                 SKIP with no saved sign-in; never refreshed, no chat or Helix
+                 call). Off by default. Run it with the overlay closed: nivek
+                 keeps one relay connection per streamer, so a running overlay
+                 is disconnected and has to reconnect; live events in that gap
+                 (the check stays connected up to ~15 s, plus the overlay's
+                 reconnect delay) are replayed to it, and replayed channel-point
+                 redeems and Turn Stream Off run nothing. Both run in
+                 tests\self_check_auth.gd, a headless Godot helper copied into a
+                 throwaway project (no autoloads, APPDATA pointed at a throwaway
+                 folder), because Twitcher stores the tokens AES-encrypted in
+                 auth.conf. It decrypts in process, reads the files read-only and
+                 prints only status lines; paths go to it in env vars, the device
+                 token only as NIVEK_DEVICE_TOKEN from your own environment, never
+                 on a command line.
   -NoGodot       Skip the checks that run Godot (version, class cache).
   -UserDir DIR   The app's Godot user data dir (user://). Default:
                  %APPDATA%\Godot\app_userdata\Ridiculous Stream.
@@ -33,6 +56,7 @@
 param(
     [string]$Godot = "",
     [switch]$Online,
+    [switch]$Auth,
     [switch]$NoGodot,
     [string]$UserDir = "",
     [string]$EnvFile = ""
@@ -214,7 +238,9 @@ function Resolve-GodotBin([string]$Name) {
 # Runs Godot with APPDATA pointed at a throwaway folder (user:// empty), the
 # relay env vars unset and $ExtraEnv set, under a watchdog. Returns
 # @{ Code = <exit code or 124>; Output = <stdout + stderr> }.
-function Invoke-Godot([string[]]$GodotArgs, [int]$Seconds, [hashtable]$ExtraEnv) {
+# -KeepRelayEnv keeps NIVEK_DEVICE_TOKEN / NIVEK_RELAY_URL (for the -Auth
+# helper only; never for the app).
+function Invoke-Godot([string[]]$GodotArgs, [int]$Seconds, [hashtable]$ExtraEnv, [switch]$KeepRelayEnv) {
     $home_ = Join-Path $Work "godot-appdata"
     New-Item -ItemType Directory -Force -Path $home_ | Out-Null
     $out = Join-Path $Work "godot.stdout"
@@ -225,8 +251,10 @@ function Invoke-Godot([string[]]$GodotArgs, [int]$Seconds, [hashtable]$ExtraEnv)
     try {
         $env:APPDATA = $home_
         $env:LOCALAPPDATA = $home_
-        Remove-Item Env:NIVEK_DEVICE_TOKEN -ErrorAction SilentlyContinue
-        Remove-Item Env:NIVEK_RELAY_URL -ErrorAction SilentlyContinue
+        if (-not $KeepRelayEnv) {
+            Remove-Item Env:NIVEK_DEVICE_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:NIVEK_RELAY_URL -ErrorAction SilentlyContinue
+        }
         Remove-Item Env:RSO_BOOT_REPAIRED -ErrorAction SilentlyContinue
         foreach ($k in $ExtraEnv.Keys) { Set-Item "Env:$k" $ExtraEnv[$k] }
         $argLine = ($GodotArgs | ForEach-Object { Quote-Arg $_ }) -join " "
@@ -255,6 +283,45 @@ function Invoke-Godot([string[]]$GodotArgs, [int]$Seconds, [hashtable]$ExtraEnv)
             if ($null -eq $saved[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
             else { Set-Item "Env:$k" $saved[$k] }
         }
+    }
+}
+
+# Runs tests\self_check_auth.gd in a throwaway project (no autoloads, empty
+# user://) for the -Auth checks in $Checks ("relay", "twitch") and turns its
+# "RSO_SC <status> <check> <detail>" lines into PASS/FAIL/SKIP lines; a check
+# that printed nothing FAILs. Nothing else from Godot's output is printed.
+function Invoke-AuthHelper([string[]]$Checks, [string]$UserDirPath, [string]$SettingsPath) {
+    $proj = Join-Path $Work "auth-helper"
+    New-Item -ItemType Directory -Force -Path $proj | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "self_check_auth.gd") -Destination (Join-Path $proj "self_check_auth.gd")
+    $projText = "config_version=5`n`n[application]`n`nconfig/name=`"rso-self-check-auth`"`n`n[debug]`n`nfile_logging/enable_file_logging=false`n"
+    [System.IO.File]::WriteAllText((Join-Path $proj "project.godot"), $projText)
+    $extra = @{
+        RSO_SC_CHECKS = ($Checks -join " ")
+        RSO_SC_USER_DIR = $UserDirPath
+        RSO_SC_SETTINGS = $SettingsPath
+        RSO_SC_ENV_FILE = $EnvFile
+    }
+    $r = Invoke-Godot @("--headless", "--path", $proj, "--script", "res://self_check_auth.gd") 90 $extra -KeepRelayEnv
+    # Tests only: keep a copy of Godot's output for a leak scan (as self_check.sh).
+    if ($env:RSO_SELF_CHECK_AUTH_LOG_COPY) {
+        [System.IO.File]::WriteAllText($env:RSO_SELF_CHECK_AUTH_LOG_COPY, "$($r.Output)")
+    }
+    $seen = @{}
+    foreach ($l in ($r.Output -split "`r?`n")) {
+        if ($l -notmatch '^RSO_SC (PASS|FAIL|SKIP) (relay_auth|twitch_token)(?: (.*))?$') { continue }
+        $st = $Matches[1]; $nm = $Matches[2]; $det = "$($Matches[3])"
+        if ($seen.ContainsKey($nm)) { continue }
+        $seen[$nm] = $true
+        switch ($st) {
+            "PASS" { Pass $nm $det }
+            "FAIL" { Fail $nm $det }
+            "SKIP" { Skip $nm $det }
+        }
+    }
+    foreach ($c in $Checks) {
+        $cn = if ($c -eq "relay") { "relay_auth" } else { "twitch_token" }
+        if (-not $seen.ContainsKey($cn)) { Fail $cn "the Godot helper printed no result (exit $($r.Code)); use the *_console.exe build" }
     }
 }
 
@@ -436,6 +503,31 @@ try {
         }
         if ($bad.Count -eq 0) { Pass "twitch_reachable" "id.twitch.tv and api.twitch.tv answered (no token sent)" }
         else { Fail "twitch_reachable" ("no answer from " + ($bad -join " ") + " (network, DNS or firewall)") }
+    }
+
+    # --- authenticated (-Auth) --------------------------------------------------
+    if (-not $Auth) {
+        Skip "relay_auth" "(opt-in; pass -Auth)"
+        Skip "twitch_token" "(opt-in; pass -Auth)"
+    } else {
+        $authChecks = @()
+        if (-not $tokenSrc) {
+            Fail "relay_auth" "no device token set: NIVEK_DEVICE_TOKEN, nivek_relay.env or the config window's device token field (SETUP.md)"
+        } elseif ($godotOk) {
+            $authChecks += "relay"
+        } else {
+            Fail "relay_auth" "needs Godot 4.6 (runs in a headless Godot helper): pass -Godot PATH, without -NoGodot"
+        }
+        if (Test-Path -LiteralPath (Join-Path $UserDir $SignInResetMarker) -PathType Leaf) {
+            Skip "twitch_token" "the saved sign-in is cleared at the next launch (the client ID changed); sign in again"
+        } elseif (-not (Test-AuthSignIn (Join-Path $UserDir "auth.conf"))) {
+            Skip "twitch_token" "no saved sign-in (auth.conf)"
+        } elseif ($godotOk) {
+            $authChecks += "twitch"
+        } else {
+            Fail "twitch_token" "needs Godot 4.6 (Twitcher encrypts the saved token; only a headless Godot helper can read it): pass -Godot PATH, without -NoGodot"
+        }
+        if ($authChecks.Count -gt 0) { Invoke-AuthHelper $authChecks $UserDir $settings }
     }
 
     if ($script:NFail -gt 0) {

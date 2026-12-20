@@ -8,9 +8,10 @@
 #      4 upgrade_preserve, 5 upgrade_turn_stream_off, 6 upgrade_newer_keys,
 #      7 upgrade_corrupt, 8 upgrade_wrong_type, 9 upgrade_truncated,
 #      10 stale_cache_dry_run, 11 stale_cache_repair, 12 stale_cache_no_godot.
-#   13. self_check     (tests/self_check.sh, offline; see run_self_check_step:
+#   13. self_check     (tests/self_check.sh; see run_self_check_step:
 #      PASS/FAIL/SKIP lines and exit codes on throwaway user dirs with fake
-#      sentinel values, no network use, no sentinel in the output).
+#      sentinel values, no network use offline, the --auth checks against a
+#      loopback fake relay / validate server only, no sentinel in the output).
 # Steps 1-3 go through tests/run_smoke.sh, which supplies the throwaway user
 # data dir, clears the relay env vars inside the Godot environment and checks
 # the pass marker under a watchdog. The test scenes apply the in-process stubs
@@ -191,12 +192,44 @@ fail_step() {
 #   bad_godot a Godot path that does not exist: exit 1, FAIL godot_binary.
 #   online    --online with a fake curl first on PATH (no real request): PASS
 #             relay_reachable / twitch_reachable; curl never got a sentinel.
+#   --auth cases, against tests/self_check_fake_server.gd on 127.0.0.1 (a fake
+#   nivek relay: good token -> event + ready, the no-ready token -> other
+#   frames + close 1000, else close 1008; a fake
+#   /oauth2/validate: good token -> 200, else 401), with auth.conf /
+#   encryption_key.cfg fixtures that script encrypts the way Twitcher does:
+#   auth_ok       good device token, valid saved sign-in, saved relay cursor
+#                 42: exit 0, PASS relay_auth and twitch_token.
+#   auth_bad      wrong device token, revoked saved token that hasn't expired:
+#                 exit 1, FAIL relay_auth (rejected, close 1008) and
+#                 twitch_token (401, revoked or invalid).
+#   auth_expired  good device token, expired saved token with a refresh token,
+#                 only a complete cursor .tmp (7): exit 0, PASS relay_auth,
+#                 SKIP twitch_token (the overlay refreshes it).
+#   auth_expired_norefresh  expired saved token, no refresh token (the
+#                 refresh_token key is there, holding an encrypted "", as
+#                 Twitcher writes it for an implicit-flow sign-in): exit 1,
+#                 FAIL twitch_token (401, expired, no refresh token).
+#   auth_envfile  the token from an env file: PASS relay_auth, SKIP
+#                 twitch_token (no sign-in).
+#   auth_noready  a device token the fake relay answers with frames that are
+#                 neither "ready" nor "event", then close 1000: exit 1, FAIL
+#                 relay_auth (token not confirmed), SKIP twitch_token.
+#   auth_none     no token, no sign-in: FAIL relay_auth, SKIP twitch_token;
+#   auth_no_godot --no-godot: FAIL both. These two send nothing.
+#   The fake server must have seen exactly the hello frames
+#   {"since":<cursor>,"token":...,"type":"hello"} (since a plain int: the
+#   fixture's saved cursor, else 0) and validate requests of those cases, and
+#   logs only whether a token matched. The helper's raw Godot log of each case
+#   (RSO_SELF_CHECK_AUTH_LOG_COPY) is kept for the sentinel scan.
+#   Without --auth both checks SKIP (ready, fresh).
 # Offline means no network: in every case but "online", fake curl / wget / nc
 # first on PATH must not be called, and the proxy variables point at a closed
 # port. When unprivileged network namespaces work (unshare -rn), the "fresh"
 # case also runs with no network at all.
-# Every line must start with PASS / FAIL / SKIP or "self_check:", and no
-# sentinel may appear in stdout or stderr of any case.
+# Every line must start with PASS / FAIL / SKIP or "self_check:", no sentinel
+# may appear in stdout or stderr of any case, in the --auth helper's raw Godot
+# log, in what the fake tools or the fake server were given or printed, and the
+# user dirs and env files (relay cursors included) must be unchanged.
 run_self_check_step() {
 	local n="$1" name=self_check
 	local log="$LOG_DIR/$n-$name.log"
@@ -252,6 +285,68 @@ client_id = "$S_CID"
 client_secret = "$S_SECRET"
 EOF_TRES
 	printf '# sentinel\nNIVEK_DEVICE_TOKEN="%s"\n' "$S_FILE_TOKEN" >"$T/relay.env"
+
+	# --auth: fake sentinel tokens, Twitcher-format encrypted auth.conf fixtures
+	# and a loopback fake relay + /oauth2/validate server, both written by
+	# tests/self_check_fake_server.gd in a throwaway project. Its files live in
+	# $F, outside $T (which is hashed below).
+	local S_BAD_DEVICE="rso-sentinel-bad-device-$sfx" S_AUTH_ACCESS="rso-sentinel-auth-access-$sfx"
+	local S_BAD_ACCESS="rso-sentinel-auth-bad-access-$sfx" S_AUTH_REFRESH="rso-sentinel-auth-refresh-$sfx"
+	local S_EXP_ACCESS="rso-sentinel-auth-expired-access-$sfx" S_NOREF_ACCESS="rso-sentinel-auth-noref-access-$sfx"
+	local S_NOREADY_DEVICE="rso-sentinel-noready-device-$sfx"
+	local S_KEY
+	S_KEY="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+	sentinels+=("$S_BAD_DEVICE" "$S_AUTH_ACCESS" "$S_BAD_ACCESS" "$S_AUTH_REFRESH" "$S_EXP_ACCESS" "$S_NOREF_ACCESS" "$S_NOREADY_DEVICE" "$S_KEY")
+	local F UA="$T/user auth_ok" UB="$T/user auth_bad" UE="$T/user auth_expired" UN="$T/user auth_expired_norefresh"
+	F="$(mktemp -d "${TMPDIR:-/tmp}/rso-self-check-fake.XXXXXX")"
+	mkdir -p "$F/proj" "$F/home/data" "$F/home/config" "$F/home/cache" "$UA" "$UB" "$UE" "$UN"
+	cp "$SCRIPT_DIR/self_check_fake_server.gd" "$F/proj/"
+	printf '%s\n' 'config_version=5' '' '[application]' '' 'config/name="rso-self-check-fake"' '' \
+		'[debug]' '' 'file_logging/enable_file_logging=false' >"$F/proj/project.godot"
+	# fake_godot VAR=VALUE... : runs the fake server script in the foreground
+	# with these env vars (the background server is started inline below).
+	local FAKE_ENV=(env -u NIVEK_DEVICE_TOKEN -u NIVEK_RELAY_URL HOME="$F/home" XDG_DATA_HOME="$F/home/data"
+		XDG_CONFIG_HOME="$F/home/config" XDG_CACHE_HOME="$F/home/cache")
+	local FAKE_CMD=(timeout 200 "$GODOT_BIN" --headless --path "$F/proj" --script res://self_check_fake_server.gd)
+	fake_godot() {
+		(cd "$F/home" && exec "${FAKE_ENV[@]}" "$@" "${FAKE_CMD[@]}")
+	}
+	local u
+	for u in "$UA" "$UB" "$UE" "$UN"; do
+		cat >"$u/settings.tres" <<EOF_TRES
+[gd_resource type="Resource" script_class="RSSettings" format=3]
+
+[resource]
+broadcaster_id = "$S_BID"
+client_id = "$S_CID"
+client_secret = "$S_SECRET"
+EOF_TRES
+	done
+	fake_godot RSO_FAKE_MAKE_AUTH_DIR="$UA" RSO_FAKE_KEY="$S_KEY" RSO_FAKE_ACCESS_TOKEN="$S_AUTH_ACCESS" \
+		RSO_FAKE_REFRESH_TOKEN="$S_AUTH_REFRESH" >>"$F/make.out" 2>&1
+	fake_godot RSO_FAKE_MAKE_AUTH_DIR="$UB" RSO_FAKE_KEY="$S_KEY" RSO_FAKE_ACCESS_TOKEN="$S_BAD_ACCESS" \
+		RSO_FAKE_REFRESH_TOKEN="$S_AUTH_REFRESH" >>"$F/make.out" 2>&1
+	fake_godot RSO_FAKE_MAKE_AUTH_DIR="$UE" RSO_FAKE_KEY="$S_KEY" RSO_FAKE_ACCESS_TOKEN="$S_EXP_ACCESS" \
+		RSO_FAKE_REFRESH_TOKEN="$S_AUTH_REFRESH" RSO_FAKE_EXPIRED=1 >>"$F/make.out" 2>&1
+	fake_godot RSO_FAKE_MAKE_AUTH_DIR="$UN" RSO_FAKE_KEY="$S_KEY" RSO_FAKE_ACCESS_TOKEN="$S_NOREF_ACCESS" \
+		RSO_FAKE_REFRESH_TOKEN="" RSO_FAKE_EXPIRED=1 >>"$F/make.out" 2>&1
+	for u in "$UA" "$UB" "$UE" "$UN"; do
+		[[ -f "$u/auth.conf" && -f "$u/encryption_key.cfg" ]] \
+			|| problems+=("auth fixtures: the fake server script did not write $(basename "$u")/auth.conf / encryption_key.cfg")
+	done
+	# auth_expired: a real refresh token (the sentinel encrypts to 2+ blocks).
+	# auth_expired_norefresh: the key is present, as Twitcher always writes it,
+	# holding an encrypted "" (one 16-byte PKCS#7 block = 24 base64 chars), so
+	# the helper has to decrypt it to see there is no refresh token.
+	grep -qE '^refresh_token="[A-Za-z0-9+/=]{44,}"$' "$UE/auth.conf" 2>/dev/null \
+		|| problems+=("auth fixtures: auth_expired has no (multi-block) refresh_token")
+	grep -qE '^refresh_token="[A-Za-z0-9+/]{22}=="$' "$UN/auth.conf" 2>/dev/null \
+		|| problems+=("auth fixtures: auth_expired_norefresh has no refresh_token key holding an encrypted empty value")
+	# Saved relay cursors the helper sends as "since" (read-only; hashed below):
+	# auth_ok the main file, auth_expired only a complete .tmp.
+	printf '42\n' >"$UA/nivek_relay_cursor.txt"
+	printf '7\n' >"$UE/nivek_relay_cursor.txt.tmp"
+	printf 'NIVEK_DEVICE_TOKEN = "%s"\n' "$S_TOKEN" >"$T/good.env"
 	local before_user after_user
 	before_user="$(cd "$T" && find . -type f ! -name 'net-calls.log' -exec sha256sum {} + | sort)"
 
@@ -287,11 +382,13 @@ EOF_TRES
 	sc ready 0 NIVEK_DEVICE_TOKEN="$S_TOKEN" "$SC" --godot "$GODOT_BIN" --user-dir "$U" --env-file "$T/none.env"
 	need ready '^PASS godot_binary ' '^PASS godot_version 4\.6' '^PASS class_cache up to date' '^PASS data_dir ' \
 		'^PASS device_token set \(source: env NIVEK_DEVICE_TOKEN\)' '^PASS twitch_app .*default http://localhost:18297' \
-		'^PASS twitch_ready ' '^PASS twitch_sign_in ' '^SKIP relay_reachable ' '^SKIP twitch_reachable ' '^self_check: PASS '
+		'^PASS twitch_ready ' '^PASS twitch_sign_in ' '^SKIP relay_reachable ' '^SKIP twitch_reachable ' \
+		'^SKIP relay_auth \(opt-in; pass --auth\)' '^SKIP twitch_token \(opt-in; pass --auth\)' '^self_check: PASS '
 	no_net ready
 
 	sc fresh 1 "$SC" --no-godot --user-dir "$T/user fresh" --env-file "$T/none.env"
-	need fresh '^SKIP godot_version ' '^FAIL device_token ' '^FAIL twitch_app ' '^SKIP twitch_ready ' '^self_check: FAIL '
+	need fresh '^SKIP godot_version ' '^FAIL device_token ' '^FAIL twitch_app ' '^SKIP twitch_ready ' \
+		'^SKIP relay_auth \(opt-in' '^SKIP twitch_token \(opt-in' '^self_check: FAIL '
 	no_net fresh
 
 	sc relay 0 "$SC" --no-godot --user-dir "$T/user relay" --env-file "$T/relay.env"
@@ -318,9 +415,117 @@ EOF_TRES
 	need online '^PASS relay_reachable peanutbudderbot\.com answered HTTP 401' '^PASS twitch_reachable ' '^self_check: PASS '
 	grep -q '^curl ' "$T/net-calls.log" 2>/dev/null || problems+=("online: fake curl was not called")
 
-	# No sentinel anywhere: case outputs and what the fake tools were given.
+	# --auth cases against the loopback fake server (no real network: the relay
+	# URL and the validate URL point at 127.0.0.1; curl is not used). The online
+	# case's fake-tool calls are kept for the sentinel scan below.
+	cp "$T/net-calls.log" "$T/net-calls-online.out" 2>/dev/null
+	: >"$T/net-calls.log"
+	local fake_pid="" WS_PORT="" HTTP_PORT="" i
+	# One subshell that execs, so $! is timeout's pid (it forwards the kill).
+	(cd "$F/home" && exec "${FAKE_ENV[@]}" RSO_FAKE_PORT_FILE="$F/ports" RSO_FAKE_LOG="$F/fake.log" RSO_FAKE_SECS=180 \
+		RSO_FAKE_GOOD_DEVICE_TOKEN="$S_TOKEN" RSO_FAKE_NOREADY_DEVICE_TOKEN="$S_NOREADY_DEVICE" \
+		RSO_FAKE_GOOD_ACCESS_TOKEN="$S_AUTH_ACCESS" \
+		RSO_FAKE_CLIENT_ID="$S_CID" "${FAKE_CMD[@]}") >"$F/server.out" 2>&1 &
+	fake_pid=$!
+	for i in $(seq 1 60); do
+		[[ -s "$F/ports" ]] && break
+		sleep 0.5
+	done
+	if [[ -s "$F/ports" ]]; then
+		WS_PORT="$(sed -nE 's/^ws=([0-9]+) .*/\1/p' "$F/ports")"
+		HTTP_PORT="$(sed -nE 's/.* http=([0-9]+)$/\1/p' "$F/ports")"
+	fi
+	if [[ -z "$WS_PORT" || -z "$HTTP_PORT" ]]; then
+		problems+=("auth: the fake relay / validate server did not start (see $F/server.out)")
+	else
+		: >"$F/fake.log"
+		local AUTH_ENV=(NIVEK_RELAY_URL="ws://127.0.0.1:$WS_PORT/api/overlay/connect"
+			RSO_SELF_CHECK_TWITCH_VALIDATE_URL="http://127.0.0.1:$HTTP_PORT/oauth2/validate")
+		fake_lines() { grep -c "$1" "$F/fake.log" 2>/dev/null || true; }
+
+		# auth_ok: good device token (env) and a valid saved sign-in.
+		sc auth_ok 0 NIVEK_DEVICE_TOKEN="$S_TOKEN" "${AUTH_ENV[@]}" RSO_SELF_CHECK_AUTH_LOG_COPY="$F/auth-auth_ok.log" \
+			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$UA" --env-file "$T/none.env"
+		need auth_ok '^PASS relay_auth 127\.0\.0\.1:[0-9]+ accepted the device token \(ready; 1 replayed event\(s\) ignored; follows from the relay\)$' \
+			'^PASS twitch_token Twitch accepted the saved sign-in \(login rso_fake_login, expires in 2h 00m, 2 scope\(s\)\)$' \
+			'^SKIP relay_reachable ' '^self_check: PASS '
+		# auth_bad: the relay rejects the token (close 1008), Twitch answers 401
+		# for a revoked saved token that hasn't expired.
+		sc auth_bad 1 NIVEK_DEVICE_TOKEN="$S_BAD_DEVICE" "${AUTH_ENV[@]}" RSO_SELF_CHECK_AUTH_LOG_COPY="$F/auth-auth_bad.log" \
+			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$UB" --env-file "$T/none.env"
+		need auth_bad '^FAIL relay_auth 127\.0\.0\.1:[0-9]+ rejected the device token \(close 1008 "handshake failed"\)' \
+			'^FAIL twitch_token Twitch answered 401: the saved sign-in was revoked or is invalid' '^self_check: FAIL '
+		# auth_expired: Twitch answers 401 for an expired saved token that has a
+		# refresh token: normal, SKIP (the overlay refreshes it), overall PASS.
+		sc auth_expired 0 NIVEK_DEVICE_TOKEN="$S_TOKEN" "${AUTH_ENV[@]}" RSO_SELF_CHECK_AUTH_LOG_COPY="$F/auth-auth_expired.log" \
+			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$UE" --env-file "$T/none.env"
+		need auth_expired '^PASS relay_auth 127\.0\.0\.1:[0-9]+ accepted the device token \(ready' \
+			'^SKIP twitch_token saved access token expired; the overlay refreshes it when it connects \(not checked here, never refreshed\)$' \
+			'^self_check: PASS '
+		# auth_expired_norefresh: expired and no refresh token: FAIL.
+		sc auth_expired_norefresh 1 NIVEK_DEVICE_TOKEN="$S_TOKEN" "${AUTH_ENV[@]}" \
+			RSO_SELF_CHECK_AUTH_LOG_COPY="$F/auth-auth_expired_norefresh.log" \
+			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$UN" --env-file "$T/none.env"
+		need auth_expired_norefresh '^PASS relay_auth ' \
+			'^FAIL twitch_token Twitch answered 401: the saved access token has expired and there is no refresh token' \
+			'^self_check: FAIL \(1 failed'
+		# auth_envfile: the token from nivek_relay.env (quoted, spaces around
+		# "="), as RSNivekRelay reads it; no sign-in, so twitch_token SKIPs.
+		sc auth_envfile 0 "${AUTH_ENV[@]}" RSO_SELF_CHECK_AUTH_LOG_COPY="$F/auth-auth_envfile.log" \
+			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$T/user relay" --env-file "$T/good.env"
+		need auth_envfile '^PASS device_token set \(source: nivek_relay.env\)' '^PASS relay_auth .* accepted the device token' \
+			'^SKIP twitch_token no saved sign-in' '^self_check: PASS '
+		# auth_noready: the relay answers the hello with frames that are neither
+		# "ready" nor "event" and closes normally: the token was not confirmed,
+		# FAIL (the only failure: everything else in "user relay" passes).
+		sc auth_noready 1 NIVEK_DEVICE_TOKEN="$S_NOREADY_DEVICE" "${AUTH_ENV[@]}" \
+			RSO_SELF_CHECK_AUTH_LOG_COPY="$F/auth-auth_noready.log" \
+			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$T/user relay" --env-file "$T/none.env"
+		need auth_noready '^FAIL relay_auth 127\.0\.0\.1:[0-9]+ answered with 2 frame\(s\) but no ready or event frame; the token was not confirmed$' \
+			'^SKIP twitch_token no saved sign-in' '^self_check: FAIL \(1 failed'
+		local seen_before
+		seen_before="$(wc -l <"$F/fake.log")"
+		# auth_none: --auth with no device token and no sign-in; nothing is sent.
+		sc auth_none 1 "${AUTH_ENV[@]}" "$SC" --no-godot --auth --user-dir "$T/user fresh" --env-file "$T/none.env"
+		need auth_none '^FAIL relay_auth no device token set' '^SKIP twitch_token no saved sign-in' '^self_check: FAIL '
+		# auth_no_godot: --auth needs the Godot helper; nothing is sent.
+		sc auth_no_godot 1 NIVEK_DEVICE_TOKEN="$S_TOKEN" "${AUTH_ENV[@]}" "$SC" --no-godot --auth \
+			--user-dir "$UA" --env-file "$T/none.env"
+		need auth_no_godot '^FAIL relay_auth needs Godot' '^FAIL twitch_token needs Godot' '^self_check: FAIL '
+		[[ "$(wc -l <"$F/fake.log")" == "$seen_before" ]] || problems+=("auth_none / auth_no_godot: contacted the fake server")
+
+		# What the fake server saw: the exact hello shape (since the saved
+		# cursor as a plain int, else 0; keys type/token/since only), one
+		# request per check, nothing else.
+		[[ "$(fake_lines '^ws hello type=hello since_raw=42 keys=since,token,type token=good$')" == 1 ]] \
+			|| problems+=("auth: want 1 good hello frame with since 42 (auth_ok, saved cursor) of the exact shape")
+		[[ "$(fake_lines '^ws hello type=hello since_raw=7 keys=since,token,type token=good$')" == 1 ]] \
+			|| problems+=("auth: want 1 good hello frame with since 7 (auth_expired, cursor .tmp) of the exact shape")
+		[[ "$(fake_lines '^ws hello type=hello since_raw=0 keys=since,token,type token=good$')" == 2 ]] \
+			|| problems+=("auth: want 2 good hello frames with since 0 (auth_envfile, auth_expired_norefresh) of the exact shape")
+		[[ "$(fake_lines '^ws hello type=hello since_raw=0 keys=since,token,type token=bad$')" == 1 ]] \
+			|| problems+=("auth: want 1 bad hello frame (auth_bad) of the exact shape")
+		[[ "$(fake_lines '^ws hello type=hello since_raw=0 keys=since,token,type token=noready$')" == 1 ]] \
+			|| problems+=("auth: want 1 no-ready hello frame (auth_noready) of the exact shape")
+		[[ "$(fake_lines '^http GET /oauth2/validate auth=good$')" == 1 ]] || problems+=("auth: want 1 good validate request")
+		[[ "$(fake_lines '^http GET /oauth2/validate auth=bad$')" == 3 ]] \
+			|| problems+=("auth: want 3 bad validate requests (auth_bad, auth_expired, auth_expired_norefresh)")
+		[[ "$(wc -l <"$F/fake.log")" == 10 ]] || problems+=("auth: the fake server got $(wc -l <"$F/fake.log") requests, want 10")
+		# The helper's raw Godot log of every case that ran it, for the scan.
+		local c
+		for c in auth_ok auth_bad auth_expired auth_expired_norefresh auth_envfile auth_noready; do
+			[[ -s "$F/auth-$c.log" ]] || problems+=("$c: the helper's Godot log was not kept (RSO_SELF_CHECK_AUTH_LOG_COPY)")
+		done
+	fi
+	kill "$fake_pid" 2>/dev/null
+	wait "$fake_pid" 2>/dev/null
+	[[ ! -s "$T/net-calls.log" ]] || problems+=("auth: called $(cut -d' ' -f1 "$T/net-calls.log" | sort -u | tr '\n' ' ')")
+
+	# No sentinel anywhere: case outputs, the --auth helper's raw Godot logs,
+	# what the fake tools and the fake server were given, and the fake server's
+	# own output.
 	local f s
-	for f in "$T"/*.out "$T/net-calls.log"; do
+	for f in "$T"/*.out "$F"/auth-*.log "$T/net-calls.log" "$F/fake.log" "$F/server.out" "$F/make.out"; do
 		[[ -f "$f" ]] || continue
 		for s in "${sentinels[@]}"; do
 			if grep -qF -- "$s" "$f"; then problems+=("$(basename "$f"): leaked a sentinel value"); fi
@@ -331,7 +536,7 @@ EOF_TRES
 	before_user="$(grep -v '\.out$' <<<"$before_user")"
 	[[ "$before_user" == "$after_user" ]] || problems+=("user data or env files changed")
 
-	rm -rf "$T"
+	rm -rf "$T" "$F"
 	if (( ${#problems[@]} > 0 )); then
 		printf 'verify_isolation: self_check: %s\n' "${problems[@]}" | tee -a "$log"
 		fail_step "$name" "${#problems[@]} problem(s), see log"
