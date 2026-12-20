@@ -4408,6 +4408,14 @@ func _test_relay_subscriptions_frame() -> void:
 ## - to_relay: the relay's live copy dropped while it lacked channel.follow, a
 ##   `subscriptions` frame adds it -> the relay's copy shown
 ##   (follow_handed_over relay +1); Twitcher's later copy dropped.
+## - owner_stale / owner_flagged: the relay owns follows, Twitcher's copy
+##   first (dropped), the relay's stale or flagged copy -> Twitcher's copy
+##   shown (follow_swapped +1).
+## - relay_first_stale / relay_first_flagged: the reverse order -> the relay's
+##   copy passed on and refused by RSCustom (no alert), Twitcher's later copy
+##   shown (follow_rescued twitch +1); exactly one alert, a further relay copy
+##   and the same envelope again never alert.
+## - owner_live: the relay's live copy shown, Twitcher's dropped.
 func _test_relay_follow_handover() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
@@ -4625,6 +4633,55 @@ func _test_relay_follow_handover() -> void:
 			bad.append("%s(dropped=%s swapped=%s paired=%s seen=%s passed=%d skipped=%d)" % [
 				mode, ow_dropped, ow_swapped, ow_paired, ow_seen, got.size(), c.follow_skipped - skipped0])
 
+	# --- relay_first_stale / relay_first_flagged: the reverse order of
+	# owner_stale / owner_flagged. The relay owns follows and its stale or
+	# flagged copy comes first: passed on, RSCustom refuses it (records its id,
+	# no alert); Twitcher's live copy after it pairs with it and is alerted
+	# (follow_rescued twitch +1, no relay id), exactly one alert; another relay
+	# copy inside the window is dropped, and the same envelope again never
+	# alerts ---
+	for mode: String in ["relay_first_stale", "relay_first_flagged"]:
+		start.call(SMOKE_ALL_SUB_TYPES)
+		var rf_skipped0: int = c.follow_skipped
+		var rf_alerted0: int = c.follow_alerted
+		var rf_dups0: int = c.follow_duplicates
+		var rf_rescued0: int = RS.follow_rescued["twitch"]
+		var rf_swapped0: int = RS.follow_swapped
+		rdup0 = RS.follow_cross_dupes["relay"]
+		var rf_id := "smoke-ho-%s" % mode
+		var rf_body := body.duplicate()
+		var rf_ts := _slots_time(0)
+		if mode == "relay_first_stale":
+			relay._newest_ts = Time.get_unix_time_from_system()
+			rf_ts = _slots_time(-int(RSCustom.FOLLOW_MAX_AGE_S) - 60)
+		else:
+			rf_body["backfill"] = true
+		_relay_frame("follow", rf_body, rf_ts, rf_id)
+		await _physics_frames(2)
+		var rf_refused: bool = RS.follow_source() == relay and got.size() == 1 \
+			and got[0].relay_event_id == rf_id and c.follow_skipped == rf_skipped0 + 1 \
+			and c.follow_alerted == rf_alerted0
+		_eventsub("channel.follow", body)
+		await _physics_frames(2)
+		var rf_alerted: bool = got.size() == 2 and got[1].relay_event_id.is_empty() \
+			and RS.follow_rescued["twitch"] == rf_rescued0 + 1 and c.follow_alerted == rf_alerted0 + 1 \
+			and RS.follow_swapped == rf_swapped0 and got[1].followed_at == body["followed_at"]
+		# Another live relay copy inside the window (new id): dropped against
+		# Twitcher's remembered copy.
+		relay._newest_ts = -1.0
+		_relay_frame("follow", body, _slots_time(0), rf_id + "-again")
+		await _physics_frames(2)
+		var rf_paired: bool = got.size() == 2 and RS.follow_cross_dupes["relay"] == rdup0 + 1
+		# Window gone: the same envelope live again is refused on its id.
+		RS.clear_follow_dedupe()
+		_relay_frame("follow", body, _slots_time(0), rf_id)
+		await _physics_frames(2)
+		var rf_seen: bool = c.follow_duplicates == rf_dups0 + 1 and c.follow_alerted == rf_alerted0 + 1
+		if not (rf_refused and rf_alerted and rf_paired and rf_seen and c.follow_skipped == rf_skipped0 + 1):
+			bad.append("%s(refused=%s alerted=%s paired=%s seen=%s passed=%d alerts=%d skipped=%d)" % [
+				mode, rf_refused, rf_alerted, rf_paired, rf_seen, got.size(), c.follow_alerted - rf_alerted0,
+				c.follow_skipped - rf_skipped0])
+
 	# --- owner_live: as above with a live relay copy -> the relay's copy is
 	# passed on (no swap) ---
 	start.call(SMOKE_ALL_SUB_TYPES)
@@ -4639,7 +4696,7 @@ func _test_relay_follow_handover() -> void:
 	RS.followed.disconnect(grab)
 	_follow_test_restore(saved)
 	_report("relay_follow_handover", bad.is_empty(),
-		"switch revoke repeats backlog(after_ready,before_ready,twitch_first) closed revoked_never_sent no_signal safety_net to_relay owner_stale owner_flagged owner_live bad=[%s]" % ",".join(bad))
+		"switch revoke repeats backlog(after_ready,before_ready,twitch_first) closed revoked_never_sent no_signal safety_net to_relay owner_stale owner_flagged relay_first_stale relay_first_flagged owner_live bad=[%s]" % ",".join(bad))
 
 
 ## Follows keyed by Twitch's followed_at (RSMain.follow_dedupe_key). F1 and F2

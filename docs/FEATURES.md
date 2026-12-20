@@ -312,7 +312,12 @@ relay owns follows and its copy pairs with Twitcher's waiting copy but would
 be refused (replayed / flagged backfill, or stale; see below), Twitcher's
 live copy is passed on instead, carrying the relay envelope id so that id is
 still recorded (`follow_swapped`); it stays remembered as delivered, so one
-more relay copy of that follow inside the window is dropped. Copies from the
+more relay copy of that follow inside the window is dropped. In the reverse
+order (the relay owns follows and its replayed / stale copy arrives before
+Twitcher's), the relay copy is passed on so `RSCustom` records its id (and
+refuses it), but it is remembered as not delivered: Twitcher's later copy
+pairs with it and is passed on (`follow_rescued`), then remembered as
+delivered so one more relay copy inside the window is dropped. Copies from the
 same source never pair.
 
 Relay follows are live-only for alerts, like redemptions (2a; checked first;

@@ -877,8 +877,9 @@ data.
   keeps that set, one with the field replaces it.
 - `relay_follow_handover`: cross-source pairing and handover of follows
   (`RSMain._route_follow`, `_sync_follow_owner`, `_hand_over_follows`); every
-  scenario shows the follow exactly once (captured from `RS.followed`) and no
-  relay copy is refused by `RSCustom`. Twitcher's copy before `ready`, the
+  scenario shows the follow exactly once (captured from `RS.followed`) and,
+  except in the `relay_first_*` cases below, no relay copy is refused by
+  `RSCustom`. Twitcher's copy before `ready`, the
   relay's after: relay copy dropped (`follow_cross_dupes`). The relay's copy,
   a revocation, Twitcher's copy: Twitcher's dropped. Two different follows
   from the relay as owner (Twitcher's copies dropped) and two follows by one
@@ -899,8 +900,13 @@ data.
   Twitcher's copy is alerted instead (`follow_swapped`), carrying the relay
   envelope id; another live relay copy of the follow is dropped against it,
   and the same envelope after the window is refused as a duplicate
-  (`follow_seen`), so one alert in all. With a live relay copy instead, the
-  relay's copy is passed on (no swap). `_begin()`
+  (`follow_seen`), so one alert in all. The reverse order
+  (`relay_first_stale` / `relay_first_flagged`): the relay's stale or
+  flagged copy first is passed on and refused by `RSCustom` (its id
+  recorded, no alert), Twitcher's later copy pairs with it and is alerted
+  (`follow_rescued`), a further relay copy is dropped and the same envelope
+  again refused, so again exactly one alert. With a live relay copy instead,
+  the relay's copy is passed on (no swap). `_begin()`
   clears the dedupe memory (`RS.clear_follow_dedupe`) so no check pairs with
   an earlier one's events.
 - `relay_follow_key`: follows keyed by Twitch's `followed_at`
