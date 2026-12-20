@@ -793,6 +793,13 @@ data.
   missing main and a valid main rename nothing. Linux/macOS only: a main with
   permissions 0 (can't be opened) is moved to the next free name with its bytes
   intact; skipped on Windows or when the open still works (e.g. as root).
+- `paid_ledger_save_blocked`: an unreadable ledger that can't be moved aside
+  (every free name, `.bad` and `.bad.1` .. `.bad.99`, taken) reads empty with
+  `"save_blocked"`, and a fresh `RSCustom` loading it writes no ledger all
+  session (`paid_ledger_saves` stays 0, `paid_ledger_saves_blocked` counts the
+  load's write and the one after a new id), so the file keeps its bytes; the
+  id is still deduped in memory. With a free `.bad` name, and for a readable
+  file, there is no `"save_blocked"`.
 - `paid_ledger_restart`: `RS.custom` pointed at temp ledger paths. A
   power-up's id is in the ledger file when its effect starts (a probe entry
   reads the file from inside its run) and a cheer's id right after

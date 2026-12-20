@@ -756,6 +756,7 @@ func _run() -> void:
 	# scares saved and restored across a restart.
 	await _test_paid_ledger_file()
 	await _test_paid_ledger_bad_preserved()
+	await _test_paid_ledger_save_blocked()
 	await _test_paid_ledger_restart()
 	await _test_effect_queue_watchdog()
 	await _test_watchdog_abort_jumpscare()
@@ -7664,6 +7665,60 @@ func _test_paid_ledger_bad_preserved() -> void:
 	_remove_paid_bad_files(main_p)
 	_report("paid_ledger_bad_preserved", bad.is_empty(), "%s unopenable=%s" % [
 		"cases=ok" if bad.is_empty() else "failed=[%s]" % "; ".join(bad), unopenable])
+
+
+## #93 low: an unreadable paid ledger that can't be moved aside (here: every
+## free .bad name, .bad and .bad.1 .. .bad.99, is taken) must not be replaced
+## by the next save, or its saved ids would be lost. read_file returns an
+## empty ledger with "save_blocked"; a fresh RSCustom loading it writes
+## nothing all session (paid_ledger_saves_blocked counts the skipped writes,
+## also the one right after a new id is recorded), so the file keeps its
+## bytes. A readable file, or one that could be moved aside, has no
+## "save_blocked".
+func _test_paid_ledger_save_blocked() -> void:
+	_begin()
+	var main_p := "user://smoke_paid_ledger_blocked.json"
+	var tmp_p := "user://smoke_paid_ledger_blocked.json.tmp"
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	var bad_names: Array[String] = [main_p + RSPaidLedger.BAD_SUFFIX]
+	for i in range(1, RSPaidLedger.BAD_MAX_INDEX + 1):
+		bad_names.append("%s%s.%d" % [main_p, RSPaidLedger.BAD_SUFFIX, i])
+	for path: String in bad_names:
+		_write_test_file(path, "taken")
+	const CORRUPT := "{\"seen\": {\"paid\": [\"power_up:keep-me\""
+	_write_test_file(main_p, CORRUPT)
+	var got: Dictionary = RSPaidLedger.read_file(main_p, tmp_p)
+	var flagged: bool = got.get("save_blocked", false) == true and (got["seen"]["paid"] as Array).is_empty() \
+		and _read_test_file(main_p) == CORRUPT
+	var c2 := RSCustom.new()
+	c2.paid_ledger_path = main_p
+	c2.paid_ledger_tmp_path = tmp_p
+	c2._load_paid_ledger()
+	var d := RSTwitchEventData.create_from_event_body("channel.cheer", {"user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+		"is_anonymous": false, "message": "x", "bits": 1})
+	d.relay_event_id = "smoke-ledger-blocked"
+	var recorded: bool = not c2._paid_duplicate("cheer", d) and c2.cheer_seen.has("cheer:smoke-ledger-blocked")
+	var blocked: bool = c2._paid_ledger_save_blocked and c2.paid_ledger_saves == 0 \
+		and c2.paid_ledger_saves_blocked >= 2 and _read_test_file(main_p) == CORRUPT \
+		and not FileAccess.file_exists(tmp_p)
+	var saves_seen: int = c2.paid_ledger_saves
+	var blocked_seen: int = c2.paid_ledger_saves_blocked
+	c2.free()
+	for path: String in bad_names:
+		_remove_test_file(path)
+	# With a free .bad name the file is moved aside and saving stays on.
+	var movable: Dictionary = RSPaidLedger.read_file(main_p, tmp_p)
+	var moved_ok: bool = not movable.has("save_blocked") and not FileAccess.file_exists(main_p) \
+		and _read_test_file(main_p + RSPaidLedger.BAD_SUFFIX) == CORRUPT
+	_remove_test_file(main_p + RSPaidLedger.BAD_SUFFIX)
+	RSPaidLedger.write_file(main_p, tmp_p, RSPaidLedger.empty())
+	var readable_ok: bool = not RSPaidLedger.read_file(main_p, tmp_p).has("save_blocked")
+	_remove_test_file(main_p)
+	_remove_test_file(tmp_p)
+	_report("paid_ledger_save_blocked", flagged and recorded and blocked and moved_ok and readable_ok,
+		"flagged=%s id_recorded_in_memory=%s no_write(saves=%d blocked=%d file_unchanged=%s) moved_aside_unblocked=%s readable_unblocked=%s" % [
+		flagged, recorded, saves_seen, blocked_seen, blocked, moved_ok, readable_ok])
 
 
 ## Removes <main>.bad and <main>.bad.1 .. .bad.9 left by RSPaidLedger.preserve_bad_file.

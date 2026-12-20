@@ -304,6 +304,13 @@ var paid_ledger_tmp_path: String = RSPaidLedger.TMP_PATH
 var _paid_ledger_loaded: bool = false
 ## Ledger writes (read by the smoke test).
 var paid_ledger_saves: int = 0
+## True when the ledger file was unreadable at load and could not be moved
+## aside (RSPaidLedger.read_file "save_blocked"): nothing is written for the
+## rest of the session, so the saved ids in it are never replaced by the
+## near-empty in-memory set. Dedupe still works in memory.
+var _paid_ledger_save_blocked: bool = false
+## Ledger writes skipped because of _paid_ledger_save_blocked (smoke test).
+var paid_ledger_saves_blocked: int = 0
 ## Waiting paid triggers put back into their queue from the ledger at start,
 ## and saved ones that could not be (unknown table / key, not a queued paid
 ## entry; logged).
@@ -396,13 +403,19 @@ func start():
 # while it was on. A saved trigger whose entry no longer exists (or is no longer
 # a queued paid entry) is logged and left out; the next save drops it. An
 # unreadable or corrupt ledger file is renamed to paid_effects.json.bad (a free
-# name) by RSPaidLedger.read_file before the save below writes a new one.
+# name) by RSPaidLedger.read_file before the save below writes a new one; if it
+# could not be renamed, no save happens this session (_paid_ledger_save_blocked).
 func _load_paid_ledger() -> void:
 	var ledger: Dictionary = RSPaidLedger.read_file(paid_ledger_path, paid_ledger_tmp_path)
 	paid_seen.restore(ledger["seen"]["paid"])
 	cheer_seen.restore(ledger["seen"]["cheer"])
 	redemption_seen.restore(ledger["seen"]["redemption"])
 	audience_seen.restore(ledger["seen"]["audience"])
+	_paid_ledger_save_blocked = ledger.get("save_blocked", false) == true
+	if _paid_ledger_save_blocked:
+		var blocked_msg := "Paid ledger %s could not be moved aside: it is not written this session, so its saved ids are kept" % paid_ledger_path
+		_log.w(blocked_msg)
+		push_warning("RSCustom: " + blocked_msg)
 	if not jumpscare_queue.waiting_changed.is_connected(_save_paid_ledger):
 		jumpscare_queue.waiting_changed.connect(_save_paid_ledger)
 	var pending: Array = ledger["pending"]
@@ -438,6 +451,9 @@ func _load_paid_ledger() -> void:
 # _load_paid_ledger.
 func _save_paid_ledger() -> void:
 	if not _paid_ledger_loaded:
+		return
+	if _paid_ledger_save_blocked:
+		paid_ledger_saves_blocked += 1
 		return
 	var pending: Array = []
 	for p: RSEffects.Pending in jumpscare_queue.pending_snapshot():

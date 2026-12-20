@@ -22,7 +22,10 @@ extends RefCounted
 ## corrupt main file (it exists but can't be opened or parsed, and no complete
 ## tmp was used) is first renamed to a free name, paid_effects.json.bad (or
 ## .bad.1, .bad.2, ... if that exists), so the next save doesn't write over the
-## saved seen ids and waiting scares (preserve_bad_file).
+## saved seen ids and waiting scares (preserve_bad_file). If it can't be moved
+## (no free name, or the rename fails), read_file adds "save_blocked": true to
+## what it returns and RSCustom writes no ledger for the rest of the session,
+## so the file (and the ids in it) stays as it is.
 ##
 ## Format (version 1):
 ##   {"version": 1,
@@ -57,7 +60,9 @@ static func empty() -> Dictionary:
 ## (it parses as a JSON object) wins over the main file: it is the newest write
 ## whose rename never happened (crash, or a failed rename on Windows). Missing,
 ## unreadable or corrupt files read as empty; an unreadable or corrupt main file
-## is moved aside first (preserve_bad_file), a missing one is not. Static and
+## is moved aside first (preserve_bad_file), a missing one is not. If it could
+## not be moved aside, the empty ledger returned also has "save_blocked": true
+## (never written to disk): the caller must not save over the file. Static and
 ## path-driven so the smoke test can use temp paths.
 static func read_file(path: String, tmp_path: String) -> Dictionary:
 	var tmp: Variant = _parse(tmp_path)
@@ -70,11 +75,14 @@ static func read_file(path: String, tmp_path: String) -> Dictionary:
 	if main == null:
 		var kept := preserve_bad_file(path)
 		var where := ("kept it as %s" % kept) if not kept.is_empty() \
-			else "could not move it aside, the next save will replace it"
+			else "could not move it aside, so it is not saved over this session"
 		var msg := "paid ledger: %s is unreadable or corrupt, starting empty; %s" % [path, where]
 		_log.w(msg)
 		push_warning("RSPaidLedger: " + msg)
-		return empty()
+		var out := empty()
+		if kept.is_empty():
+			out["save_blocked"] = true
+		return out
 	return normalise(main)
 
 
