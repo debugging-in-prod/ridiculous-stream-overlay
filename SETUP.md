@@ -132,16 +132,31 @@ One command checks the install and prints one line per check:
 tests/self_check.sh                     # uses $GODOT, else godot4/godot on PATH
 tests/self_check.sh --godot /path/to/godot
 tests/self_check.sh --online            # also: relay and Twitch reachable?
+tests/self_check.sh --auth              # also: do the device token and the Twitch sign-in work?
 ```
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Godot C:\Godot\Godot_v4.6.1-stable_win64_console.exe
 powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Online
+powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Auth
 ```
 
-It is offline unless you pass `--online` / `-Online`, prints no token, secret,
+It is offline unless you pass `--online` / `-Online` (reachability only, no
+credentials sent) or `--auth` / `-Auth` (see below), prints no token, secret,
 client ID or broadcaster ID, and writes nothing in your data folder. Exit code
-0 means nothing failed. A finished setup looks like:
+0 means nothing failed.
+
+`--auth` / `-Auth` logs in for real and needs Godot: `relay_auth` sends your
+device token to the nivek relay the way the overlay does and passes when the
+relay accepts it; `twitch_token` asks Twitch (`id.twitch.tv/oauth2/validate`)
+whether your saved sign-in is still valid and shows the login, the time left
+and the number of scopes. The token is never printed, never refreshed, and no
+chat message is sent. **Close the overlay first**: the relay keeps one
+connection per streamer, so the check disconnects a running overlay (it
+reconnects on its own, but a channel-point redeem made in that moment runs no
+effect).
+
+A finished setup looks like:
 
 ```
 PASS godot_binary /home/you/godot/Godot_v4.6.1-stable_linux.x86_64
@@ -154,7 +169,16 @@ PASS twitch_ready is_twitcher_setup: application and broadcaster set
 PASS twitch_sign_in a saved Twitch sign-in exists (auth.conf)
 SKIP relay_reachable (offline; pass --online)
 SKIP twitch_reachable (offline; pass --online)
-self_check: PASS (8 passed, 2 skipped)
+SKIP relay_auth (opt-in; pass --auth)
+SKIP twitch_token (opt-in; pass --auth)
+self_check: PASS (8 passed, 4 skipped)
+```
+
+With `--auth` the last two lines read like:
+
+```
+PASS relay_auth peanutbudderbot.com accepted the device token (ready; 0 replayed event(s) ignored; follows from the relay)
+PASS twitch_token Twitch accepted the saved sign-in (login yourchannel, expires in 3h 41m, 12 scope(s))
 ```
 
 What a FAIL means:
@@ -167,6 +191,8 @@ What a FAIL means:
 | `twitch_app` | Step 3.3: client ID and secret. (SKIP for a relay-only install.) |
 | `twitch_ready`, `twitch_sign_in` | Step 3.4: **Connect with Twitcher** once. |
 | `relay_reachable`, `twitch_reachable` | Network, DNS or firewall. These only test that the hosts answer; no token is sent. |
+| `relay_auth` (`--auth`) | "rejected": the device token is wrong or revoked; pair again and set the new token (step 4). "no device token": step 4. "could not connect" / "no answer": network, or a wrong `NIVEK_RELAY_URL`. |
+| `twitch_token` (`--auth`) | 401 "expired": normal after a few hours; the overlay refreshes it when it connects, or press **Reconnect with Twitcher**. 401 "revoked or invalid", "can't be decrypted" or "different Twitch application": press **Reconnect with Twitcher** (step 3.4). |
 
 All options and the exact rules: [docs/TESTING.md → Setup
 self-check](docs/TESTING.md#setup-self-check).

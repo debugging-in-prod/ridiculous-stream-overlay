@@ -168,7 +168,7 @@ reward and the floating-menu test button, which uses PowerShell).
 ## Testing
 
 - Feature inventory and manual checklist: [docs/FEATURES.md](docs/FEATURES.md).
-- Setup self-check (offline unless `--online`):
+- Setup self-check (offline unless `--online` or `--auth`):
   `tests/self_check.sh` / `tests/self_check.ps1`, see [SETUP.md](SETUP.md#5-self-check).
 - Headless smoke test, laser stress test and isolation check:
   [docs/TESTING.md](docs/TESTING.md).

@@ -9,7 +9,7 @@ There are four automated headless tests and one manual checklist:
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
 | `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
 | `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (Xvfb with X11, or Wayland with `CAPTURE_DRIVER=wayland`), optionally in a Twitch state (`fresh`, `saved`, `connected`, `error`, `settled`); fails if any captured pixel is not opaque, or if the window size or the Twitch button's rect differ from the plain fresh layout. See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
-| `tests/self_check.sh` / `tests/self_check.ps1` | Not a Godot test scene: the one-command setup self-check (Godot version, class cache, device token, Twitch settings and sign-in; `--online` / `-Online` adds reachability). Offline by default. Its own offline test is step 11 of `tests/verify_isolation.sh`. See [Setup self-check](#setup-self-check). | `self_check: PASS` | a few seconds |
+| `tests/self_check.sh` / `tests/self_check.ps1` | Not a Godot test scene: the one-command setup self-check (Godot version, class cache, device token, Twitch settings and sign-in; `--online` / `-Online` adds reachability, `--auth` / `-Auth` a real relay login and Twitch token validation through the headless helper `tests/self_check_auth.gd`). Offline by default. Its own offline test is step 11 of `tests/verify_isolation.sh`. See [Setup self-check](#setup-self-check). | `self_check: PASS` | a few seconds |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
 All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
@@ -339,15 +339,18 @@ a usage error in the bash version).
 ```bash
 tests/self_check.sh --godot /path/to/Godot_v4.6.1-stable_linux.x86_64
 tests/self_check.sh --online            # also relay / Twitch reachability
+tests/self_check.sh --auth              # also relay login + Twitch token validation
 ```
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Godot C:\Godot\Godot_v4.6.1-stable_win64_console.exe
 powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Online
+powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Auth
 ```
 
 Options: `--godot PATH` / `-Godot` (else `$GODOT`, then `godot4` / `godot` on
 PATH; the ps1 also tries `godot_console`), `--online` / `-Online`,
+`--auth` / `-Auth`,
 `--no-godot` / `-NoGodot`, `--user-dir DIR` / `-UserDir` (default: Godot's
 `app_userdata/Ridiculous Stream` for the OS), `--env-file FILE` / `-EnvFile`
 (default `<repo>/nivek_relay.env`).
@@ -363,6 +366,8 @@ PATH; the ps1 also tries `godot_console`), `--online` / `-Online`,
 | `twitch_ready` | `RSSettings.is_twitcher_setup()`: also a `broadcaster_id` | FAIL (press Connect with Twitcher once); SKIP without an application |
 | `twitch_sign_in` | `user://auth.conf` holds a sign-in (a section with an access token and a non-zero expiry, as `RSTwitcher.cache_has_sign_in` checks) and no `twitch_sign_in_reset.pending` marker | FAIL; SKIP without an application |
 | `relay_reachable`, `twitch_reachable` | `--online` only: the relay host (from the URL `RSNivekRelay` would use, `wss` probed as `https`) and `id.twitch.tv` / `api.twitch.tv` answer any HTTP status. No token is sent, so this is reachability, not a login. | SKIP offline; FAIL when nothing answers |
+| `relay_auth` | `--auth` only: the relay WebSocket (URL as `RSNivekRelay._url()` resolves it) accepts the hello frame `RSNivekRelay._on_open()` sends (`{"type":"hello","token":<device token>,"since":0}`, `JSON.stringify`): a `ready` frame, or replayed `event` frames (nivek sends nothing before the token is authenticated, so frames then a close / the 15 s timeout also pass). Events are counted and dropped; the socket is closed. | SKIP without `--auth`; FAIL with no device token, without Godot, on close 1008 "handshake failed" (token rejected), another close, no connection or no answer |
+| `twitch_token` | `--auth` only: `GET https://id.twitch.tv/oauth2/validate` with the saved user token (`Authorization: OAuth`) answers 200; prints the login, the time left and the scope count (never the token, client ID or user ID). Never refreshes; no chat or Helix call. | SKIP without `--auth`, with no saved sign-in or a pending sign-in reset; FAIL on 401 (says whether the saved expiry has passed), another status, no answer, a token that can't be decrypted, a client ID that differs from `settings.tres` (compared in process), or without Godot |
 
 Safety: values are only tested for presence (in awk / PowerShell helpers;
 the bash version never holds a token in a shell variable), so no token,
@@ -374,6 +379,29 @@ The settings checks read the text of `settings.tres` (a key that is absent has
 its default) instead of running the app, so they must be kept in step with
 `RSSettings.is_twitch_app_setup()` / `is_twitcher_setup()`.
 
+The `--auth` checks run in `tests/self_check_auth.gd`, a `SceneTree` script
+the self-check copies into a throwaway project (a minimal `project.godot`, no
+autoloads, file logging off) under the same throwaway `HOME` / `APPDATA`, run
+with `--headless --path <throwaway> --script res://self_check_auth.gd`.
+Twitcher stores the tokens in `auth.conf` AES-ECB-encrypted with the key in
+`encryption_key.cfg` (`CryptoKeyProvider`), so a shell can't read them; the
+helper decrypts in process (section `Auth-4293`, the `OAuthToken._identifier`
+in `rs_main.tscn`, else the newest `User Access Token` section) without
+`CryptoKeyProvider`, which would create a missing key file. It reads
+`auth.conf`, `encryption_key.cfg`, `settings.tres` and `nivek_relay.env`
+read-only and prints only `RSO_SC <status> <check> <detail>` lines, which the
+script forwards (the rest of Godot's output is dropped). Its input is env
+vars only (`RSO_SC_CHECKS`, `RSO_SC_USER_DIR`, `RSO_SC_SETTINGS`,
+`RSO_SC_ENV_FILE`, and your own `NIVEK_DEVICE_TOKEN` / `NIVEK_RELAY_URL`,
+kept for this run only), so no value is on a command line.
+`RSO_SELF_CHECK_TWITCH_VALIDATE_URL` (tests only) replaces the validate URL
+with a loopback `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...`
+one and is ignored otherwise. nivek keeps one relay connection per streamer
+(`overlayrelay.Registry.Add` closes the previous one), so running `--auth`
+while the overlay is running disconnects it; it reconnects and replays, but a
+live channel-point redeem made in that gap is replayed as stale and runs no
+effect.
+
 Step 11 of `tests/verify_isolation.sh` (`run_self_check_step`, so CI runs it)
 tests the bash version offline on throwaway user dirs holding fake sentinel
 values: `ready` (every step done, split `settings.ini` layout with a space in
@@ -382,12 +410,23 @@ the path: exit 0, PASS for every offline check including the real
 1), `relay` (token in an env file only: exit 0, `twitch_app` SKIP),
 `no_bc` (credentials, no broadcaster or sign-in: exit 1), `bad_godot` (exit 1,
 `godot_binary` FAIL), `online` (`--online` against a fake `curl`: both
-reachability checks PASS, no real request). Offline proof: fake `curl` /
+reachability checks PASS, no real request), and the `--auth` cases against
+`tests/self_check_fake_server.gd` on 127.0.0.1 (a fake relay: the good token
+gets an event and `ready`, anything else close 1008; a fake
+`/oauth2/validate`: the good token 200, anything else 401), with `auth.conf` /
+`encryption_key.cfg` fixtures that script encrypts like Twitcher: `auth_ok`
+(exit 0, both PASS), `auth_bad` (exit 1, relay rejected, Twitch 401 for an
+expired token), `auth_envfile` (token from an env file, relay PASS,
+`twitch_token` SKIP), `auth_none` and `auth_no_godot` (FAIL without a token or
+Godot, nothing sent). The fake server must have seen exactly those hello
+frames (`since` an int 0, keys `since` / `token` / `type`) and validate
+requests; it logs only whether a token matched. Without `--auth` both checks
+SKIP (`ready`, `fresh`). Offline proof: fake `curl` /
 `wget` / `nc` first on PATH must not be called outside `online`, the proxy
 variables point at a closed port, and where unprivileged network namespaces
 work (`unshare -rn`) the `fresh` case also runs with no network. Every line
 must be in the PASS/FAIL/SKIP format, no sentinel may appear in any output or
-in what the fake tools were given, and the user dirs and env files must be
+in what the fake tools and the fake server were given, and the user dirs and env files must be
 unchanged. `self_check.ps1` has no automated run (no Windows CI) and was
 written without PowerShell available; please report its first Windows run.
 On a Godot run past its watchdog it kills the process tree with `taskkill.exe`

@@ -242,9 +242,8 @@ Work items:
 - Remove the need for users to bring their own Twitch client ID/secret: being
   done by "Near-term: replace Twitcher with nivek" at the top of this
   section.
-- Self-check (`tests/self_check.*`): add an opt-in authenticated relay check
-  (hello with the device token) and a real Twitch token validation.
-  `tests/self_check.ps1` has not been run on PowerShell yet.
+- Self-check: `tests/self_check.ps1` has not been run on PowerShell yet
+  (including its `-Auth` checks).
 - Later: an MCP server or small API on the peanutbudder side to create the
   device token, list redeems and trigger a test effect (also useful for test
   automation).
