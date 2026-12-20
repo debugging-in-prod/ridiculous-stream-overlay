@@ -734,6 +734,9 @@ func _run() -> void:
 	await _test_relay_audience_cross_dedupe()
 	await _test_relay_audience_handover()
 	await _test_relay_audience_history_restore()
+	# Candidates at a late handover: several same-key backlog entries, a link
+	# removed before ready, reconnects (Jelly's hold on a20641e).
+	await _test_relay_audience_history_candidates()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
@@ -5113,6 +5116,172 @@ func _test_relay_audience_history_restore() -> void:
 	s.event_alerts_enabled = saved_alerts
 	_report("relay_audience_history_restore", bad.is_empty(),
 		"reconnect_replayed_b(sub/raid/follow) reconnect_twitch_b_before_ready flagged_backfill_b owner_copy_before_ready(relay_c_first/twitch_c_first) late_owner_copy_before_ready owner_copy_before_late_ready(relay_c_first/twitch_c_first) stale_backlog_before_ready bad=[%s]" % ",".join(bad))
+
+
+## History-entry candidates at a late handover (Jelly's hold on a20641e;
+## RSMain._link_audience_history, _audience_linked_hids,
+## _pair_audience_history_on_handover). Same setup as
+## relay_audience_history_restore (subscribe only: one key throughout). Each
+## case is a list of steps run in order: ["R", s] the relay's copy with ts s
+## seconds from now (replayed before ready, live after), ["T"] Twitcher's
+## copy, ["ready"] a ready frame (ts now), ["close"] the relay closes,
+## ["reset"] it reconnects (not ready yet), ["wait", ms] ms pass (every
+## remembered arrival, via_t, history event time and the relay's newest ts
+## moved back), ["check", label, passed, history entries, remembered, via]
+## the state right then. Then for every case: alerts (RSCustom), counts
+## (RSSummaryMng subs) and events passed on must all equal its `want`, nothing
+## skipped, and the case ends with Twitcher's copy once more, which must show
+## nothing. The expected values come from walking each order through the
+## router; every case marked "hold" loses a sub on a20641e.
+## - two_backlog_late_ready (hold, issue 1): backlog subs A1 10 s and A2 5 s
+##   old, 2 s pass, Twitcher's copy (A1 12 s old then, A2 7 s), 5 s pass
+##   (both entries past 10 s), ready: Twitcher's copy pairs with A2's entry,
+##   then a later C from both sources (relay first / Twitcher first): 2.
+## - two_backlog_both_fresh_late_ready: A1 8 s, A2 5 s old, Twitcher's copy,
+##   6 s pass, ready: it pairs with A1's (the oldest valid), A2's expires; C: 2.
+## - two_backlog_two_twitch_late_ready: as the hold case with two Twitcher
+##   copies (the second a later B), ready (the first pairs with A2's entry,
+##   the second stays plain), the relay's live B (dropped), then C: 3.
+## - three_backlog_late_ready (hold): A1 12 s, A2 11 s, A3 4 s old, 1 s,
+##   Twitcher's copy, 8 s, ready (pairs with A3's), then C: 2.
+## - link_removed_r2_before_b (hold, issue 2): backlog A 6 s old, Twitcher's
+##   A (linked), another replayed same-key copy (4 s old; pairs with
+##   Twitcher's A and removes it), Twitcher's B (links A's entry), 7 s pass
+##   (A's entry 13 s old), ready (B pairs with it), then C: 3.
+## - link_removed_b_before_r2 (hold): the same with Twitcher's B before the
+##   second replayed copy: 3.
+## - link_removed_prompt_ready: the issue-2 order with ready at once: 3.
+## - link_removed_reconnect_before_late_ready (hold): the issue-2 order, the
+##   relay closes and reconnects before ready, 7 s, ready, then C: 3.
+## - two_backlog_late_ready_reconnect_c_replayed (hold): the hold case up to
+##   ready, then the relay closes and reconnects, C comes back in the new
+##   backlog (A2's entry put back), ready, Twitcher's C: 2.
+## - two_backlog_late_ready_reconnect_twitch_c_before_late_ready (hold): the
+##   same with Twitcher's C before the next ready (shown, linked), 11 s pass,
+##   ready (pairs), then a later D from both sources: 3.
+func _test_relay_audience_history_candidates() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var saved_names: bool = s.names_on_screen_enabled
+	var saved_alerts: bool = s.event_alerts_enabled
+	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
+	var saved_relay := _goal_relay_save()
+	s.names_on_screen_enabled = false
+	s.event_alerts_enabled = false
+	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	var sub_body: Dictionary = _audience_smoke_bodies()["subscribe"][1]
+	var got: Array[RSTwitchEventData] = []
+	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
+	RS.audience_subscribed.connect(grab)
+	# [passed on, history entries, remembered, via_history copies] right now.
+	var state := func() -> Array:
+		var hist := 0
+		var via := 0
+		for e: Dictionary in RS._audience_recent:
+			if e.get("history", false):
+				hist += 1
+			if e.has("via_history"):
+				via += 1
+		return [got.size(), hist, RS._audience_recent.size(), via]
+	# `ms` pass for everything remembered (simulated: stamps moved back).
+	var pass_ms := func(ms: int) -> void:
+		var back_s := float(ms) / 1000.0
+		for e: Dictionary in RS._audience_recent:
+			e["t"] = int(e["t"]) - ms
+			if e.has("via_t"):
+				e["via_t"] = int(e["via_t"]) - ms
+			if e.get("history", false):
+				e["relay_ts"] = float(e["relay_ts"]) - back_s
+			if e.has("via_history"):
+				var h: Dictionary = e["via_history"]
+				h["t"] = int(h["t"]) - ms
+				h["relay_ts"] = float(h["relay_ts"]) - back_s
+		if relay._newest_ts >= 0.0:
+			relay._newest_ts -= back_s
+	var c_relay_first: Array = [["R", 0], ["T"]]
+	var c_twitch_first: Array = [["T"], ["R", 0]]
+	var hold1: Array = [["R", -10], ["R", -5], ["wait", 2_000], ["T"], ["wait", 5_000], ["ready"]]
+	var both_fresh: Array = [["R", -8], ["R", -5], ["T"], ["wait", 6_000], ["ready"]]
+	var two_twitch: Array = [["R", -10], ["R", -5], ["wait", 2_000], ["T"], ["T"], ["wait", 5_000], ["ready"]]
+	var three: Array = [["R", -12], ["R", -11], ["R", -4], ["wait", 1_000], ["T"], ["wait", 8_000], ["ready"]]
+	var r2_before_b: Array = [["R", -6], ["T"], ["R", -4], ["T"], ["wait", 7_000], ["ready"]]
+	var b_before_r2: Array = [["R", -6], ["T"], ["T"], ["R", -4], ["wait", 7_000], ["ready"]]
+	var prompt: Array = [["R", -6], ["T"], ["R", -4], ["T"], ["ready"]]
+	var recon_before: Array = [["R", -6], ["T"], ["R", -4], ["T"], ["close"], ["reset"], ["wait", 7_000], ["ready"]]
+	# [case name, steps, want]
+	var cases: Array = []
+	for order: Array in [["relay_c_first", c_relay_first], ["twitch_c_first", c_twitch_first]]:
+		var o: String = order[0]
+		var tail: Array = order[1]
+		cases.append(["two_backlog_late_ready/" + o,
+			hold1 + [["check", "paired", 1, 0, 1, 1]] + tail + [["check", "c", 2, 0, 1, 1]], 2])
+		cases.append(["two_backlog_both_fresh_late_ready/" + o, both_fresh + [["check", "paired", 1, 0, 1, 1]] + tail, 2])
+		cases.append(["two_backlog_two_twitch_late_ready/" + o,
+			two_twitch + [["check", "paired", 2, 0, 2, 1], ["R", 0]] + tail, 3])
+		cases.append(["three_backlog_late_ready/" + o, three + [["check", "paired", 1, 0, 1, 1]] + tail, 2])
+		cases.append(["link_removed_r2_before_b/" + o, r2_before_b + [["check", "paired", 2, 0, 1, 1]] + tail, 3])
+		cases.append(["link_removed_b_before_r2/" + o, b_before_r2 + [["check", "paired", 2, 0, 1, 1]] + tail, 3])
+		cases.append(["link_removed_prompt_ready/" + o, prompt + [["check", "paired", 2, 0, 1, 1]] + tail, 3])
+		cases.append(["link_removed_reconnect_before_late_ready/" + o,
+			recon_before + [["check", "paired", 2, 0, 1, 1]] + tail, 3])
+	cases.append(["two_backlog_late_ready_reconnect_c_replayed", hold1 + [["check", "paired", 1, 0, 1, 1],
+		["close"], ["reset"], ["R", -1], ["check", "put_back", 1, 1, 1, 0], ["ready"], ["T"]], 2])
+	cases.append(["two_backlog_late_ready_reconnect_twitch_c_before_late_ready", hold1 + [["check", "paired", 1, 0, 1, 1],
+		["close"], ["reset"], ["R", -1], ["T"], ["check", "c_shown", 2, 1, 2, 0], ["wait", 11_000], ["ready"],
+		["check", "paired_again", 2, 0, 1, 1], ["R", 0], ["T"]], 3])
+	var bad: Array[String] = []
+	for entry: Array in cases:
+		var case_name: String = entry[0]
+		var steps: Array = entry[1]
+		var want: int = entry[2]
+		RS.clear_audience_dedupe()
+		relay._reset_connection_state()
+		got.clear()
+		var alerted0: int = c.audience_alerted
+		var skipped0: int = c.audience_skipped
+		var counts0: Array = _audience_counts()
+		var step_bad: Array[String] = []
+		var n := 0
+		for step: Array in steps + [["T"]]: # Twitcher once more: nothing owed
+			match str(step[0]):
+				"R":
+					n += 1
+					_relay_frame("subscribe", sub_body, _slots_time(int(step[1])), "smoke-hc-%s-%d" % [case_name, n])
+				"T":
+					_eventsub("channel.subscribe", sub_body)
+				"ready":
+					_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0))
+				"close":
+					relay._on_closed()
+				"reset":
+					relay._reset_connection_state()
+				"wait":
+					pass_ms.call(int(step[1]))
+				"check":
+					var now_state: Array = state.call()
+					if now_state != step.slice(2):
+						step_bad.append("%s=%s/want%s" % [step[1], now_state, step.slice(2)])
+		await _physics_frames(2)
+		var alerts: int = c.audience_alerted - alerted0
+		var counts: int = int(_audience_counts()[0]) - int(counts0[0])
+		var skipped: int = c.audience_skipped - skipped0
+		if not step_bad.is_empty() or alerts != want or counts != want or got.size() != want or skipped != 0:
+			bad.append("%s(want=%d alerts=%d counts=%d passed=%d skipped=%d %s)" % [
+				case_name, want, alerts, counts, got.size(), skipped, " ".join(step_bad)])
+	RS.audience_subscribed.disconnect(grab)
+	RS.clear_audience_dedupe()
+	_goal_relay_restore(saved_relay)
+	relay._newest_ts = -1.0
+	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
+	s.names_on_screen_enabled = saved_names
+	s.event_alerts_enabled = saved_alerts
+	_report("relay_audience_history_candidates", bad.is_empty(),
+		"%d cases bad=[%s]" % [cases.size(), ",".join(bad)])
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).

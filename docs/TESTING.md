@@ -853,6 +853,23 @@ data.
   kept: a backlog sub A 8 s old, 3 s pass, Twitcher's copy of a same-key sub
   B before ready: no pairing at ready, the relay's live B dropped, a later C
   shown once: 2 alerts, 2 counts.
+- `relay_audience_history_candidates`: a Twitcher copy shown before ready
+  lists every same-key history entry as a candidate
+  (`RSMain._link_audience_history`), and the handover pairs it with the
+  oldest one that was at most 10 s old when it arrived
+  (`_pair_audience_history_on_handover`). Table-driven, subscribe only; each
+  case runs its steps (relay copy, Twitcher copy, ready, close, reconnect,
+  time passing), checks the router's state at marked points, then wants
+  alerts = counts = events passed on, nothing skipped, and Twitcher's copy
+  once more shows nothing. Cases (most in both orders of a later sub C,
+  relay's copy first / Twitcher's first): two backlog subs with the older too
+  old when Twitcher's copy came and ready late (2); both fresh, ready late
+  (2); two Twitcher copies, ready late, the relay's live B, C (3); three
+  backlog subs, two too old (2); Twitcher's linked copy removed before ready
+  by another replayed copy, then Twitcher's B, ready late (3), the same with
+  Twitcher's B first (3), with ready at once (3) and with a reconnect before
+  ready (3); the late-ready pairing, then a reconnect with C in the new
+  backlog (2), and with Twitcher's C before a second late ready, then D (3).
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary
