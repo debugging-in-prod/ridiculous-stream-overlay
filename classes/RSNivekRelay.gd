@@ -2,13 +2,14 @@ extends Node
 class_name RSNivekRelay
 
 ## Consumes the nivek overlay relay over a websocket and re-emits its events:
-## cheers as the same RSTwitchEventData signal the rest of the app already
-## listens to (see RSTwitcher.cheered), power-ups and Extension interactions as
-## RSTwitchEventData too, and slot machine spins (kind "slots") and roulette
-## spins (kind "roulette") as raw payload Dictionaries (slots_spun,
-## roulette_spun). Redemption frames are received so the cursor
-## advances, but NOT emitted here -- redemptions stay on the direct Twitch
-## EventSub path (RSTwitcher). Unknown kinds are logged and skipped. Every event
+## cheers and channel-point redemptions as the same RSTwitchEventData signals
+## the rest of the app already listens to (see RSTwitcher.cheered /
+## RSTwitcher.channel_points_redeemed; consumers bind to whichever of the two
+## sources RSMain.cheer_source() / RSMain.redemption_source() returns, so only
+## one delivers), power-ups and Extension interactions as RSTwitchEventData
+## too, and slot machine spins (kind "slots") and roulette spins (kind
+## "roulette") as raw payload Dictionaries (slots_spun, roulette_spun). Unknown
+## kinds are logged and skipped. Every event
 ## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
 ## envelope id and seq (relay_event_id, relay_seq) so paid handlers can dedupe
 ## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers), plus how
@@ -47,13 +48,20 @@ class_name RSNivekRelay
 ## write_cursor_file), so a crash mid-write can't truncate it to 0 and replay
 ## everything.
 ##
-## Why route cheers through nivek instead of straight from Twitch: durable replay.
+## Why route cheers and redemptions through nivek instead of straight from
+## Twitch: durable replay, and no Twitch app credentials on the streamer's PC.
 ## The server keeps a per-broadcaster ordered log; we persist the highest seq we
 ## have processed and send it as `since` on (re)connect, so a restart or dropped
-## socket replays every missed cheer exactly once instead of losing it.
+## socket replays every missed event exactly once instead of losing it.
 
 ## Mirrors RSTwitcher.cheered so consumers can bind to either source.
 signal cheered(data: RSTwitchEventData)
+
+## Mirrors RSTwitcher.channel_points_redeemed so consumers can bind to either
+## source (RSMain.redemption_source()). `data` has the type
+## "channel.channel_points_custom_reward_redemption.add" and the same fields
+## RSTwitcher fills (redemption_event_body).
+signal channel_points_redeemed(data: RSTwitchEventData)
 
 ## Custom Power-up redemptions (paid with Bits). These have no twitcher
 ## equivalent -- the addon predates the event -- so they only come via nivek.
@@ -167,8 +175,9 @@ var events_skipped: int = 0
 var cursor_resets: int = 0
 
 
-## True when the relay is configured. When false, RSMain.cheer_source() falls
-## back to the direct-Twitch path so cheers keep working as before.
+## True when the relay is configured. When false, RSMain.cheer_source() and
+## RSMain.redemption_source() fall back to the direct-Twitch path so cheers and
+## channel-point redemptions keep working as before.
 func is_enabled() -> bool:
 	return not _url().is_empty() and not _token().is_empty()
 
@@ -183,7 +192,7 @@ var started: bool = false
 func start() -> void:
 	started = true
 	if not is_enabled():
-		_log.i("nivek relay disabled (relay url or device token not set); cheers stay on the Twitch path")
+		_log.i("nivek relay disabled (relay url or device token not set); cheers and channel-point redemptions stay on the Twitch path")
 		return
 
 	_last_seq = _load_cursor()
@@ -435,8 +444,17 @@ func _handle_event(event: Variant) -> void:
 			if typeof(payload) == TYPE_DICTIONARY:
 				cheered.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.cheer", payload), event_id, seq, paid_ctx))
 		_KIND_REDEMPTION:
-			# Left to the direct-Twitch path for now (see file header).
-			pass
+			# nivek's flat RedemptionPayload {user_id, user_login, user_name,
+			# reward_id, reward_title, reward_cost, user_input, status} is
+			# rebuilt into the Twitch body shape RSTwitcher hands the parser, so
+			# consumers get an identical event whichever source delivered it.
+			# Emitted whether or not the relay is the redemption source: only
+			# the active source has the consumers bound (RSMain.redemption_source).
+			if typeof(payload) == TYPE_DICTIONARY:
+				var body := redemption_event_body(payload, ev.get("ts"))
+				channel_points_redeemed.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.channel_points_custom_reward_redemption.add", body), event_id, seq, paid_ctx))
+			else:
+				_log.w("nivek relay: redemption event without an object payload (seq %d), ignored" % seq)
 		_KIND_POWER_UP:
 			# nivek's flat PowerUpPayload {power_up_id, power_up_title, bits,
 			# user_*} maps onto RSTwitchEventData via the matching parser case.
@@ -493,8 +511,8 @@ func _handle_event(event: Variant) -> void:
 			# design: logged and dropped, but the cursor below still advances.
 			_log.w("nivek relay: unknown event kind '%s' (seq %d)" % [kind, seq])
 
-	# Advance the cursor for EVERY event we consume -- including the redemption
-	# frames we ignore, unknown kinds, and slots spins that are invalid, duplicate,
+	# Advance the cursor for EVERY event we consume -- including unknown kinds,
+	# malformed payloads, and slots spins that are invalid, duplicate,
 	# stale or hidden -- so a reconnect never replays them. Persist after handling
 	# so a crash mid-emit re-delivers rather than skips. Paid events carrying an
 	# id are not run twice by that re-delivery: RSCustom saves their id to the
@@ -515,6 +533,63 @@ static func _with_relay_ids(data: RSTwitchEventData, event_id: String, seq: int,
 	data.relay_ts = float(ctx.get("ts", -1.0))
 	data.relay_newest_ts = float(ctx.get("newest_ts", -1.0))
 	return data
+
+
+## nivek's flat redemption payload (overlayrelay.RedemptionPayload: user_id,
+## user_login, user_name, reward_id, reward_title, reward_cost, user_input,
+## status) rebuilt as the Twitch EventSub body RSTwitcher passes to
+## RSTwitchEventData.create_from_event_body for
+## "channel.channel_points_custom_reward_redemption.add" (reward fields nested
+## under "reward"). Every field is optional: a missing, null or wrongly typed
+## string reads "", reward_cost reads 0 unless it is a number (or an integer
+## string). user_id is left out when empty, as on a Twitch body without one
+## (user_id stays 0). The relay has no reward prompt (""); `ts` (the envelope's
+## server time) stands in for Twitch's redeemed_at when it is an RFC 3339
+## string. Static so the smoke test can check it directly.
+static func redemption_event_body(payload: Dictionary, ts: Variant = null) -> Dictionary:
+	var body := {
+		"user_login": _payload_str(payload, "user_login"),
+		"user_name": _payload_str(payload, "user_name"),
+		"user_input": _payload_str(payload, "user_input"),
+		"status": _payload_str(payload, "status"),
+		"reward": {
+			"id": _payload_str(payload, "reward_id"),
+			"title": _payload_str(payload, "reward_title"),
+			"cost": _payload_int(payload, "reward_cost"),
+			"prompt": "",
+		},
+	}
+	var user_id := _payload_str(payload, "user_id")
+	if user_id.is_valid_int():
+		body["user_id"] = user_id
+	if ts is String and not (ts as String).strip_edges().is_empty():
+		body["redeemed_at"] = (ts as String).strip_edges()
+	return body
+
+
+# payload[key] as a String: a String as is, a whole number as its digits
+# (JSON numbers arrive as floats), anything else (missing, null, object) "".
+static func _payload_str(payload: Dictionary, key: String) -> String:
+	var v: Variant = payload.get(key)
+	if v is String:
+		return v
+	if v is int:
+		return str(v)
+	if v is float and is_finite(v) and float(v) == floorf(v):
+		return str(int(v))
+	return ""
+
+
+# payload[key] as an int: a number (truncated) or an integer string, else 0.
+static func _payload_int(payload: Dictionary, key: String) -> int:
+	var v: Variant = payload.get(key)
+	if v is int:
+		return v
+	if v is float and is_finite(v):
+		return int(v)
+	if v is String and (v as String).strip_edges().is_valid_int():
+		return int((v as String).strip_edges())
+	return 0
 
 
 ## True when nivek marked an envelope or payload as replayed / backfilled

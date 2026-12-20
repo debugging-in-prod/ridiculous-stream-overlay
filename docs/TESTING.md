@@ -674,6 +674,22 @@ data.
   re-send of it is still a duplicate, while `RS.custom.cheer_seen` holds
   exactly `RSEffects.PAID_SEEN_CAP` (256) with its oldest ids evicted (fields
   appended after the original ones).
+- `relay_redemption`: channel-point redemptions through the nivek relay.
+  `RS.redemption_source()` is twitcher with no device token (RSCustom and
+  RSSummaryMng bound to it only); with a dummy token and relay URL (no socket
+  opened) it is the relay and `RS.rebind_redemption_source()` (run twice)
+  moves both consumers there. A `redemption` frame in nivek's exact payload
+  shape gives the same `RSTwitchEventData` fields as RSTwitcher builds from
+  the equivalent Twitch body, runs a probe reward entry once and counts once
+  in the smoke user's summary; a Twitch EventSub redemption meanwhile runs and
+  counts nothing (no double firing). Frames with missing, null or wrongly
+  typed fields emit `""` / 0 defaults without errors, a non-object payload is
+  dropped, and the cursor passes every frame. With the token cleared it is
+  back on twitcher and the Twitch redemption runs. Last, a relay redemption
+  from an unseen viewer adds no names to `RSDiagnostics.collect_names()`
+  (the relay registers none). `startup_before_start` / `startup_after_start`
+  also check the redemption consumers are unbound before Start and on
+  twitcher after it.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary
@@ -872,7 +888,8 @@ data.
     values).
   - `relay_unknown_kinds`: unknown kinds (`roulette_v2`, `ROULETTE`, empty,
     numeric, null, ...) with all kinds of `data`, one frame without kind or
-    data, and an unknown frame replayed before `ready`: no relay signal fires,
+    data, and an unknown frame replayed before `ready`: no relay signal fires
+    (`channel_points_redeemed` included),
     no widget, no error, and the cursor moves past every one.
 
 Not covered, and why: see the "Headless" column in [FEATURES.md](FEATURES.md).

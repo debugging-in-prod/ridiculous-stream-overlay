@@ -134,11 +134,30 @@ that removes the need for users to bring their own Twitch client ID/secret.
   unchanged and passes `tests/run_upgrade.sh` plus a new upgrade fixture;
   renamed keys go in `RSSettings.LEGACY_RENAMED_KEYS`; credential values are
   never printed or logged.
-- Open questions: the relay event shape and ordering for each Twitch event
-  and for chat; how the streamer signs
+- Current state: cheers and channel-point redemptions use the nivek relay
+  when it is configured (device token and relay URL), and fall back to
+  Twitcher otherwise (`RS.cheer_source()` / `RS.redemption_source()`); a
+  relay redemption gives the same `RSTwitchEventData` as the Twitch one.
+  Power-ups were relay-only already. Everything else still goes through
+  Twitcher.
+- Blocked on nivek before Twitcher can be removed (nivek relays only `cheer`,
+  `redemption` and `power_up` from Twitch EventSub today; don't guess the
+  wire format of the rest, wait for nivek to define it):
+  - follow, subscribe and raid events (alerts, `RSSummaryMng`, shoutouts);
+  - live chat: messages, chat commands, the first-session message, chat
+    colours, sending chat and announcements;
+  - the broadcaster API calls the overlay makes (user lookups for the
+    redeemer, custom rewards, stream title, raids, shoutouts and the rest
+    `RSTwitcher` wraps);
+  - the streamer's identity (broadcaster id and name) from nivek instead of
+    the saved settings;
+  - one-click pairing in the browser, replacing the pasted device token.
+- Open questions: the relay event shape and ordering for each remaining
+  Twitch event and for chat; how the streamer signs
   in through nivek (browser consent stays with the streamer); what replaces
-  "Connect with Twitcher" in the config window; what `RS.cheer_source()`
-  falls back to without a relay token.
+  "Connect with Twitcher" in the config window; what `RS.cheer_source()` and
+  `RS.redemption_source()` fall back to without a relay token once Twitcher
+  is gone.
 - Open question for Kevin (his call): after the switch, are the saved client
   ID and secret, `broadcaster_id` and the Twitcher OAuth files kept, ignored
   or deleted?
@@ -304,8 +323,9 @@ Work items, in order:
 
 ## 7. Next five steps
 
-1. Start replacing Twitcher with nivek for Twitch auth and events (Near-term,
-   section 4; issue #80).
+1. Keep replacing Twitcher with nivek for Twitch auth and events (Near-term,
+   section 4; issue #80): the next steps wait on nivek relaying the events
+   and calls listed there.
 2. M1: run the tests and the manual checklist on the Windows laptop,
    including window fit at boot; look into the Rapier warnings on 4.6.3.
 3. M2: decide the chat panel default; make the OBS scene/source names

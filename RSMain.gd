@@ -330,8 +330,9 @@ func _activate_overlay() -> void:
 
 # Everything that receives events or opens a connection, started once when the
 # user starts the overlay (never at launch). Same order as the old boot path:
-# Twitch, then the relay before the cheer consumers (custom, summary_mng) bind,
-# so cheer_source() resolves to it when it is configured.
+# Twitch, then the relay before the cheer and redemption consumers (custom,
+# summary_mng) bind, so cheer_source() / redemption_source() resolve to it when
+# it is configured.
 func _start_sources() -> void:
 	twitcher.start()
 	nivek_relay.start()
@@ -490,6 +491,16 @@ func cheer_source() -> Object:
 	return twitcher
 
 
+## The signal source for channel-point redemptions, same rule as cheer_source():
+## the nivek relay when it is configured, otherwise the direct-Twitch path. Both
+## expose `channel_points_redeemed(RSTwitchEventData)`, so exactly one delivers
+## and consumers (RSCustom, RSSummaryMng) bind to it.
+func redemption_source() -> Object:
+	if nivek_relay and nivek_relay.is_enabled():
+		return nivek_relay
+	return twitcher
+
+
 ## Re-points the cheer consumers at whatever cheer_source() now returns.
 ## RSCustom and RSSummaryMng bind once in their own start(), so a device token
 ## entered after boot would otherwise leave cheers on the path that was live at
@@ -498,18 +509,33 @@ func cheer_source() -> Object:
 func rebind_cheer_source() -> void:
 	if not overlay_active:
 		return
-	var active: Object = cheer_source()
 	var consumers: Array[Callable] = [custom.on_cheered, summary_mng._on_cheered]
+	_rebind_source(&"cheered", cheer_source(), consumers)
+
+
+## Re-points the channel-point redemption consumers at whatever
+## redemption_source() now returns, like rebind_cheer_source (same rules: called
+## when the device token changes, idempotent, a no-op before Start).
+func rebind_redemption_source() -> void:
+	if not overlay_active:
+		return
+	var consumers: Array[Callable] = [custom.on_channel_points_redeemed, summary_mng._on_channel_points_redeemed]
+	_rebind_source(&"channel_points_redeemed", redemption_source(), consumers)
+
+
+# Connects each consumer to `signal_name` on `active` and disconnects it from
+# the other source (twitcher / nivek_relay), so exactly one source delivers.
+func _rebind_source(signal_name: StringName, active: Object, consumers: Array[Callable]) -> void:
 	for source: Object in [twitcher, nivek_relay]:
 		if source == null:
 			continue
 		for consumer: Callable in consumers:
 			var should_bind: bool = source == active
-			var is_bound: bool = source.cheered.is_connected(consumer)
+			var is_bound: bool = source.is_connected(signal_name, consumer)
 			if should_bind and not is_bound:
-				source.cheered.connect(consumer)
+				source.connect(signal_name, consumer)
 			elif not should_bind and is_bound:
-				source.cheered.disconnect(consumer)
+				source.disconnect(signal_name, consumer)
 
 
 # ========================== LOAD/SAVE CONFIG ==================================

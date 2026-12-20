@@ -35,7 +35,9 @@ func start() -> void:
 
 func connect_twitcher_events() -> void:
 	RS.twitcher.received_chat_message.connect(_on_received_chat_message)
-	RS.twitcher.channel_points_redeemed.connect(_on_channel_points_redeemed)
+	# Channel-point redemptions follow the same source rule as cheers, so the
+	# redeem counts track whichever source is delivering them.
+	RS.redemption_source().channel_points_redeemed.connect(_on_channel_points_redeemed)
 	# Cheers come from the nivek relay when configured, else direct from Twitch,
 	# so bit totals track whichever source is actually delivering cheers.
 	RS.cheer_source().cheered.connect(_on_cheered)

@@ -325,7 +325,9 @@ func start():
 	_log.i("Started")
 	_build_effects()
 	RS.twitcher.received_chat_message.connect(on_chat)
-	RS.twitcher.channel_points_redeemed.connect(on_channel_points_redeemed)
+	# Channel-point redemptions, like cheers: the nivek relay when configured,
+	# else direct from Twitch (RS.rebind_redemption_source re-points it).
+	RS.redemption_source().channel_points_redeemed.connect(on_channel_points_redeemed)
 	RS.twitcher.followed.connect(on_followed)
 	RS.twitcher.raided.connect(on_raided)
 	RS.twitcher.subscribed.connect(on_subscribed)

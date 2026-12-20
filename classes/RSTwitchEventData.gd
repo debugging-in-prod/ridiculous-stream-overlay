@@ -13,6 +13,7 @@ var from_broadcaster_display_name: String # from twitch API display_name is "use
 var viewers: int
 var user_input: String
 var status: String
+var reward_id: String
 var reward_title: String
 var reward_cost: int
 var reward_prompt: String
@@ -24,7 +25,8 @@ var is_gift: bool
 var power_up_id: String
 var power_up_title: String
 var product_sku: String
-# Set by RSNivekRelay for relay events (cheer, power_up, extension); empty/0 on
+# Set by RSNivekRelay for relay events (cheer, redemption, power_up,
+# extension); empty/0 on
 # the direct-Twitch path. relay_event_id is nivek's envelope `id`: for power_up
 # (and cheer) the Twitch EventSub message id, for extension the Bits
 # transaction id. One purchase = one id, so paid handlers dedupe on it
@@ -99,7 +101,10 @@ static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchE
 		"channel.follow":
 			data.followed_at = body.followed_at
 		"channel.channel_points_custom_reward_redemption.add":
+			# The raw Twitch body (RSTwitcher), or the same shape rebuilt from
+			# the nivek relay's flat payload (RSNivekRelay.redemption_event_body).
 			data.user_input = body.user_input
+			if body.reward.get("id") is String: data.reward_id = body.reward.id
 			data.status = body.status
 			data.reward_title = body.reward.title
 			data.reward_cost = body.reward.cost as int
