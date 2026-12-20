@@ -14,10 +14,20 @@
                          (Effects volume included)
     upgrade_turn_stream_off  same with tests\fixtures\upgrade_v2's settings.tres (the
                          Turn Stream Off Power-up toggle under its pre-rename key):
-                         migrated to the new key, OBS fields kept, retired reward key dropped
+                         migrated to the new key, OBS fields kept, retired reward key dropped;
+                         one settings.tres.pre-migration-* copy of the original, none
+                         added by a second boot
+    upgrade_newer_keys   same with tests\fixtures\upgrade_v3's settings.tres (end markers,
+                         keys from a newer version) staged with CRLF line endings and no
+                         final newline: loads normally, the newer keys are written back,
+                         the retired key is dropped
     upgrade_corrupt      settings.tres is garbage: kept byte-identical, one backup
                          copy, saves refused, config window warning
     upgrade_wrong_type   same with a valid Gradient resource
+    upgrade_truncated    same with the upgrade_v3 settings.tres cut off between two
+                         properties (loads in Godot, no end marker); also cuts a temp
+                         file in the middle of its lines (UPGRADE mid_line_cuts; the
+                         parse errors Godot logs for them are expected)
     stale_cache_dry_run  scratch copy with RSGoalUnlock/RSThanks removed from the
                          class cache: RSBoot's decision (RSO_BOOT_REPAIR_DRY_RUN=1)
 
@@ -37,7 +47,8 @@ param([string]$Godot = "", [string]$Case = "")
 
 $ErrorActionPreference = "Stop"
 
-$Cases = @("upgrade_preserve", "upgrade_turn_stream_off", "upgrade_corrupt","upgrade_wrong_type", "stale_cache_dry_run")
+$Cases = @("upgrade_preserve", "upgrade_turn_stream_off", "upgrade_newer_keys", "upgrade_corrupt", "upgrade_wrong_type",
+    "upgrade_truncated", "stale_cache_dry_run")
 if (-not $Godot -or -not (Test-Path -PathType Leaf $Godot) -or -not ($Cases -contains $Case)) {
     Write-Host "usage: tests\run_upgrade.ps1 GODOT CASE   (CASE: $($Cases -join ', '))"
     exit 2
@@ -51,6 +62,8 @@ if (Test-Path (Join-Path $Repo "nivek_relay.env")) {
 $Fixture = Join-Path $Repo "tests\fixtures\upgrade_v1"
 # upgrade_turn_stream_off: only its settings.tres differs (user files from upgrade_v1).
 $FixtureV2 = Join-Path $Repo "tests\fixtures\upgrade_v2"
+# upgrade_newer_keys / upgrade_truncated: only settings.tres differs.
+$FixtureV3 = Join-Path $Repo "tests\fixtures\upgrade_v3"
 $Scene = "res://tests/upgrade_check.tscn"
 $Timeout = if ($env:SMOKE_TIMEOUT) { [int]$env:SMOKE_TIMEOUT } else { 90 }
 $StripClasses = @("RSGoalUnlock", "RSThanks") # sorted, as RSBoot prints them
@@ -139,6 +152,49 @@ function Check-UserFiles {
     if (-not (Test-Path -LiteralPath (Join-Path $SettingsDir "settings.tres"))) { Fail "settings.tres was deleted" }
     if (Test-Path -LiteralPath (Join-Path $SettingsDir "settings.tmp.tres")) { Fail "settings.tmp.tres left behind" }
     if (Test-Path -LiteralPath (Join-Path $UserDir "settings.tres")) { Fail "a settings.tres was written to user://" }
+}
+
+function Pre-MigrationCopies {
+    @(Get-ChildItem -LiteralPath $SettingsDir -Filter "settings.tres.pre-migration-*" -File)
+}
+
+function Check-NoPreMigrationCopy {
+    $copies = Pre-MigrationCopies
+    if ($copies.Count -ne 0) { Fail "a pre-migration copy was written although no key was renamed" }
+}
+
+# Exactly one copy, with the staged settings.tres's bytes.
+function Check-OnePreMigrationCopy {
+    $copies = Pre-MigrationCopies
+    if ($copies.Count -ne 1) { Fail "expected 1 pre-migration copy, found $($copies.Count)" }
+    if ((Sha $copies[0].FullName) -ne $Before[(Join-Path $SettingsDir "settings.tres")]) { Fail "pre-migration copy bytes differ from the staged settings.tres" }
+}
+
+# Saved settings.tres: settings_file_begin right after the script line,
+# settings_file_end the last line (RSSettings.is_cut_off).
+function Check-EndMarkers {
+    $lines = [System.IO.File]::ReadAllLines((Join-Path $SettingsDir "settings.tres"))
+    $i = -1
+    for ($k = 0; $k -lt $lines.Count; $k++) { if ($lines[$k].StartsWith("script = ")) { $i = $k; break } }
+    if ($i -lt 0 -or $i + 1 -ge $lines.Count -or $lines[$i + 1] -ne "settings_file_begin = true") { Fail "saved settings.tres: settings_file_begin is not right after the script line" }
+    if ($lines[$lines.Count - 1] -ne "settings_file_end = true") { Fail "saved settings.tres does not end with settings_file_end = true" }
+}
+
+# Second boot on the data the first one left (nothing restaged):
+# upgrade_check.gd's "restart" case. Returns the exit code (124 on timeout).
+function Restart-Boot {
+    $env:RSO_UPGRADE_CASE = "restart"
+    $start = (Log-Lines).Count
+    $code = Invoke-Watchdog @("--headless", "--path", $Repo, $Scene) $Timeout
+    if ($code -eq 124) { return 124 }
+    $lines = Log-Lines | Select-Object -Skip $start
+    if (-not ($lines | Where-Object { $_.TrimEnd() -eq "UPGRADE_OK" })) { Fail "restart boot: UPGRADE_OK not found, godot exit code $code" }
+    if ($code -ne 0) { Fail "restart boot: UPGRADE_OK printed but godot exited $code" }
+    $errs = @($lines | Where-Object { $_ -match 'SCRIPT ERROR' })
+    if ($errs.Count -gt 0) { $errs | Select-Object -First 5 | ForEach-Object { Write-Host $_ }; Fail "SCRIPT ERROR in the restart boot" }
+    Check-UserFiles
+    if (-not (Get-Content -Raw -LiteralPath (Join-Path $SettingsDir "settings.tres")).Contains('effects_volume_percent = 37')) { Fail "settings.tres lost the Effects volume after the restart boot" }
+    return 0
 }
 
 function Boot-Case([string]$src, [string]$checkCase) {
@@ -243,30 +299,60 @@ try {
                         'discord_url = "https://discord.gg/fixtureUpgrade"', 'effects_volume_percent = 37')) {
                     if (-not $text.Contains($l)) { Fail "saved settings.tres lacks: $(($l -split ' =')[0])" }
                 }
+                Check-EndMarkers
+                # Pre-migration copy: one (with the staged bytes) for the renamed
+                # keys, none for upgrade_preserve.
+                if ($migrate) { Check-OnePreMigrationCopy } else { Check-NoPreMigrationCopy }
                 # Second boot on that data (nothing restaged): upgrade_check.gd's
-                # "restart" case, the saved values and the Effects volume loaded.
-                # upgrade_preserve only (as in run_upgrade.sh): "restart" compares
-                # against the upgrade_v1 fixture.
-                if (-not $migrate) {
-                    $env:RSO_UPGRADE_CASE = "restart"
-                    $start = (Log-Lines).Count
-                    $rc = Invoke-Watchdog @("--headless", "--path", $Repo, $Scene) $Timeout
-                    if ($rc -ne 124) {
-                        $lines = Log-Lines | Select-Object -Skip $start
-                        if (-not ($lines | Where-Object { $_.TrimEnd() -eq "UPGRADE_OK" })) { Fail "restart boot: UPGRADE_OK not found, godot exit code $rc" }
-                        if ($rc -ne 0) { Fail "restart boot: UPGRADE_OK printed but godot exited $rc" }
-                        $errs = @($lines | Where-Object { $_ -match 'SCRIPT ERROR' })
-                        if ($errs.Count -gt 0) { $errs | Select-Object -First 5 | ForEach-Object { Write-Host $_ }; Fail "SCRIPT ERROR in the restart boot" }
-                        Check-UserFiles
-                        if (-not (Get-Content -Raw -LiteralPath $f).Contains('effects_volume_percent = 37')) { Fail "settings.tres lost the Effects volume after the restart boot" }
-                    }
+                # "restart" case, the saved values and the Effects volume loaded;
+                # it migrates nothing and makes no new copy.
+                $rc = Restart-Boot
+                if ($rc -eq 0) {
+                    if ($migrate) { Check-OnePreMigrationCopy } else { Check-NoPreMigrationCopy }
                 }
             }
         }
-        { $_ -in @("upgrade_corrupt", "upgrade_wrong_type") } {
-            $src = if ($Case -eq "upgrade_corrupt") { "corrupt\settings_garbage.tres" } else { "corrupt\settings_not_rssettings.tres" }
-            $checkCase = if ($Case -eq "upgrade_corrupt") { "corrupt" } else { "wrong_type" }
-            $rc = Boot-Case (Join-Path $Fixture $src) $checkCase
+        "upgrade_newer_keys" {
+            # The upgrade_v3 file with CRLF line endings and no final newline.
+            $src = Join-Path $Work "upgrade_v3_crlf_no_final_newline.tres"
+            $v3 = [System.IO.File]::ReadAllText((Join-Path $FixtureV3 "data\settings.tres")).Replace("`r`n", "`n").TrimEnd("`n")
+            if (-not $v3.EndsWith("settings_file_end = true")) { Fail "the upgrade_v3 fixture does not end with the end marker" }
+            [System.IO.File]::WriteAllText($src, $v3.Replace("`n", "`r`n"))
+            $rc = Boot-Case $src "newer_keys"
+            if ($rc -eq 0) {
+                $f = Join-Path $SettingsDir "settings.tres"
+                if ((Sha $f) -eq $Before[$f]) { Fail "settings.tres was not rewritten" }
+                $text = Get-Content -Raw -LiteralPath $f
+                foreach ($l in @('client_id = "fixture-client-id-not-real"', 'client_secret = "fixture-client-secret-not-real"',
+                        'nivek_device_token = "fixture-device-token-not-real"', 'kevin_channel_extras = true', 'thanks_min_bits = 9',
+                        'newer_version_count = 12345', 'newer_version_list = Array[String](["one", "two, three"])')) {
+                    if (-not $text.Contains($l)) { Fail "saved settings.tres lacks: $(($l -split ' =')[0])" }
+                }
+                foreach ($k in @("newer_version_note", "newer_version_map")) {
+                    if ($text -notmatch "(?m)^$k = ") { Fail "saved settings.tres lacks: $k" }
+                }
+                if ($text -match '(?m)^max_messages_in_chat') { Fail "saved settings.tres still holds the retired key" }
+                Check-EndMarkers
+                Check-NoPreMigrationCopy
+                $rc = Restart-Boot
+                if ($rc -eq 0) {
+                    if (-not (Get-Content -Raw -LiteralPath $f).Contains('newer_version_count = 12345')) { Fail "settings.tres lost a newer key after the restart boot" }
+                    Check-NoPreMigrationCopy
+                }
+            }
+        }
+        { $_ -in @("upgrade_corrupt", "upgrade_wrong_type", "upgrade_truncated") } {
+            $src = switch ($Case) {
+                "upgrade_corrupt" { Join-Path $Fixture "corrupt\settings_garbage.tres" }
+                "upgrade_wrong_type" { Join-Path $Fixture "corrupt\settings_not_rssettings.tres" }
+                default { Join-Path $FixtureV3 "truncated\settings_truncated.tres" }
+            }
+            $checkCase = switch ($Case) { "upgrade_corrupt" { "corrupt" } "upgrade_wrong_type" { "wrong_type" } default { "truncated" } }
+            if ($Case -eq "upgrade_truncated") {
+                $t = [System.IO.File]::ReadAllText($src)
+                if (-not $t.Contains("settings_file_begin = true") -or $t.Contains("settings_file_end")) { Fail "the truncated fixture must hold the begin marker and not the end marker" }
+            }
+            $rc = Boot-Case $src $checkCase
             if ($rc -eq 0) {
                 $f = Join-Path $SettingsDir "settings.tres"
                 Check-Unchanged $f "settings.tres"
@@ -274,6 +360,8 @@ try {
                 if ($backups.Count -ne 1) { Fail "expected 1 backup copy, found $($backups.Count)" }
                 if ((Sha $backups[0].FullName) -ne $Before[$f]) { Fail "backup bytes differ from settings.tres" }
                 if (-not (Log-Lines | Where-Object { $_ -match '^UPGRADE saves_refused=[1-9][0-9]*$' })) { Fail "saves were not refused" }
+                if ($Case -eq "upgrade_truncated" -and -not (Log-Lines | Where-Object { $_ -match '^UPGRADE mid_line_cuts OK' })) { Fail "the mid-line cut check did not run or failed" }
+                Check-NoPreMigrationCopy
             }
         }
         "stale_cache_dry_run" {

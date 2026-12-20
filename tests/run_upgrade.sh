@@ -24,10 +24,27 @@
 #                         into turn_stream_off_power_up_enabled, the OBS fields keep
 #                         theirs, and the saved file holds the new key and neither
 #                         the old one nor the retired shut_down_stream_reward_enabled.
+#                         Exactly one settings.tres.pre-migration-* copy with the
+#                         fixture's bytes is kept, and the restart boot (as in
+#                         upgrade_preserve) makes no second one.
+#   upgrade_newer_keys    Same as upgrade_preserve with tests/fixtures/upgrade_v3's
+#                         settings.tres (the end markers, keys from a newer version,
+#                         a comment), staged with CRLF line endings and no final
+#                         newline: not taken for a cut-off file, the newer keys are
+#                         written back unchanged by every save, the retired key is
+#                         dropped, the saved file ends with settings_file_end; then
+#                         the restart boot.
 #   upgrade_corrupt       Same, but settings.tres is garbage text: it must stay
 #                         byte-identical, one backup copy with the same bytes must
 #                         exist, all saves are refused, the config window warns.
 #   upgrade_wrong_type    Same as upgrade_corrupt with a valid Gradient resource.
+#   upgrade_truncated     Same as upgrade_corrupt with the upgrade_v3 settings.tres
+#                         cut off between two properties (it still loads in Godot;
+#                         the missing end marker gives it away). Also cuts a
+#                         freshly saved temp file in the middle of its lines
+#                         (UPGRADE mid_line_cuts): each fails to load or loads as
+#                         cut off. Godot logs parse errors for those loads; they
+#                         are expected (only SCRIPT ERROR lines fail a boot).
 #   stale_cache_dry_run   Scratch copy of the checkout (no .git; its path has a space)
 #                         with RSGoalUnlock and RSThanks removed from
 #                         .godot/global_script_class_cache.cfg. RSBoot with
@@ -65,6 +82,8 @@ REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 FIXTURE="$REPO/tests/fixtures/upgrade_v1"
 # upgrade_turn_stream_off: only its settings.tres differs (user files from upgrade_v1).
 FIXTURE_V2="$REPO/tests/fixtures/upgrade_v2"
+# upgrade_newer_keys / upgrade_truncated: only settings.tres differs.
+FIXTURE_V3="$REPO/tests/fixtures/upgrade_v3"
 SCENE="res://tests/upgrade_check.tscn"
 TIMEOUT="${SMOKE_TIMEOUT:-90}"
 REPAIR_TIMEOUT="${UPGRADE_REPAIR_TIMEOUT:-300}"
@@ -77,7 +96,7 @@ STALE_CACHE_EXIT=3 # RSBoot.STALE_CACHE_EXIT
 
 usage() {
 	echo "usage: tests/run_upgrade.sh /path/to/godot CASE" >&2
-	echo "  CASE: upgrade_preserve upgrade_turn_stream_off upgrade_corrupt upgrade_wrong_type stale_cache_dry_run stale_cache_repair stale_cache_no_godot" >&2
+	echo "  CASE: upgrade_preserve upgrade_turn_stream_off upgrade_newer_keys upgrade_corrupt upgrade_wrong_type upgrade_truncated stale_cache_dry_run stale_cache_repair stale_cache_no_godot" >&2
 	exit 2
 }
 
@@ -85,7 +104,7 @@ GODOT_BIN="${1:-}"
 CASE="${2:-}"
 [[ -n "$GODOT_BIN" && -n "$CASE" ]] || usage
 case "$CASE" in
-	upgrade_preserve|upgrade_turn_stream_off|upgrade_corrupt|upgrade_wrong_type|stale_cache_dry_run|stale_cache_repair|stale_cache_no_godot) ;;
+	upgrade_preserve|upgrade_turn_stream_off|upgrade_newer_keys|upgrade_corrupt|upgrade_wrong_type|upgrade_truncated|stale_cache_dry_run|stale_cache_repair|stale_cache_no_godot) ;;
 	*) usage ;;
 esac
 if [[ "$GODOT_BIN" != */* || ! -f "$GODOT_BIN" || ! -x "$GODOT_BIN" ]]; then
@@ -286,6 +305,42 @@ check_settings_rewritten() {
 	echo "run_upgrade: settings.tres rewritten ($saves saves through tmp + rename) with the fixture values"
 }
 
+# pre_migration_copies: the settings.tres.pre-migration-* files in the data
+# folder, one per line (RSLoader.backup_settings_before_migration).
+pre_migration_copies() {
+	local f
+	for f in "$SETTINGS_DIR"/settings.tres.pre-migration-*; do
+		[[ -f "$f" ]] && echo "$f"
+	done
+	return 0
+}
+
+check_no_pre_migration_copy() {
+	[[ -z "$(pre_migration_copies)" ]] || fail "a pre-migration copy was written although no key was renamed"
+	echo "run_upgrade: no pre-migration copy (nothing migrated)"
+}
+
+# check_one_pre_migration_copy: exactly one copy, with the staged file's bytes.
+check_one_pre_migration_copy() {
+	local copies=()
+	mapfile -t copies < <(pre_migration_copies)
+	(( ${#copies[@]} == 1 )) || fail "expected 1 pre-migration copy, found ${#copies[@]}"
+	[[ "$(sha "${copies[0]}")" == "${BEFORE[$SETTINGS_DIR/settings.tres]}" ]] \
+		|| fail "pre-migration copy bytes differ from the staged settings.tres"
+	echo "run_upgrade: pre-migration copy $(basename "${copies[0]}") byte-identical to the staged file"
+}
+
+# The end markers of a saved file (RSSettings.is_cut_off): settings_file_begin
+# right after the script line, settings_file_end the last line.
+check_end_markers() {
+	local f="$SETTINGS_DIR/settings.tres"
+	grep -A1 -E '^script = ' "$f" | sed -n 2p | grep -qxF 'settings_file_begin = true' \
+		|| fail "saved settings.tres: settings_file_begin is not right after the script line"
+	[[ "$(tail -n 1 "$f")" == 'settings_file_end = true' ]] \
+		|| fail "saved settings.tres does not end with settings_file_end = true"
+	echo "run_upgrade: saved settings.tres starts with settings_file_begin and ends with settings_file_end"
+}
+
 # --- scratch copy ---------------------------------------------------------------
 
 CACHE_FILE="$SCRATCH/.godot/global_script_class_cache.cfg"
@@ -404,7 +459,10 @@ boot_case() {
 case_preserve() {
 	boot_case "$FIXTURE/data/settings.tres" preserve
 	check_settings_rewritten
+	check_end_markers
+	check_no_pre_migration_copy
 	restart_boot
+	check_no_pre_migration_copy
 }
 
 # restart_boot: a second boot on the data the preserve boot left (nothing
@@ -446,6 +504,40 @@ case_turn_stream_off() {
 	grep -q '^stream_blackout_bits_enabled' "$f" && fail "saved settings.tres still holds the old key"
 	grep -q '^shut_down_stream_reward_enabled' "$f" && fail "saved settings.tres still holds the retired reward key"
 	echo "run_upgrade: settings.tres migrated (new key written, old and retired keys dropped, OBS fields kept)"
+	check_end_markers
+	# The file as it was before the migration save is kept, once.
+	check_one_pre_migration_copy
+	# A second boot finds the new key only: nothing migrated, no new copy.
+	restart_boot
+	check_one_pre_migration_copy
+}
+
+# Keys from a newer version (upgrade_v3), staged with CRLF line endings and no
+# final newline (git keeps the repo copy LF): the file is complete, so it loads
+# normally; every save writes the newer keys back (upgrade_check.gd compares
+# their values) and drops the retired key.
+case_newer_keys() {
+	local src="$WORK/upgrade_v3_crlf_no_final_newline.tres" f="$SETTINGS_DIR/settings.tres" line
+	grep -qxF 'settings_file_end = true' "$FIXTURE_V3/data/settings.tres" || fail "the upgrade_v3 fixture lacks the end marker"
+	grep -qxF 'max_messages_in_chat = 42' "$FIXTURE_V3/data/settings.tres" || fail "the upgrade_v3 fixture lacks the retired key"
+	# CR before every LF, then the last line's CRLF removed.
+	sed 's/$/\r/' "$FIXTURE_V3/data/settings.tres" | head -c -2 > "$src" || fail "cannot write the CRLF copy"
+	[[ "$(tail -n 1 "$src")" == 'settings_file_end = true' ]] || fail "the staged copy does not end in the end marker without a newline"
+	(( $(grep -c $'\r$' "$src") == $(grep -c '' "$src") - 1 )) || fail "the staged copy is not CRLF throughout"
+	boot_case "$src" newer_keys
+	check_settings_rewritten
+	for line in 'newer_version_count = 12345' 'newer_version_list = Array[String](["one", "two, three"])'; do
+		grep -qxF "$line" "$f" || fail "saved settings.tres lacks: ${line%% =*}"
+	done
+	grep -q '^newer_version_note = ' "$f" || fail "saved settings.tres lacks: newer_version_note"
+	grep -q '^newer_version_map = ' "$f" || fail "saved settings.tres lacks: newer_version_map"
+	grep -q '^max_messages_in_chat' "$f" && fail "saved settings.tres still holds the retired key"
+	check_end_markers
+	check_no_pre_migration_copy
+	echo "run_upgrade: newer keys written back, retired key dropped"
+	restart_boot
+	grep -qxF 'newer_version_count = 12345' "$f" || fail "settings.tres lost a newer key after the restart boot"
+	check_no_pre_migration_copy
 }
 
 case_blocked() {
@@ -460,6 +552,19 @@ case_blocked() {
 	[[ "$(sha "${backups[0]}")" == "${BEFORE[$SETTINGS_DIR/settings.tres]}" ]] || fail "backup bytes differ from settings.tres"
 	echo "run_upgrade: backup $(basename "${backups[0]}") byte-identical"
 	grep -qE '^UPGRADE saves_refused=[1-9][0-9]*$' "$LOG" || fail "saves were not refused"
+	check_no_pre_migration_copy
+}
+
+# The upgrade_v3 file cut off between two properties: it has the begin marker
+# and lacks the end marker (and the credentials after the cut).
+case_truncated() {
+	local src="$FIXTURE_V3/truncated/settings_truncated.tres"
+	grep -qxF 'settings_file_begin = true' "$src" || fail "the truncated fixture lacks the begin marker"
+	grep -q 'settings_file_end' "$src" && fail "the truncated fixture holds the end marker"
+	cmp -s <(cat "$src") <(head -c "$(wc -c < "$src")" "$FIXTURE_V3/data/settings.tres") \
+		|| fail "the truncated fixture is not a prefix of upgrade_v3/data/settings.tres"
+	case_blocked "$src" truncated
+	grep -q '^UPGRADE mid_line_cuts OK' "$LOG" || fail "the mid-line cut check did not run or failed"
 }
 
 # check_decision ALL: checks the RSBoot decision line against the stripped
@@ -557,8 +662,10 @@ echo "run_upgrade: log=$LOG"
 case "$CASE" in
 	upgrade_preserve) case_preserve ;;
 	upgrade_turn_stream_off) case_turn_stream_off ;;
+	upgrade_newer_keys) case_newer_keys ;;
 	upgrade_corrupt) case_blocked "$FIXTURE/corrupt/settings_garbage.tres" corrupt ;;
 	upgrade_wrong_type) case_blocked "$FIXTURE/corrupt/settings_not_rssettings.tres" wrong_type ;;
+	upgrade_truncated) case_truncated ;;
 	stale_cache_dry_run) case_dry_run ;;
 	stale_cache_repair) case_repair 1 "$REPAIR_TIMEOUT" ;;
 	stale_cache_no_godot) case_repair 0 "$NO_GODOT_TIMEOUT" ;;

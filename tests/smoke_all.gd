@@ -630,6 +630,8 @@ func _run() -> void:
 	_test_settings_retired_max_messages()
 	_test_settings_retired_shut_down_stream_reward()
 	_test_settings_turn_stream_off_migration()
+	_test_settings_cut_off_detection()
+	_test_settings_unknown_keys_kept()
 	_test_settings_interactions_defaults()
 	_test_settings_share_diagnostics_default()
 	_test_diagnostics_endpoint()
@@ -1946,7 +1948,8 @@ func _test_settings_tmp_fallback() -> void:
 ## load_settings() picks between settings.tres and settings.tmp.tres (both in
 ## the smoke data dir): a main file that loads always wins over any tmp (same
 ## or newer mtime, or truncated but still loadable), and the tmp is used only
-## when the main file is missing or not an RSSettings. The tmp is marked by an unusual
+## when the main file is missing or not an RSSettings, and never when it was
+## cut off itself (RSSettings.is_cut_off). The tmp is marked by an unusual
 ## thanks_min_bits (a non-default value, so the saver writes it). The save-side
 ## rename retry (save_settings) is not covered: making the move fail on purpose
 ## behaves differently on Linux and Windows.
@@ -1984,16 +1987,19 @@ func _test_settings_tmp_fallback_only() -> void:
 	var full_text := FileAccess.get_file_as_string(tmp)
 	var cut: int = full_text.find("\nthanks_min_bits = %d" % MARK)
 	var truncated_written := false
+	var truncated_text := ""
 	if cut >= 0:
 		var line_end: int = full_text.find("\n", cut + 1)
+		truncated_text = full_text if line_end < 0 else full_text.substr(0, line_end + 1)
 		var f := FileAccess.open(tmp, FileAccess.WRITE)
 		if f != null:
-			f.store_string(full_text if line_end < 0 else full_text.substr(0, line_end + 1))
+			f.store_string(truncated_text)
 			f.close()
 			truncated_written = true
 	var trunc_loaded: Resource = ResourceLoader.load(tmp, "", ResourceLoader.CACHE_MODE_IGNORE)
+	# It loads, but RSSettings sees it was cut off (begin marker, no end marker).
 	var truncated_loads: bool = truncated_written and trunc_loaded is RSSettings \
-		and (trunc_loaded as RSSettings).thanks_min_bits == MARK
+		and (trunc_loaded as RSSettings).thanks_min_bits == MARK and (trunc_loaded as RSSettings).is_cut_off()
 	trunc_loaded = null
 	var truncated: String = pick.call()
 	# Main only -> main.
@@ -2006,6 +2012,11 @@ func _test_settings_tmp_fallback_only() -> void:
 	var cached: bool = ResourceLoader.has_cached(path)
 	var not_settings_written: bool = ResourceSaver.save(Gradient.new(), path) == OK
 	var main_not_settings: String = pick.call()
+	# Main unusable next to a cut-off tmp (RSSettings.is_cut_off) -> neither
+	# (null): a cut-off tmp is never used. Then the good tmp is saved back.
+	_write_test_file(tmp, truncated_text)
+	var main_not_settings_cut_tmp: String = pick.call()
+	tmp_saved = tmp_saved and ResourceSaver.save(copy, tmp) == OK
 	# Main missing -> tmp.
 	var main_removed: bool = DirAccess.remove_absolute(path) == OK
 	var tmp_only: String = pick.call()
@@ -2019,11 +2030,11 @@ func _test_settings_tmp_fallback_only() -> void:
 	var ok: bool = main_differs and main_saved and tmp_saved and tmp_is_newer and truncated_loads \
 		and not_settings_written and tmp_removed and main_removed \
 		and same == "main" and newer == "main" and truncated == "main" and main_only == "main" \
-		and main_not_settings == "tmp" and tmp_only == "tmp" and untouched and restored
+		and main_not_settings == "tmp" and main_not_settings_cut_tmp == "null" and tmp_only == "tmp" and untouched and restored
 	_report(NAME, ok,
-		"same_or_newer_tmp->%s(same_mtime=%s) newer_tmp->%s(newer=%s) truncated_tmp->%s(loads=%s) main_only->%s main_not_settings->%s(cached=%s) tmp_only->%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
+		"same_or_newer_tmp->%s(same_mtime=%s) newer_tmp->%s(newer=%s) truncated_tmp->%s(loads_as_cut_off=%s) main_only->%s main_not_settings->%s(cached=%s) main_not_settings_cut_off_tmp->%s tmp_only->%s saved=%s removed=%s untouched=%s restored=%s settings_in_smoke_dir=%s" % [
 		same, same_mtime, newer, tmp_is_newer, truncated, truncated_loads, main_only, main_not_settings, cached,
-		tmp_only, main_saved and tmp_saved, tmp_removed and main_removed, untouched, restored, in_smoke_dir])
+		main_not_settings_cut_tmp, tmp_only, main_saved and tmp_saved, tmp_removed and main_removed, untouched, restored, in_smoke_dir])
 
 
 ## An old settings.tres still holding the retired max_messages_in_chat (removed
@@ -2182,6 +2193,265 @@ func _test_settings_turn_stream_off_migration() -> void:
 	_report(NAME, migrated and kept and resaved and new_wins and none_ok and cleaned,
 		"legacy_true_loads_new_true=%s obs_kept_reward_ignored=%s saved_with_new_key_only=%s new_key_wins=%s no_key_loads_false=%s cleaned=%s" % [
 		migrated, kept, resaved, new_wins, none_ok, cleaned])
+
+
+## Cut-off detection (RSSettings.is_cut_off, #48). Godot's text loader accepts a
+## settings.tres cut off between properties or inside a key name, so every save
+## writes settings_file_begin (first) and settings_file_end (last). A file
+## ResourceSaver wrote loads as complete in every form a real file can take:
+## as saved, with CRLF line endings, without the final newline, both, with
+## "; comment" lines, with a key hand-added after the end marker. A file without
+## the begin marker (every older release, or a file an older release re-saved,
+## which drops both lines) is never called cut off, not even when it is cut
+## short itself. Every cut of the saved file after the begin marker that Godot
+## loads without logging an error loads as cut off, never as a complete file:
+## each line boundary up to the end marker's line (LF and CRLF), and inside the
+## key of each line from the one after the begin marker to the end marker's own
+## line (half the key, the whole key, the key and its space: Godot's parser
+## reads end of file before the "=" as the end of the section, no error). A cut
+## after the "=" (inside a value, a string, the end marker's "true") makes
+## Godot log a parse error, which this runner counts as a failure, so those
+## cuts are checked by upgrade_truncated instead (upgrade_check.gd
+## mid_line_cuts, tests/run_upgrade.sh), where engine errors are allowed.
+## Temp files in the smoke data dir, removed afterwards; RS.settings and
+## settings.tres are not touched. The boot paths are upgrade_truncated and
+## upgrade_newer_keys (tests/run_upgrade.sh).
+func _test_settings_cut_off_detection() -> void:
+	_begin()
+	const NAME := "settings_cut_off_detection"
+	const MARK_BITS := 4321
+	const MARK_ID := "smoke-cut-client-id-not-real"
+	var full_path := ProjectSettings.globalize_path("user://smoke_cut_off_full.tres")
+	var probe_path := ProjectSettings.globalize_path("user://smoke_cut_off_probe.tres")
+	if not (_in_smoke_dir(full_path) and _in_smoke_dir(probe_path)):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % full_path)
+		return
+	var src := RSSettings.new()
+	src.thanks_min_bits = MARK_BITS
+	src.kevin_channel_extras = true
+	src.cheer_reward_title = "Smoke Cut Cheer"
+	src.obs_websocket_port = 4466
+	src.client_id = MARK_ID
+	src.redirect_port = 7272
+	var saved: bool = ResourceSaver.save(src, full_path) == OK
+	var text := FileAccess.get_file_as_string(full_path) if saved else ""
+	var lines: PackedStringArray = text.split("\n")
+	var begin_i: int = lines.find("settings_file_begin = true")
+	var end_line := "%s = true" % RSSettings.FILE_END_KEY
+	var end_i: int = lines.find(end_line)
+	# What the saver wrote: the begin marker right after the script line, the
+	# end marker last, a final newline.
+	var shape_ok: bool = saved and text.ends_with("\n") and begin_i > 0 and end_i > begin_i \
+		and end_i == lines.size() - 2 and lines[begin_i - 1].begins_with("script = ")
+	if not shape_ok:
+		_remove_test_file(full_path)
+		_report(NAME, false, "saved=%s ends_with_newline=%s begin_line=%d end_line=%d lines=%d" % [
+			saved, text.ends_with("\n"), begin_i, end_i, lines.size()])
+		return
+	# "ok" (complete, src's values), "ok_partial" (not cut off, values missing),
+	# "cut_off", "unreadable" (did not load) or "other" (not an RSSettings).
+	var classify := func(t: String) -> String:
+		_write_test_file(probe_path, t)
+		var res: Resource = ResourceLoader.load(probe_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+		if res == null:
+			return "unreadable"
+		if not (res is RSSettings):
+			return "other"
+		var s := res as RSSettings
+		if s.is_cut_off():
+			return "cut_off"
+		return "ok" if s.thanks_min_bits == MARK_BITS and s.client_id == MARK_ID and s.redirect_port == 7272 else "ok_partial"
+	# The first k lines, each with its newline.
+	var head := func(src_lines: PackedStringArray, k: int) -> String:
+		return "\n".join(src_lines.slice(0, k)) + "\n"
+	var bad := PackedStringArray()
+
+	# Complete files in every form: "ok".
+	var crlf := text.replace("\n", "\r\n")
+	var complete := {
+		"as_saved": text,
+		"crlf": crlf,
+		"no_final_newline": text.trim_suffix("\n"),
+		"crlf_no_final_newline": crlf.trim_suffix("\r\n"),
+		"comments": text.replace("settings_file_begin = true\n", "settings_file_begin = true\n; a hand-written note\n") \
+			+ "; a note after the end marker",
+		"key_added_after_end": text + "debug_mode = true\n",
+	}
+	for variant: String in complete:
+		var got: String = classify.call(complete[variant])
+		if got != "ok":
+			bad.append("%s->%s" % [variant, got])
+	# Older formats (no markers): never cut off, complete or cut short.
+	var legacy_lines := lines.duplicate()
+	legacy_lines.remove_at(end_i)
+	legacy_lines.remove_at(begin_i)
+	var legacy_got: String = classify.call("\n".join(legacy_lines))
+	if legacy_got != "ok":
+		bad.append("legacy->%s" % legacy_got)
+	var legacy_got_crlf: String = classify.call("\n".join(legacy_lines).replace("\n", "\r\n").trim_suffix("\r\n"))
+	if legacy_got_crlf != "ok":
+		bad.append("legacy_crlf_no_final_newline->%s" % legacy_got_crlf)
+	for k in range(begin_i, legacy_lines.size() - 1):
+		var got: String = classify.call(head.call(legacy_lines, k))
+		if got != "ok" and got != "ok_partial":
+			bad.append("legacy_first_%d_lines->%s" % [k, got])
+	# Cut at each line boundary between the markers: loads, as cut off.
+	var cuts := 0
+	for k in range(begin_i + 1, end_i + 1):
+		var prefix: String = head.call(lines, k)
+		for form: String in ["lf", "crlf"]:
+			var got: String = classify.call(prefix if form == "lf" else prefix.replace("\n", "\r\n"))
+			cuts += 1
+			if got != "cut_off":
+				bad.append("first_%d_lines_%s->%s" % [k, form, got])
+	# Cut inside the key of each line from the one after the begin marker to
+	# the end marker's own line, before the "=" (half the key, the whole key,
+	# the key and the space after it): loads without an error, as cut off.
+	# Every line there must be a one-line "key = value" property (no value
+	# spans lines), so each cut is really inside a key.
+	var key_lines := 0
+	for k in range(begin_i + 1, end_i + 1):
+		var eq: int = lines[k].find(" = ")
+		var key: String = lines[k].substr(0, eq) if eq > 0 else ""
+		if not key.is_valid_identifier():
+			bad.append("line_%d_not_a_key_line" % k)
+			continue
+		key_lines += 1
+		var pieces := PackedStringArray([key, key + " "])
+		if key.length() > 1:
+			pieces.append(key.substr(0, int(key.length() * 0.5)))
+		for piece: String in pieces:
+			var got: String = classify.call(head.call(lines, k) + piece)
+			cuts += 1
+			if got != "cut_off":
+				bad.append("first_%d_lines_then_key_cut_%d_chars->%s" % [k, piece.length(), got])
+	_remove_test_file(full_path)
+	_remove_test_file(probe_path)
+	var cleaned: bool = not FileAccess.file_exists(full_path) and not FileAccess.file_exists(probe_path)
+	_report(NAME, bad.is_empty() and cleaned and cuts > 10 and key_lines == end_i - begin_i,
+		"wrong: [%s] cuts_checked=%d key_lines=%d of %d cleaned=%s" % [", ".join(bad), cuts, key_lines, end_i - begin_i, cleaned])
+
+
+## Keys a newer version wrote (RSSettings unknown keys, #48): an old-style
+## settings.tres (no markers) holding nine keys RSSettings doesn't declare, of
+## different types (a string with quotes, a backslash, a newline and non-ASCII
+## letters; a typed array; a nested dictionary; int; float; bool; Vector2;
+## PackedStringArray; StringName), plus the retired max_messages_in_chat and
+## the renamed Turn Stream Off key, loads with no error or warning logged on
+## the main thread, lists exactly the nine in file order (not the retired or
+## the renamed key), and a save writes each back with the same value (reloaded
+## from disk), before the end marker (the last line), drops the retired and the
+## renamed key (the new key holds its value); saving the reloaded file again
+## gives the same property lines. Temp files in the smoke data dir, removed
+## afterwards; RS.settings and settings.tres are not touched. The boot path is
+## upgrade_newer_keys (tests/run_upgrade.sh).
+func _test_settings_unknown_keys_kept() -> void:
+	_begin()
+	const NAME := "settings_unknown_keys_kept"
+	var path := ProjectSettings.globalize_path("user://smoke_unknown_keys.tres")
+	var resaved_path := ProjectSettings.globalize_path("user://smoke_unknown_keys_resaved.tres")
+	var resaved2_path := ProjectSettings.globalize_path("user://smoke_unknown_keys_resaved2.tres")
+	if not (_in_smoke_dir(path) and _in_smoke_dir(resaved_path) and _in_smoke_dir(resaved2_path)):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		return
+	# key -> value text, as a newer version could write them.
+	var newer := {
+		"newer_text": r'"quote \" backslash \\ newline\nsecond line ünï"',
+		"newer_list": 'Array[String](["a", "b, c"])',
+		"newer_map": '{"k": [1, 2.5, "x"], "nested": {"on": true}}',
+		"newer_int": "42",
+		"newer_float": "0.125",
+		"newer_flag": "false",
+		"newer_vec": "Vector2(3, 4)",
+		"newer_packed": 'PackedStringArray("x", "y")',
+		"newer_name": '&"smoke_name"',
+	}
+	var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
+		+ '[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]\n\n' \
+		+ '[resource]\nscript = ExtResource("1_rsset")\nthanks_min_bits = 55\nmax_messages_in_chat = 100\n'
+	for key: String in newer:
+		text += "%s = %s\n" % [key, newer[key]]
+	text += "stream_blackout_bits_enabled = true\nkevin_channel_extras = true\n"
+	_write_test_file(path, text)
+	var names := PackedStringArray(newer.keys())
+	var values_differ := func(s: RSSettings) -> PackedStringArray:
+		var out := PackedStringArray()
+		if s == null:
+			out.append("<not an RSSettings>")
+			return out
+		for key: String in newer:
+			if var_to_str(s.get(key)) != var_to_str(str_to_var(newer[key])):
+				out.append(key)
+		return out
+
+	_logger.take_all()
+	_logger.capture_all = true
+	var loaded := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	var load_ok: bool = loaded != null and logged.is_empty() and loaded.unknown_keys() == names \
+		and values_differ.call(loaded).is_empty() and ("newer_int" in loaded) \
+		and not ("max_messages_in_chat" in loaded) and loaded.thanks_min_bits == 55 and loaded.kevin_channel_extras \
+		and loaded.migrated_keys == PackedStringArray(["stream_blackout_bits_enabled"]) \
+		and loaded.turn_stream_off_power_up_enabled and not loaded.is_cut_off()
+	var save_ok := false
+	var again_ok := false
+	var stable := false
+	var detail := "<not saved>"
+	if loaded != null and ResourceSaver.save(loaded, resaved_path) == OK:
+		var saved_text := FileAccess.get_file_as_string(resaved_path)
+		var props := _tres_property_lines(saved_text)
+		var end_last: bool = not props.is_empty() and props[props.size() - 1] == "%s = true" % RSSettings.FILE_END_KEY
+		var in_order := true
+		var last_pos := -1
+		for key: String in newer:
+			var pos := saved_text.find("\n%s = " % key)
+			in_order = in_order and pos > last_pos
+			last_pos = pos
+		var dropped: bool = not saved_text.contains("max_messages_in_chat") and not saved_text.contains("stream_blackout_bits_enabled") \
+			and saved_text.contains("\nturn_stream_off_power_up_enabled = true\n")
+		var again := ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+		var again_differ: PackedStringArray = values_differ.call(again)
+		save_ok = end_last and in_order and dropped
+		again_ok = again != null and again_differ.is_empty() and again.unknown_keys() == names \
+			and not again.is_cut_off() and again.migrated_keys.is_empty() and again.thanks_min_bits == 55
+		if again != null and ResourceSaver.save(again, resaved2_path) == OK:
+			var p1 := props.duplicate()
+			var p2 := _tres_property_lines(FileAccess.get_file_as_string(resaved2_path))
+			# The script line names an ext_resource id the saver may pick anew.
+			p1.remove_at(0)
+			if not p2.is_empty():
+				p2.remove_at(0)
+			stable = p1 == p2
+		detail = "end_marker_last=%s newer_keys_in_order=%s retired_and_renamed_dropped=%s reloaded_differs=[%s]" % [
+			end_last, in_order, dropped, ", ".join(again_differ)]
+		again = null
+	var load_detail := "loaded=%s logged_on_load=%d%s unknown_keys=[%s] differs=[%s]" % [loaded != null, logged.size(),
+		"" if logged.is_empty() else " (first: %s)" % logged[0], ", ".join(loaded.unknown_keys()) if loaded != null else "",
+		", ".join(values_differ.call(loaded))]
+	loaded = null
+	for p: String in [path, resaved_path, resaved2_path]:
+		_remove_test_file(p)
+	var cleaned: bool = not FileAccess.file_exists(path) and not FileAccess.file_exists(resaved_path) \
+		and not FileAccess.file_exists(resaved2_path)
+	_report(NAME, load_ok and save_ok and again_ok and stable and cleaned,
+		"load_ok=%s (%s) save_ok=%s (%s) reload_ok=%s resave_same_lines=%s cleaned=%s" % [
+		load_ok, load_detail, save_ok, detail, again_ok, stable, cleaned])
+
+
+## Property lines of a .tres's [resource] section (blank lines and "; comments"
+## skipped, CR stripped).
+func _tres_property_lines(text: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var in_resource := false
+	for raw: String in text.split("\n"):
+		var line := raw.strip_edges()
+		if line.begins_with("["):
+			in_resource = line == "[resource]"
+			continue
+		if in_resource and not line.is_empty() and not line.begins_with(";"):
+			out.append(line)
+	return out
 
 
 ## Keys of `values` (except `skip`) whose value in `s` is not the one written.
