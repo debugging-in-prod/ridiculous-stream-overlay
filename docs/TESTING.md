@@ -702,174 +702,89 @@ data.
   from an unseen viewer adds no names to `RSDiagnostics.collect_names()`
   (the relay registers none). `startup_before_start` / `startup_after_start`
   also check the redemption consumers are unbound before Start and on
-  twitcher after it, and that the follow / sub / raid consumers and RSMain's
-  audience router are unbound before Start and wired after it
-  (`_audience_router_wired`).
-- `relay_audience`: follows, subs and raids through the nivek relay, the same
-  way as `relay_redemption` (alerts and "Names on screen" off for the check,
-  so nothing renders; `RSCustom.audience_alerted` counts handlers that went on
-  to their alert). `RS.audience_source(kind)` is twitcher for every kind with
-  no device token, the consumers are bound only to RS's router signals and
-  the router to both sources; with a dummy token and relay URL and a ready
-  frame confirming every audience subscription type it is the relay for all
-  three, with no rebind.
-  `follow`, `subscribe` and `raid` frames in nivek's exact payload shapes give
-  the same `RSTwitchEventData` fields as RSTwitcher builds from the matching
-  Twitch bodies (relay ids set), are alerted once and the sub and raid counted
-  once; the same events from Twitch EventSub meanwhile are dropped by the
-  router (`RS.audience_dropped`) and do nothing (no double firing). Gifts: a `sub_gift` (total 3) plus three `subscribe` with
-  `is_gift` true alert and count the three recipients only, as the Twitcher
-  path does; `sub_gifted` fires once with total / tier / cumulative total, an
-  anonymous `sub_gift` with empty user fields is accepted, and a `resub`
-  fires `resubscribed` (message, months) without an alert or a count. A
-  follow replayed before `ready` is dropped by the router; a sub flagged
-  `backfill` and a raid 600 s older than the newest relay event show nothing
-  (`audience_skipped` + 2; `audience_stale_reason` also checked directly),
-  the sub and raid are still counted once, and the cursor (memory and file)
-  passes each. The delivered ids again show nothing
-  (`RSCustom.audience_duplicates` + 4; the dropped replay's id is not in the
-  ledger) and count nothing
-  (`RSSummaryMng.audience_duplicates` + 3: follows aren't counted); they are
-  in the paid ledger (`"seen"` → `"audience"`), a fresh RSCustom on a copy
-  skips them, a ledger without `"audience"` and a summary without
-  `counted_audience_ids` load with none, and an empty id is never a
-  duplicate. Malformed frames (non-object payload, no viewer name, a nameless
-  non-anonymous `sub_gift`, `total` 0) are dropped (`audience_invalid`, no
-  signal), wrongly typed fields next to a name read safe defaults, and the
-  cursor passes every frame. With the token cleared it is back on twitcher
-  and Twitch follows / raids are alerted again; a relay frame then reaches no
-  consumer (dropped by the router).
-- `relay_audience_gating`: per-kind ownership of follows, subs and raids from
-  the ready frame's `enabled_subscription_types` (nivek PR #315), dummy token
-  and relay URL, no socket. Each scenario is an offline reconnect plus a ready
-  frame (`_relay_ready`), then every kind is sent from both sources (a live
-  relay frame with a fresh id and the same Twitch EventSub event); exactly one
-  copy is alerted and counted, from the expected owner (`RS.audience_source`,
-  `RS.audience_routed` / `audience_dropped`). Every type listed: relay owns
-  all three. Only `channel.raid` (a 403 on the follow / sub subscriptions):
-  raid relay, follow and sub Twitcher. No field (older nivek, dbbad0e), an
-  empty list, a string or junk entries: all Twitcher
-  (`parse_enabled_subscription_types` also checked directly).
-  `channel.follow`, `channel.raid` and `channel.subscribe` without gift and
-  message: sub Twitcher, follow and raid relay; subscribe + gift without
-  message is still Twitcher. Lifecycle: `enabled_subscription_types()` /
-  `has_subscription_type()` report the list; after `_on_closed`, after a
-  reconnect before `ready`, and with the relay unconfigured, everything is
-  Twitcher and the list is empty.
+  twitcher after it, and that the follow consumer and RSMain's follow router
+  are unbound before Start and wired after it, with subs and raids bound to
+  twitcher (`_follow_router_wired`).
+- `relay_follow`: follows through the nivek relay, the same way as
+  `relay_redemption` (alerts and "Names on screen" off for the check, so
+  nothing renders; `RSCustom.follow_alerted` counts follows that went on to
+  their alert). `RS.follow_source()` is twitcher with no device token,
+  `RSCustom.on_followed` is bound only to `RS.followed`, the router to both
+  sources, and subs and raids to twitcher; with a dummy token and relay URL
+  and a ready frame confirming every type it is the relay, with no rebind. A
+  `follow` frame in nivek's exact payload shape gives the same
+  `RSTwitchEventData` fields as RSTwitcher builds from the Twitch body (relay
+  ids set) and is alerted once; Twitcher's copy meanwhile pairs with it and
+  is dropped (`RS.follow_cross_dupes`). Relay `subscribe`, `sub_gift`,
+  `resub` and `raid` frames are skipped (`twitcher_only_skipped` + 4, nothing
+  emitted, alerted or counted, the cursor passes them), the relay has no sub,
+  raid, gift or resub signal, and Twitcher's sub and raid are counted once
+  while the relay is on. A follow replayed before `ready` is dropped by the
+  router; a follow flagged `backfill` and one 600 s older than the newest
+  relay event show nothing (`follow_skipped` + 2; `follow_stale_reason` also
+  checked directly), and the cursor (memory and file) passes each. The ids
+  again show nothing (`follow_duplicates` + 3; the dropped replay's id is not
+  in the ledger); they are in the paid ledger (`"seen"` → `"follow"`), a
+  fresh RSCustom on a copy skips them, a ledger without `"follow"` loads with
+  none, and an empty id is never a duplicate. Malformed frames (non-object
+  payload, no viewer name) are dropped (`follow_invalid`, no signal),
+  wrongly typed fields next to a name read safe defaults, and the cursor
+  passes every frame. With the token cleared it is back on twitcher and a
+  Twitch follow is alerted again; a relay follow is then dropped by the
+  router.
+- `relay_follow_gating`: ownership of follows from the ready frame's
+  `enabled_subscription_types` (nivek PR #315), dummy token and relay URL, no
+  socket. Each scenario is an offline reconnect plus a ready frame
+  (`_relay_ready`), then the follow is sent from both sources (a live relay
+  frame with a fresh id and the same Twitch EventSub event); it is alerted
+  once, from the expected owner (`RS.follow_source`, `RS.follow_routed`).
+  Every type listed: relay (relay sub and raid frames still skipped,
+  Twitcher's counted once). Only `channel.follow`: relay. Every type but
+  `channel.follow` (a 403 on it), no field (older nivek, dbbad0e), an empty
+  list, a string or junk entries: Twitcher
+  (`parse_enabled_subscription_types` also checked directly). Lifecycle:
+  `enabled_subscription_types()` reports the list sorted; after
+  `_on_closed`, after a reconnect before `ready`, and with the relay
+  unconfigured, follows are Twitcher's and the list is empty.
 - `relay_subscriptions_frame`: live
   `{"type":"subscriptions","enabled_subscription_types":[...]}` frames, dummy
-  token, no socket, relay ready with every type. Revoking `channel.follow` and
-  `channel.subscription.gift` puts follow and subscribe on Twitcher at once
-  (the next event of each kind from both sources is alerted and counted once
-  from Twitcher), raid stays relay, `enabled_subscription_types_changed` fires
-  once; every type again puts all three back on the relay. Neither frame moves
-  the seq, the cursor (memory and file), `_conn_seq`, `_newest_ts`, ready or
-  the held replay. The same set again is applied without a change signal; no
+  token, no socket, relay ready with every type. Revoking `channel.follow`
+  puts follows on Twitcher at once (the next follow from both sources is
+  alerted once from Twitcher), `enabled_subscription_types_changed` fires
+  once; every type again puts them back on the relay. Neither frame moves the
+  seq, the cursor (memory and file), `_conn_seq`, `_newest_ts`, ready or the
+  held replay. The same set again is applied without a change signal; no
   field or a string is ignored (`subscriptions_invalid`). Before `ready` a
-  frame is stored but Twitcher keeps everything; a ready frame without the
-  field keeps that set, one with the field replaces it.
-- `relay_audience_cross_dedupe`: cross-source dedupe around an ownership
-  switch (`RSMain._route_audience`). Twitcher's follow / sub / raid before
-  `ready`, then the relay's copies after `ready`: 3 alerts, sub and raid
-  counted once (`audience_cross_dupes` relay + 3). The relay's three, then a
-  `subscriptions` frame revoking every audience type and Twitcher's copies:
-  nothing more (`audience_cross_dupes` twitch + 3). Two follows from different
-  users and two gifted subs to the same viewer all fire and count, from the
-  relay as owner (Twitcher's copies then dropped) and from Twitcher as owner.
-  Two Twitcher gifts, then the relay takes over and sends three: two pair off,
-  the third fires (3 alerts, 3 subs). Twitcher's follow dropped while the
-  relay owned follows, then a revocation: Twitcher's copy shown at once
-  (`audience_handed_over`), the relay's late copy dropped; shown once, not
-  lost. `audience_dedupe_key` gives the same key for both payload shapes, with
-  login / name fallback. `_begin()` clears the dedupe memory
-  (`RS.clear_audience_dedupe`) so no check pairs with an earlier one's events.
-- `relay_audience_handover`: ownership handover (`RSMain._sync_audience_owners`,
-  `_hand_over_audience`). a) Twitcher's sub dropped while the relay owned subs,
-  then the relay closes: Twitcher's own copy (not replayed, no relay id) is
-  alerted and counted once at once; the relay's replayed copy in the pre-ready
-  backlog after the reconnect is dropped and uses up the entry. With no status
-  signal (reset only) the replayed copy's arrival hands the follow over first:
-  shown once, nothing refused by `RSCustom`. With the handover skipped on
-  purpose, the replayed copy rescues the stored Twitcher copy
-  (`audience_cross_rescued`): alerted, not refused, counted once. b)
-  Twitcher's sub and follow dropped while the relay owned them, then a
-  `subscriptions` frame revokes both and the relay never sends its copies:
-  both shown at once, the sub counted once; enabling and revoking again shows
-  nothing more, and the relay's late live copies are dropped. c) A pre-ready
-  replayed relay sub 30 s old (over `AUDIENCE_HISTORY_MAX_AGE_S`) that pairs
-  with nothing is gone once ready (before it, it may sit provisionally); a
-  different, new sub with the same key, with both
-  its copies (Twitcher first or relay first while the relay owns, or Twitcher
-  as owner before ready and the relay's copy after), is shown and counted
-  once, and with Twitcher first its copy is not passed on before the relay's
-  (it did not pair with the old replayed sub). d) A pre-ready replayed relay
-  sub 2 s old is kept as a history entry, ready hands nothing over, then
-  Twitcher's copy arrives and the relay sends no new copy: Twitcher's copy
-  shown and counted exactly once (`audience_history_delivered`), and only that
-  copy left remembered (as delivered, `via_history`). The relay's live copy of
-  a different same-key sub after ready doesn't pair with the history entry
-  (shown once, the entry stays). A history entry whose `relay_ts` is moved
-  11 s back expires, and Twitcher's copy then pairs with nothing. e) A fresh
-  backlog sub A kept as history, ready, then a different live sub B with the
-  same key, in both orders: Twitcher's copy of B first (it uses up A's entry
-  and is shown; the relay's live B pairs with it, is dropped and puts A's
-  entry back) or the relay's live B first (shown; Twitcher's B pairs with it,
-  not with A's older entry). Then Twitcher's delayed copy of A is shown, and
-  sending it again shows nothing: each sub alerted and counted once. A
-  Twitcher copy shown through a history entry stops pairing after 11 s, so the
-  relay's live copy of a later sub is shown. With Twitcher's copy already
-  shown through A's entry and then B's copies: Twitcher's A, Twitcher's B
-  (waits), the relay's live B (pairs with the waiting copy, shown; A's entry
-  not put back); Twitcher's A, the relay's live B (dropped, A's entry put back
-  dated to B so it outlives A's own 10 s), Twitcher's B (shown through it);
-  Twitcher's B, Twitcher's delayed A (waits), the relay's live B (shown). Each
-  sub alerted and counted once, and Twitcher's copy once more shows nothing.
-  f) Clock skew, via the ready
-  frame's `ts`: with the PC clock 30 s fast a backlog sub 2 s old on nivek's
-  clock is kept and Twitcher's copy shown once; with it 30 s slow a backlog
-  sub 20 s old (in the PC's future) expires once ready arrives and Twitcher's
-  copy is not shown.
-- `relay_audience_history_restore`: history entries across a reconnect and
-  before ready (`RSMain._restore_audience_history`,
-  `_pair_audience_history_on_handover`). A fresh backlog event A kept as
-  history, ready, Twitcher's A shown through it; the relay closes and
-  reconnects, a different same-key event B comes back in the new backlog
-  (dropped, A's entry put back), ready, Twitcher's B: shown (2 alerts, 2
-  counts, for subscribe, raid and follow), and Twitcher's copy once more shows
-  nothing. The same with Twitcher's B before the next ready, then a later
-  same-key sub C: 3 alerts, 3 counts, no history entry left. A relay copy of B
-  flagged as backfill after ready (the relay owns subs) puts A's entry back
-  too, and Twitcher's B is shown. A backlog sub A, Twitcher's A while
-  Twitcher still owns subs, ready (the two pair off, only a `via_history`
-  copy left), 11 s pass, then a later same-key sub C from both sources in
-  either order: C shown once. A backlog sub A 8 s old, Twitcher's copy of a
-  same-key sub B before ready (shown), ready (the two pair off), Twitcher's B
-  aged 13 s past its arrival but 5 s past ready, the relay's live B: dropped
-  (A's entry put back), then Twitcher's A shown: 2 alerts, 2 counts. A
-  backlog sub A 8 s old, Twitcher's A before ready (shown), 3 s pass (A's
-  entry now past 10 s), ready: they still pair off (A was 8 s old when
-  Twitcher's copy came), then a later same-key sub C from both sources in
-  either order: A once and C once, 2 alerts, 2 counts. And the 10 s limit
-  kept: a backlog sub A 8 s old, 3 s pass, Twitcher's copy of a same-key sub
-  B before ready: no pairing at ready, the relay's live B dropped, a later C
-  shown once: 2 alerts, 2 counts.
-- `relay_audience_history_candidates`: a Twitcher copy shown before ready
-  lists every same-key history entry as a candidate
-  (`RSMain._link_audience_history`), and the handover pairs it with the
-  oldest one that was at most 10 s old when it arrived
-  (`_pair_audience_history_on_handover`). Table-driven, subscribe only; each
-  case runs its steps (relay copy, Twitcher copy, ready, close, reconnect,
-  time passing), checks the router's state at marked points, then wants
-  alerts = counts = events passed on, nothing skipped, and Twitcher's copy
-  once more shows nothing. Cases (most in both orders of a later sub C,
-  relay's copy first / Twitcher's first): two backlog subs with the older too
-  old when Twitcher's copy came and ready late (2); both fresh, ready late
-  (2); two Twitcher copies, ready late, the relay's live B, C (3); three
-  backlog subs, two too old (2); Twitcher's linked copy removed before ready
-  by another replayed copy, then Twitcher's B, ready late (3), the same with
-  Twitcher's B first (3), with ready at once (3) and with a reconnect before
-  ready (3); the late-ready pairing, then a reconnect with C in the new
-  backlog (2), and with Twitcher's C before a second late ready, then D (3).
+  frame is stored but Twitcher keeps follows; a ready frame without the field
+  keeps that set, one with the field replaces it.
+- `relay_follow_handover`: cross-source pairing and handover of follows
+  (`RSMain._route_follow`, `_sync_follow_owner`, `_hand_over_follows`); every
+  scenario shows the follow exactly once (captured from `RS.followed`) and no
+  relay copy is refused by `RSCustom`. Twitcher's copy before `ready`, the
+  relay's after: relay copy dropped (`follow_cross_dupes`). The relay's copy,
+  a revocation, Twitcher's copy: Twitcher's dropped. Two different follows
+  from the relay as owner (Twitcher's copies dropped) and two follows by one
+  user from Twitcher as owner all fire. The relay's pre-ready backlog copy,
+  `ready`, then Twitcher's copy: shown as Twitcher's (`follow_rescued`).
+  Twitcher's copy before `ready` and the relay's backlog copy, either order:
+  once. Twitcher's copy dropped while the relay owned follows, then the relay
+  closes (shown at once, `follow_handed_over`; its replayed copy after the
+  reconnect dropped), or a revocation with the relay never sending its copy
+  (shown at once; enabling and revoking again shows nothing more; the late
+  relay copy dropped), or a reset without a signal (the replayed copy's
+  arrival hands over first), or the handover skipped on purpose (the
+  replayed copy rescues Twitcher's stored copy). The relay's live copy
+  dropped while `channel.follow` was missing, then a `subscriptions` frame
+  adds it: the relay's copy shown, Twitcher's later copy dropped. `_begin()`
+  clears the dedupe memory (`RS.clear_follow_dedupe`) so no check pairs with
+  an earlier one's events.
+- `relay_follow_key`: follows keyed by Twitch's `followed_at`
+  (`RSMain.follow_dedupe_key`). Two follows by one user (different
+  `followed_at`): the relay's first one in the backlog, `ready`, the relay's
+  live second one, then Twitcher's copies of both: passed on second, first.
+  One follow from both sources: shown once, nothing left remembered. Keys are
+  the same for both payload shapes; empty, blank or missing `followed_at`
+  gives `follow:<user>`; login / name fallback; `""` when nobody is named.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary

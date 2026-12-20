@@ -330,14 +330,14 @@ func _activate_overlay() -> void:
 
 # Everything that receives events or opens a connection, started once when the
 # user starts the overlay (never at launch). Same order as the old boot path:
-# Twitch, then the relay before the cheer, redemption and follow / sub / raid
-# consumers (custom, summary_mng) bind, so cheer_source() / redemption_source()
-# resolve to it when it is configured. Follows, subs and raids go through the
-# audience router (wired here, before the consumers bind to its signals).
+# Twitch, then the relay before the cheer, redemption and follow consumers
+# (custom, summary_mng) bind, so cheer_source() / redemption_source() resolve
+# to it when it is configured. Follows go through the follow router (wired
+# here, before RSCustom binds to RS.followed).
 func _start_sources() -> void:
 	twitcher.start()
 	nivek_relay.start()
-	_wire_audience_router()
+	_wire_follow_router()
 	custom.start()
 	slots.start()
 	roulette.start()
@@ -503,666 +503,236 @@ func redemption_source() -> Object:
 	return twitcher
 
 
-## Follows, subs and incoming raids, routed per kind ("follow", "subscribe",
-## "raid"): the nivek relay when it owns the kind right now, otherwise
-## Twitcher. The relay owns a kind only while it is configured, connected and
-## caught up ("ready"), and nivek's latest enabled_subscription_types (ready frame,
-## or a live `subscriptions` frame that added or revoked types) confirms every
-## EventSub type the kind needs
-## (RSNivekRelay.handles_audience_kind; subscribe needs channel.subscribe,
-## channel.subscription.gift and channel.subscription.message). An older
-## nivek without the field, a scope nivek lacks (403 on subscription
-## creation), the relay down, or before ready: Twitcher. Unknown kind: twitcher.
-func audience_source(kind: String) -> Object:
-	if nivek_relay != null and nivek_relay.handles_audience_kind(kind):
+## Follows: the nivek relay when it owns them right now, otherwise Twitcher.
+## The relay owns follows only while it is configured, connected and caught up
+## ("ready"), and nivek's latest enabled_subscription_types (ready frame, or a
+## live `subscriptions` frame that added or revoked types) lists
+## channel.follow (RSNivekRelay.handles_follows). An older nivek without the
+## field, a scope nivek lacks (403 on subscription creation), the relay down,
+## or before ready: Twitcher. Subs, gift subs, resubs and raids always come
+## from Twitcher (RSTwitcher.subscribed / raided; the relay skips its copies).
+func follow_source() -> Object:
+	if nivek_relay != null and nivek_relay.handles_follows():
 		return nivek_relay
 	return twitcher
 
 
-## Follows, subs and raids from whichever source owns the kind at the moment
-## the event arrives (audience_source(kind)), each event once. RSCustom (alerts)
-## and RSSummaryMng (counts) bind here, never to RSTwitcher or RSNivekRelay
-## directly. Both sources stay wired (_wire_audience_router), and the copy from
-## the other source is dropped (audience_dropped), so a relay coming up or going
-## down mid-stream needs no rebind. Around an ownership switch both sources can
-## deliver the same event as owner (Twitcher before ready, the relay's flush
-## right after; or the reverse on a revocation); the cross-source dedupe in
-## _route_audience drops the second copy (audience_cross_dupes), so nothing is
-## shown or counted twice. A copy dropped because the other source owned the
-## kind is passed on when the kind moves to its source within the dedupe window
-## and the other source never delivered it (_hand_over_audience), so a switch
-## loses nothing either.
-signal audience_followed(data: RSTwitchEventData)
-signal audience_subscribed(data: RSTwitchEventData)
-signal audience_raided(data: RSTwitchEventData)
+## Follows from whichever source owns them when the event arrives
+## (follow_source()), each follow once. RSCustom binds here, never to
+## RSTwitcher.followed or RSNivekRelay.followed directly. Both sources stay
+## wired (_wire_follow_router) and the other source's copy is dropped
+## (follow_dropped), so the relay coming up or going down mid-stream needs no
+## rebind. Around an ownership switch both sources can deliver the same
+## follow; _route_follow pairs the two copies (follow_dedupe_key) so it is
+## shown once and not lost.
+signal followed(data: RSTwitchEventData)
 
-## Audience events passed on, per source (read by the smoke test).
-var audience_routed := {"twitch": 0, "relay": 0}
-## Audience events dropped because the other source owned their kind.
-var audience_dropped := {"twitch": 0, "relay": 0}
-## Audience events dropped because the other source already delivered the
-## same event (cross-source dedupe, _route_audience), per source of the copy
-## that was dropped (read by the smoke test).
-var audience_cross_dupes := {"twitch": 0, "relay": 0}
-## Audience events passed on from the non-owner because the other source's copy
-## had been dropped as non-owner and ownership moved without a handover
-## (_route_audience; a safety net, _hand_over_audience normally runs first).
-## Keyed by the source of the copy that arrived; the copy passed on is always
-## Twitcher's when there is one.
-var audience_cross_rescued := {"twitch": 0, "relay": 0}
-## Copies dropped while the other source owned their kind, passed on when the
-## kind moved to their source within the dedupe window (_hand_over_audience),
-## per source of the copy passed on (read by the smoke test).
-var audience_handed_over := {"twitch": 0, "relay": 0}
-## Twitcher copies passed on, while the relay owned their kind, because they
-## paired with the relay's replayed copy of the same event (a history entry,
-## _route_audience): the relay sent that event only in its pre-ready backlog
-## and will not send it again (read by the smoke test).
-var audience_history_delivered := 0
+## Follows passed on, per source of the copy passed on (read by the smoke test).
+var follow_routed := {"twitch": 0, "relay": 0}
+## Follows dropped because the other source owned follows, per source.
+var follow_dropped := {"twitch": 0, "relay": 0}
+## Follows dropped because the other source already passed the same follow on
+## (cross-source dedupe), per source of the copy that was dropped.
+var follow_cross_dupes := {"twitch": 0, "relay": 0}
+## Follows passed on from the non-owner because the other source's copy of the
+## same follow had been dropped and never passed on (the relay's replayed
+## backlog, or ownership moved without a handover), per source of the copy
+## passed on.
+var follow_rescued := {"twitch": 0, "relay": 0}
+## Copies dropped while the other source owned follows, passed on when follows
+## moved to their source (_hand_over_follows), per source.
+var follow_handed_over := {"twitch": 0, "relay": 0}
 
-## How long one source's copy of a follow / sub / raid can pair with the other
-## source's copy (cross-source dedupe). nivek flushes what arrived during the
-## replay right after "ready", and Twitcher's copy of the same event is seconds
-## apart, so 60 s is ample without holding anything long.
-const AUDIENCE_DEDUPE_WINDOW_MS := 60_000
-## Cap on remembered events (a follow-bot wave): oldest dropped first.
-const AUDIENCE_DEDUPE_MAX := 512
-## How old (event age, from its relay_ts) a dropped replayed relay copy may be
-## and still be kept as a history entry (_remember_audience_history). Short, so
-## an old backlog event can't pair with a later, different event that has the
-## same key: Twitcher's copy of an event the relay missed while disconnected
-## arrives within seconds of it happening.
-const AUDIENCE_HISTORY_MAX_AGE_S := 10.0
-# Recent audience events not yet paired with the other source's copy, oldest
-# first: {kind: String, key: String, src: "twitch" / "relay", t: int (ticks
-# ms, arrival), delivered: bool (passed on, or false: dropped because the other
-# source owned the kind), data: RSTwitchEventData (the copy itself, passed on
-# by a handover or a rescue)}. Undelivered entries are only ever from the
-# current non-owner of their kind: a handover delivers them when that changes.
-# History entries (history: true, src "relay", delivered false, data null,
-# relay_ts: float, base_age_s: float, hid: int, unique) are the relay's dropped
-# replayed copies: only a non-owner Twitcher copy pairs with one, a handover
-# never passes one on, and each expires AUDIENCE_HISTORY_MAX_AGE_S after the
-# event happened (_audience_history_age_s), except while linked: listed in
-# the candidates (Array of hid) of a Twitcher copy shown as owner before ready
-# that is still remembered (_link_audience_history, _audience_linked_hids). A
-# link is never stored on the history entry itself, so a Twitcher copy that is
-# removed (paired with another relay copy, or out of the window) unlinks its
-# candidates at once. A Twitcher copy passed on through a history entry
-# is remembered as delivered with via_history: Dictionary (the history entry it
-# used up, put back, dated to the relay's copy, if a relay copy of the same key
-# pairs with it, see _route_audience; a Twitcher copy shown as owner gets one
-# when the kind moves to the relay, _pair_audience_history_on_handover) and
-# via_t: int (ticks ms when it got via_history: its arrival, or the handover),
-# and expires AUDIENCE_HISTORY_MAX_AGE_S after via_t.
-var _audience_recent: Array[Dictionary] = []
-# The owner ("twitch" / "relay") of each audience kind as the router last saw
-# it (_sync_audience_owners); a change hands the kind over.
-var _audience_owner_seen := {}
-# Next history entry id (hid; see _audience_recent).
-var _audience_hid_next := 0
+## How long one source's copy of a follow can pair with the other source's
+## copy. nivek flushes what arrived during the replay right after "ready", and
+## Twitcher's copy of the same follow is seconds apart, so 60 s is ample.
+const FOLLOW_DEDUPE_WINDOW_MS := 60_000
+## Cap on remembered follows (a follow-bot wave): oldest dropped first.
+const FOLLOW_DEDUPE_MAX := 512
+# Recent follows not yet paired with the other source's copy, oldest first:
+# {key: String, src: "twitch" / "relay", t: int (ticks ms, arrival),
+# delivered: bool (passed on, or false: dropped), data: RSTwitchEventData,
+# backlog: bool (a replayed relay copy: never handed over)}.
+var _follow_recent: Array[Dictionary] = []
+# The owner ("twitch" / "relay") of follows as the router last saw it
+# (_sync_follow_owner); "" before the first look. A change hands follows over.
+var _follow_owner_seen := ""
 
 
-# Connects both sources' followed / subscribed / raided to the router, once
-# (idempotent). Called from _start_sources, never at launch.
-func _wire_audience_router() -> void:
-	var pairs: Array = [
-		[twitcher, &"followed", _on_twitch_followed], [twitcher, &"subscribed", _on_twitch_subscribed],
-		[twitcher, &"raided", _on_twitch_raided],
-		[nivek_relay, &"followed", _on_relay_followed], [nivek_relay, &"subscribed", _on_relay_subscribed],
-		[nivek_relay, &"raided", _on_relay_raided],
-	]
-	for pair: Array in pairs:
-		var source: Object = pair[0]
-		if source != null and not source.is_connected(pair[1], pair[2]):
-			source.connect(pair[1], pair[2])
-	# Ownership moves when the relay connects, closes, gets ready or a
-	# `subscriptions` frame changes the set: hand the kind over right then
-	# (_route_audience also checks before every event, for a change that came
-	# without a signal, e.g. the device token cleared in settings).
+# Connects both sources' followed to the router, once (idempotent). Called
+# from _start_sources, never at launch.
+func _wire_follow_router() -> void:
+	if twitcher != null and not twitcher.followed.is_connected(_on_twitch_followed):
+		twitcher.followed.connect(_on_twitch_followed)
 	if nivek_relay != null:
-		if not nivek_relay.status_changed.is_connected(_sync_audience_owners):
-			nivek_relay.status_changed.connect(_sync_audience_owners)
+		if not nivek_relay.followed.is_connected(_on_relay_followed):
+			nivek_relay.followed.connect(_on_relay_followed)
+		# Ownership moves when the relay connects, closes, gets ready or a
+		# `subscriptions` frame changes the set: hand follows over right then
+		# (_route_follow also checks before every follow, for a change that
+		# came without a signal, e.g. the device token cleared in settings).
+		if not nivek_relay.status_changed.is_connected(_sync_follow_owner):
+			nivek_relay.status_changed.connect(_sync_follow_owner)
 		if not nivek_relay.enabled_subscription_types_changed.is_connected(_on_relay_subscription_types_changed):
 			nivek_relay.enabled_subscription_types_changed.connect(_on_relay_subscription_types_changed)
-	_sync_audience_owners()
+	_sync_follow_owner()
 
 
 func _on_relay_subscription_types_changed(_types: PackedStringArray) -> void:
-	_sync_audience_owners()
+	_sync_follow_owner()
 
 
 func _on_twitch_followed(data: RSTwitchEventData) -> void:
-	_route_audience("follow", data, twitcher)
-func _on_twitch_subscribed(data: RSTwitchEventData) -> void:
-	_route_audience("subscribe", data, twitcher)
-func _on_twitch_raided(data: RSTwitchEventData) -> void:
-	_route_audience("raid", data, twitcher)
+	_route_follow(data, twitcher)
+
+
 func _on_relay_followed(data: RSTwitchEventData) -> void:
-	_route_audience("follow", data, nivek_relay)
-func _on_relay_subscribed(data: RSTwitchEventData) -> void:
-	_route_audience("subscribe", data, nivek_relay)
-func _on_relay_raided(data: RSTwitchEventData) -> void:
-	_route_audience("raid", data, nivek_relay)
+	_route_follow(data, nivek_relay)
 
 
-# Passes `data` on only when `source` owns `kind` right now and the other
-# source has not already delivered the same event. The relay's replayed
-# backlog arrives before "ready", so it is always dropped: Twitcher owned the
-# kind then (and delivered live what happened while the relay was down); the
-# relay's cursor still moves past it. Debug log only (a follow-bot wave would
-# flood info), no names.
+# Passes `data` on only when `source` owns follows right now and the other
+# source has not already passed the same follow on. Debug log only (a
+# follow-bot wave would flood info), no names.
 #
 # Cross-source dedupe (Twitcher copies carry no relay_event_id, so the id
-# dedupe in RSCustom / RSSummaryMng can't see them): every copy pairs with at
-# most one unpaired copy of the same event (audience_dedupe_key) from the
-# OTHER source seen in the last AUDIENCE_DEDUPE_WINDOW_MS, and that entry is
-# used up. If the paired copy was delivered, this one is dropped
-# (audience_cross_dupes). Otherwise the usual ownership rule decides. A copy
-# that pairs with nothing is remembered, with its data: a dropped one is
-# passed on later if its kind moves to its source inside the window
-# (_hand_over_audience, e.g. Twitcher's copy dropped while the relay owned the
-# kind, then a revocation or the relay closing before it sent its copy).
-# Copies from the same source never pair, so two real events with the same key
-# (two gifted subs to the same viewer, the same raider twice) both go through,
-# and each copy from one source can cancel only one copy from the other.
-#
-# A replayed relay copy (pre-ready backlog, or flagged replay/backfill by
-# nivek) is history: dropped (not the owner, or refused by RSCustom anyway), it
-# may still cancel one copy Twitcher delivered. One that pairs with nothing is
-# kept as a history entry only while the event is at most
-# AUDIENCE_HISTORY_MAX_AGE_S old (by its relay_ts; older or untimestamped:
-# not kept). Only a Twitcher copy that arrives while the relay owns the kind
-# pairs with it, and that Twitcher copy is passed on
-# (audience_history_delivered): the relay sent the event only in its backlog,
-# while Twitcher owned the kind, and won't send it again, so without this the
-# event would be lost once ready moved the kind to the relay. A history entry
-# never pairs with another relay copy, a Twitcher copy delivered as owner
-# never takes one, and a handover never passes one on. The age limit keeps an
-# old backlog event from pairing with a later, different event that has the
-# same key. A Twitcher copy matching both a remembered relay copy and a history
-# entry pairs with the remembered relay copy (_take_audience_pair): that is the
-# relay's live copy of the same live event, while the history entry is an
-# older event that only shares the key.
-#
-# A Twitcher copy passed on through a history entry is remembered as delivered
-# (via_history), so the relay's copy of the same event pairs with it and is
-# dropped. The key can't tell whether that Twitcher copy was the backlog
-# event A or a later same-key event B (two gifted subs to the same viewer), so
-# the relay's copy of B is handled by counting copies, not by guessing:
-# - Another Twitcher copy with the key is waiting (dropped as non-owner, not
-#   yet paired): Twitcher has then sent a copy of both A and B, one of them
-#   shown through the history entry, so the relay's live copy pairs with the
-#   waiting one and is shown (_take_audience_pair prefers it over the
-#   via_history entry). Nothing is owed any more.
-# - None waiting: the relay's copy is dropped against the via_history entry,
-#   which stood for one of A and B, and exactly one Twitcher copy (the other
-#   one) is still owed. The history entry is put back for it
-#   (_restore_audience_history), dated to the relay's copy, since the owed
-#   copy may be B's own, seconds behind the relay's, and A's original age
-#   limit could run out first. That Twitcher copy is then shown through it.
-#   This holds for any relay copy that pairs with a via_history entry: live
-#   or replayed (B happened while the relay was down again and comes back in
-#   the next backlog), and whether or not the relay owns the kind then (a
-#   replayed copy before ready never does). Without it, Twitcher's copy of B
-#   arriving after the next ready would pair with nothing and be lost.
-# A history entry and a Twitcher copy shown as owner (before ready, Twitcher's
-# copy arriving after the relay's replayed one) can't pair when they meet: the
-# entry's age is judged on nivek's clock only once ready arrives. The Twitcher
-# copy records every history entry of its key then present as a candidate
-# (_link_audience_history), which keeps those entries past their age limit
-# while that copy is remembered and the kind has not moved to the relay. At
-# that handover (_pair_audience_history_on_handover) each such copy, oldest
-# first, pairs with its oldest candidate still there whose event was at most
-# AUDIENCE_HISTORY_MAX_AGE_S old when the Twitcher copy arrived, however late
-# ready came: the Twitcher copy is remembered as shown through that entry
-# (via_history, via_t = the handover) and the entry is used up, exactly as if
-# it had arrived after ready. Left apart, the Twitcher copy (60 s) outlives
-# the entry (10 s) and the relay's live copy of a later same-key event would
-# be dropped against it while Twitcher's copy of that event, finding no entry,
-# is lost. Every candidate, not just the oldest: with two same-key backlog
-# entries the older one may already have been too old when the Twitcher copy
-# came, and the younger must then still be there to pair. Candidates are
-# recorded whether or not another Twitcher copy lists them too (the handover
-# uses each entry once), so a copy removed before ready (paired with another
-# replayed relay copy) leaves its entries to the Twitcher copies after it.
-# No candidate young enough: they were different events and the entries are
-# dropped as usual.
-# A via_history entry expires AUDIENCE_HISTORY_MAX_AGE_S after it got
-# via_history (via_t: its arrival, or the handover that paired it): the
-# relay's live copy is seconds behind Twitcher's, or, for a copy Twitcher sent
-# before ready, seconds behind ready (nivek flushes right after ready what
-# arrived during the replay), and a later real event must not pair with it.
-# Counted from the arrival instead, a Twitcher copy that came 7 to 9 s before
-# ready would expire a second or two after ready, before the relay's live copy
-# of the same event, which would then pair with nothing and be shown again.
-#
-# Safety net: a copy from the non-owner that pairs with an undelivered copy
-# means ownership moved without a handover (should not happen: the owners are
-# synced first). The event is passed on once, never lost, and always as
-# Twitcher's copy: a relay copy may be replayed or stale, which RSCustom
-# refuses to alert on (audience_cross_rescued).
-func _route_audience(kind: String, data: RSTwitchEventData, source: Object) -> void:
-	_sync_audience_owners()
+# dedupe in RSCustom can't see them): every copy pairs with the oldest
+# unpaired copy of the same follow (follow_dedupe_key: user and Twitch's
+# followed_at, so two follows never share a key) from the OTHER source seen in
+# the last FOLLOW_DEDUPE_WINDOW_MS, and that entry is used up:
+# - The paired copy was passed on: this one is dropped (follow_cross_dupes).
+# - It was dropped and never passed on (the other source was not the owner,
+#   or it was the relay's replayed backlog, which arrives before "ready" while
+#   Twitcher owns follows): this one is passed on, owner or not, so a follow
+#   both sources saw is never lost. Passed on as non-owner it counts as
+#   follow_rescued (Twitcher's copy after ready pairing with the relay's
+#   backlog copy, or ownership moved without a handover), and a relay copy is
+#   swapped for Twitcher's (a relay copy may be replayed or stale, which
+#   RSCustom refuses to alert on).
+# - No pair: the owner's copy is passed on, the other one dropped
+#   (follow_dropped); either is remembered, and a dropped one is passed on if
+#   follows move to its source inside the window and the other source never
+#   delivered it (_hand_over_follows).
+func _route_follow(data: RSTwitchEventData, source: Object) -> void:
+	_sync_follow_owner()
 	var src := "relay" if source == nivek_relay else "twitch"
-	var owner: bool = audience_source(kind) == source
-	var key := audience_dedupe_key(kind, data)
-	var historical: bool = src == "relay" and data != null and data.relay_replay
-	var paired := _take_audience_pair(key, src, src == "twitch" and not owner)
-	if src == "relay" and paired.has("via_history"):
-		# A relay copy of this key (live or replayed, owner or not) used up a
-		# Twitcher copy shown through a history entry. No other Twitcher copy
-		# with this key was waiting (it would have paired first), so that
-		# Twitcher copy stood for either this relay copy's event or the backlog
-		# event, and Twitcher's copy of the other is still owed: put the entry
-		# back for it, whatever happens to this relay copy below.
-		_restore_audience_history(paired["via_history"], data)
-	if paired.get("history", false):
-		# Twitcher's copy, the relay owns the kind and sent this event only in
-		# its replayed backlog (dropped then): pass Twitcher's copy on, once,
-		# and remember it as delivered so the relay's live copy pairs with it
-		# should this copy have been a later same-key event instead.
-		audience_history_delivered += 1
-		audience_routed[src] += 1
-		_remember_audience(kind, key, src, data, true, paired)
-		_log.d("%s from %s passed on: the relay sent it only in its replayed backlog" % [kind, src])
-		_emit_audience(kind, data)
+	var owner: bool = follow_source() == source
+	var key := follow_dedupe_key(data)
+	var paired := _take_follow_pair(key, src)
+	if paired.get("delivered", false):
+		follow_cross_dupes[src] += 1
+		_log.d("follow from %s dropped: the other source already passed it on" % src)
 		return
-	if not owner and not paired.is_empty() and not paired.get("delivered", false):
-		audience_cross_rescued[src] += 1
-		owner = true
-		_log.d("%s from %s passed on: the other source's copy was dropped before ownership moved" % [kind, src])
-		if src == "relay" and paired.get("data") != null:
+	if not owner and paired.is_empty():
+		_remember_follow(key, src, data, false)
+		follow_dropped[src] += 1
+		_log.d("follow from %s dropped: follows are handled by the other source" % src)
+		return
+	if not owner:
+		if src == "relay":
 			data = paired["data"] # Twitcher's copy: never replayed or stale
 			src = "twitch"
-	if not owner:
-		if paired.is_empty():
-			if historical:
-				_remember_audience_history(kind, key, data)
-			else:
-				_remember_audience(kind, key, src, data, false)
-		audience_dropped[src] += 1
-		_log.d("%s from %s dropped: %s is handled by the other source" % [kind, src, kind])
-		return
-	if paired.get("delivered", false):
-		audience_cross_dupes[src] += 1
-		_log.d("%s from %s dropped: the other source already delivered it" % [kind, src])
-		return
-	if paired.is_empty():
-		var shown := _remember_audience(kind, key, src, data, true)
-		if src == "twitch":
-			_link_audience_history(shown)
-	audience_routed[src] += 1
-	_emit_audience(kind, data)
+		follow_rescued[src] += 1
+		_log.d("follow from %s passed on: the other source's copy was dropped" % src)
+	elif paired.is_empty():
+		_remember_follow(key, src, data, true)
+	follow_routed[src] += 1
+	followed.emit(data)
 
 
-func _emit_audience(kind: String, data: RSTwitchEventData) -> void:
-	match kind:
-		"follow":
-			audience_followed.emit(data)
-		"subscribe":
-			audience_subscribed.emit(data)
-		"raid":
-			audience_raided.emit(data)
+# Records who owns follows now and hands them over when the owner changed
+# since the last call. Cheap; called on the relay's status and
+# subscription-set signals and before every routed follow.
+func _sync_follow_owner() -> void:
+	var now := "relay" if follow_source() == nivek_relay else "twitch"
+	var was := _follow_owner_seen
+	_follow_owner_seen = now
+	if not was.is_empty() and was != now:
+		_hand_over_follows(now)
 
 
-# Records who owns each audience kind now and hands over every kind whose
-# owner changed since the last call. Cheap; called on the relay's status and
-# subscription-set signals and before every routed event.
-func _sync_audience_owners() -> void:
-	for kind: String in RSNivekRelay.AUDIENCE_REQUIRED_SUBSCRIPTIONS:
-		var now := "relay" if audience_source(kind) == nivek_relay else "twitch"
-		var was: String = _audience_owner_seen.get(kind, now)
-		_audience_owner_seen[kind] = now
-		if was != now:
-			_hand_over_audience(kind, now)
-
-
-# `kind` just moved to `src`: passes on, once, each copy of it from `src` that
-# was dropped (the other source owned the kind) and is still in the window
+# Follows just moved to `src`: passes on, once, each copy from `src` that was
+# dropped (the other source owned follows) and is still in the window
 # unpaired, i.e. the other source never delivered it. E.g. Twitcher's follow
-# dropped while the relay owned follows, then a revocation or the relay closing
-# before it sent its copy. Each stays remembered as delivered, so the other
-# source's late copy (a live one, or the relay's replayed backlog after a
-# reconnect) pairs with it and is dropped as a duplicate. History entries (the
-# relay's replayed copies) are never passed on; moving to the relay pairs them
-# with Twitcher copies shown as owner (_pair_audience_history_on_handover).
-func _hand_over_audience(kind: String, src: String) -> void:
-	_prune_audience()
+# dropped while the relay owned follows, then a revocation or the relay
+# closing before it sent its copy. Each stays remembered as delivered, so the
+# other source's late copy pairs with it and is dropped. The relay's replayed
+# backlog is never passed on.
+func _hand_over_follows(src: String) -> void:
+	_prune_follows()
 	var due: Array[Dictionary] = []
-	for e: Dictionary in _audience_recent:
-		if e["kind"] == kind and e["src"] == src and not e["delivered"] and not e.get("history", false):
+	for e: Dictionary in _follow_recent:
+		if e["src"] == src and not e["delivered"] and not e["backlog"]:
 			e["delivered"] = true
 			due.append(e)
 	for e: Dictionary in due:
-		if e.get("data") == null:
-			continue
-		audience_handed_over[src] += 1
-		audience_routed[src] += 1
-		_log.d("%s from %s passed on: dropped while the other source owned %s, which it no longer does" % [kind, src, kind])
-		_emit_audience(kind, e["data"])
-	if src == "relay":
-		_pair_audience_history_on_handover(kind)
+		follow_handed_over[src] += 1
+		follow_routed[src] += 1
+		_log.d("follow from %s passed on: dropped while the other source owned follows, which it no longer does" % src)
+		followed.emit(e["data"])
 
 
-# A Twitcher copy just shown as owner (`shown`, from _route_audience): records
-# the hid of every history entry of the same key now remembered as its
-# candidates (none: nothing recorded). The relay's replayed copies came first
-# (they would have paired with `shown` otherwise), and the two can't pair yet:
-# an entry's age is judged on nivek's clock only once ready arrives. While
-# `shown` is remembered its candidates don't expire (_prune_audience,
-# _audience_linked_hids) until the kind moves to the relay, which pairs `shown`
-# with its oldest candidate whose event was at most AUDIENCE_HISTORY_MAX_AGE_S
-# old when `shown` arrived (_pair_audience_history_on_handover). Judged by its
-# age at the handover instead, an entry 8 s old when Twitcher's copy came would
-# be gone if ready came 3 s later, and Twitcher's copy, left plain for 60 s,
-# would swallow the relay's live copy of a later same-key event, whose Twitcher
-# copy would then pair with nothing: that event lost. All of them, linked to
-# another Twitcher copy or not: the oldest may have been too old already, and
-# another Twitcher copy listing an entry may be removed before ready (paired
-# with another replayed relay copy); the handover uses each entry only once.
-func _link_audience_history(shown: Dictionary) -> void:
-	if shown.is_empty() or shown.has("candidates"):
-		return
-	var candidates: Array[int] = []
-	for h: Dictionary in _audience_recent:
-		if h.get("history", false) and h["key"] == shown["key"]:
-			candidates.append(int(h["hid"]))
-	if not candidates.is_empty():
-		shown["candidates"] = candidates
-
-
-# hid -> true for every history entry listed as a candidate by a Twitcher copy
-# still remembered (see _link_audience_history). Computed, never stored on the
-# entry, so a removed Twitcher copy unlinks its candidates by itself.
-func _audience_linked_hids() -> Dictionary:
-	var linked := {}
-	for e: Dictionary in _audience_recent:
-		if e.has("candidates"):
-			for hid: int in e["candidates"]:
-				linked[hid] = true
-	return linked
-
-
-# `kind` just moved to the relay: pairs its history entries with Twitcher
-# copies shown as owner before. Such a copy arrived after the relay's replayed
-# copy (it would have paired with it otherwise) while Twitcher owned the kind,
-# when it could not take the entry (its age not yet known). It is marked as
-# shown through the entry (via_history), which is used up, as a Twitcher copy
-# arriving after ready would have done (see _route_audience): if it was really
-# a later same-key event, the relay's live copy of that pairs with it and puts
-# the entry back. via_t is now, not its arrival: the relay's live copy of the
-# event it may stand for comes right after ready (_prune_audience). Nothing is
-# passed on or counted here.
-# - First each Twitcher copy with candidates (_link_audience_history), oldest
-#   first, pairs with its oldest candidate still remembered whose event was at
-#   most AUDIENCE_HISTORY_MAX_AGE_S old when that copy arrived (judged now, on
-#   nivek's clock: the relay is ready), however old it is now. Validity only
-#   narrows for a later copy or an older entry, so taking the oldest valid one
-#   for the oldest copy first pairs off as many as possible. Its candidates
-#   are dropped either way, which unlinks the entries no copy took: they are
-#   judged by their age now, like any other.
-# - Then, as before, each entry still within its age limit pairs with the
-#   oldest Twitcher copy of its key shown as owner and not yet paired (no
-#   via_history).
-func _pair_audience_history_on_handover(kind: String) -> void:
-	var now := Time.get_ticks_msec()
-	for shown: Dictionary in _audience_recent.duplicate():
-		if shown["kind"] != kind or not shown.has("candidates"):
-			continue
-		var candidates: Array = shown["candidates"]
-		shown.erase("candidates")
-		if shown.has("via_history"):
-			continue
-		for i in _audience_recent.size():
-			var h: Dictionary = _audience_recent[i]
-			if not h.get("history", false) or h["kind"] != kind or not candidates.has(int(h["hid"])):
-				continue
-			if _audience_history_age_s(h, int(shown["t"])) > AUDIENCE_HISTORY_MAX_AGE_S:
-				continue
-			shown["via_history"] = h
-			shown["via_t"] = now
-			_audience_recent.remove_at(i)
-			_log.d("%s: Twitcher's copy shown before ready paired with the relay's replayed copy" % kind)
-			break
-	_prune_audience() # entries just unlinked are judged by their age now
-	var i := 0
-	while i < _audience_recent.size():
-		var h: Dictionary = _audience_recent[i]
-		if h["kind"] != kind or not h.get("history", false):
-			i += 1
-			continue
-		var shown := {}
-		for e: Dictionary in _audience_recent:
-			if e["key"] == h["key"] and e["src"] == "twitch" and e["delivered"] \
-					and not e.get("history", false) and not e.has("via_history") and not e.has("candidates"):
-				shown = e
-				break
-		if shown.is_empty():
-			i += 1
-			continue
-		shown["via_history"] = h
-		shown["via_t"] = now
-		_audience_recent.remove_at(i)
-		_log.d("%s: Twitcher's copy shown before ready paired with the relay's replayed copy" % kind)
-
-
-## The key under which the Twitcher and relay copies of one follow / sub / raid
-## match (both are built by RSTwitchEventData.create_from_event_body from the
-## same Twitch fields, audience_event_body on the relay side):
-## follow:<user>:<followed_at>, subscribe:<user>:<tier>:<is_gift> (user = the
-## recipient for a gifted sub; channel.subscribe has no gifter),
-## raid:<from broadcaster>. followed_at is Twitch's own timestamp of the follow,
-## passed through verbatim as a string by Twitcher and by nivek (live and
-## replayed), so both copies of one follow carry the same value while two
-## follows by the same user (unfollow, follow again) get different keys; a
-## follow without it falls back to follow:<user>. The user is the numeric id
-## when set, else the login, else the display name, lowercased and stripped.
-## "" (never deduped) for another kind or when no user is named. Static for
-## the smoke test.
-static func audience_dedupe_key(kind: String, data: RSTwitchEventData) -> String:
+## The key under which the Twitcher and relay copies of one follow match (both
+## are built by RSTwitchEventData.create_from_event_body from the same Twitch
+## fields, RSNivekRelay.follow_event_body on the relay side):
+## follow:<user>:<followed_at>. followed_at is Twitch's own timestamp of the
+## follow, passed through verbatim by Twitcher and by nivek, so both copies of
+## one follow carry the same value while two follows by the same user
+## (unfollow, follow again) get different keys; a follow without it falls back
+## to follow:<user>. The user is the numeric id when set, else the login, else
+## the display name, lowercased and stripped. "" (never deduped) when no user
+## is named. Static for the smoke test.
+static func follow_dedupe_key(data: RSTwitchEventData) -> String:
 	if data == null:
 		return ""
 	var who := ""
-	match kind:
-		"follow", "subscribe":
-			who = _audience_who(data.user_id, data.username, data.display_name)
-		"raid":
-			who = _audience_who(data.from_broadcaster_user_id, data.from_broadcaster_username,
-				data.from_broadcaster_display_name)
-		_:
-			return ""
-	if who.is_empty():
+	if data.user_id > 0:
+		who = str(data.user_id)
+	elif not data.username.strip_edges().is_empty():
+		who = "login:" + data.username.strip_edges().to_lower()
+	elif not data.display_name.strip_edges().is_empty():
+		who = "name:" + data.display_name.strip_edges().to_lower()
+	else:
 		return ""
-	if kind == "subscribe":
-		return "subscribe:%s:%d:%s" % [who, data.tier, "gift" if data.is_gift else "self"]
-	if kind == "follow":
-		var followed_at := data.followed_at.strip_edges()
-		if not followed_at.is_empty():
-			return "follow:%s:%s" % [who, followed_at]
-	return "%s:%s" % [kind, who]
+	var followed_at := data.followed_at.strip_edges()
+	if followed_at.is_empty():
+		return "follow:%s" % who
+	return "follow:%s:%s" % [who, followed_at]
 
 
-static func _audience_who(id: int, login: String, display: String) -> String:
-	if id > 0:
-		return str(id)
-	var l := login.strip_edges().to_lower()
-	if not l.is_empty():
-		return "login:" + l
-	var d := display.strip_edges().to_lower()
-	return "" if d.is_empty() else "name:" + d
-
-
-## Forgets every remembered audience event (cross-source dedupe). The smoke
-## test calls it between checks, standing in for the window passing.
-func clear_audience_dedupe() -> void:
-	_audience_recent.clear()
+## Forgets every remembered follow (cross-source dedupe). The smoke test calls
+## it between checks, standing in for the window passing.
+func clear_follow_dedupe() -> void:
+	_follow_recent.clear()
 
 
 # Drops expired entries, then removes and returns the oldest unpaired entry
-# for `key` from the source other than `src` ({} when none, or when key is "").
-# History entries are skipped unless `take_history` (a Twitcher copy arriving
-# while the relay owns the kind). Preference, oldest first within each: a plain
-# entry, then a Twitcher copy passed on through a history entry (via_history),
-# then a history entry. A remembered relay copy is the relay's copy of a live
-# event, a better match than a backlog event that only shares the key; and a
-# plain Twitcher copy is a copy of a live event the relay is still to send,
-# while a via_history one may stand for the backlog event, which the relay
-# never sends live (see _route_audience).
-func _take_audience_pair(key: String, src: String, take_history: bool = false) -> Dictionary:
-	_prune_audience()
+# for `key` from the source other than `src` ({} when none, or key is "").
+func _take_follow_pair(key: String, src: String) -> Dictionary:
+	_prune_follows()
 	if key.is_empty():
 		return {}
-	var via_i := -1
-	var history_i := -1
-	var linked := _audience_linked_hids() if take_history else {}
-	for i in _audience_recent.size():
-		var e: Dictionary = _audience_recent[i]
-		if e["key"] != key or e["src"] == src:
-			continue
-		if e.get("history", false):
-			if take_history and history_i < 0 and not linked.has(int(e["hid"])):
-				history_i = i
-			continue
-		if e.has("via_history"):
-			if via_i < 0:
-				via_i = i
-			continue
-		_audience_recent.remove_at(i)
-		return e
-	var at := via_i if via_i >= 0 else history_i
-	if at < 0:
-		return {}
-	var taken: Dictionary = _audience_recent[at]
-	_audience_recent.remove_at(at)
-	return taken
+	for i in _follow_recent.size():
+		var e: Dictionary = _follow_recent[i]
+		if e["key"] == key and e["src"] != src:
+			_follow_recent.remove_at(i)
+			return e
+	return {}
 
 
-# Drops remembered entries older than the window, history entries whose
-# event is older than AUDIENCE_HISTORY_MAX_AGE_S, and Twitcher copies passed on
-# through a history entry (via_history) more than AUDIENCE_HISTORY_MAX_AGE_S
-# after they got it (via_t: their arrival, or the handover that paired them).
-# A history entry listed as a candidate by a Twitcher copy shown as owner and
-# still remembered (_audience_linked_hids, see _link_audience_history) is kept
-# whatever its age until the kind moves to the relay, which pairs it or drops
-# the candidates (_pair_audience_history_on_handover), or that Twitcher copy is
-# removed (paired, or out of the window), or the window drops the entry.
-# A via_history entry still never outlives the window (counted from its
-# arrival, t), even when a late handover set via_t.
-func _prune_audience() -> void:
+# Drops remembered follows older than the window.
+func _prune_follows() -> void:
 	var now := Time.get_ticks_msec()
-	while not _audience_recent.is_empty() and now - int(_audience_recent[0]["t"]) > AUDIENCE_DEDUPE_WINDOW_MS:
-		_audience_recent.remove_at(0)
-	var linked := _audience_linked_hids()
-	for i in range(_audience_recent.size() - 1, -1, -1):
-		var e: Dictionary = _audience_recent[i]
-		if e.get("history", false) and not linked.has(int(e["hid"])) \
-				and _audience_history_age_s(e) > AUDIENCE_HISTORY_MAX_AGE_S:
-			_audience_recent.remove_at(i)
-		elif e.has("via_history") and float(now - int(e.get("via_t", e["t"]))) > AUDIENCE_HISTORY_MAX_AGE_S * 1000.0:
-			_audience_recent.remove_at(i)
+	while not _follow_recent.is_empty() and now - int(_follow_recent[0]["t"]) > FOLLOW_DEDUPE_WINDOW_MS:
+		_follow_recent.remove_at(0)
 
 
-# Age in seconds of the event behind a history entry, on nivek's clock where
-# possible, never the PC's alone (a PC clock running fast would drop a fresh
-# entry, one running slow would keep an old one):
-# - its age on nivek's clock when it was replayed (newest relay ts then minus
-#   its relay_ts) plus the time held since: a lower bound that needs no clock
-#   at all, but is about 0 for the newest backlog event;
-# - once the relay is ready: nivek's "now" (the PC clock minus the offset
-#   measured on the ready frame's ts, RSNivekRelay.server_clock_offset_s)
-#   minus its relay_ts. Only with a ready frame without a ts (no offset) is the
-#   PC clock used as is, as the best estimate there is.
-# The larger one is used. Before ready only the first counts: the entry is
-# kept provisionally (nothing pairs with a history entry before the relay is
-# ready and owns the kind), and every pairing prunes first, so it is judged on
-# nivek's clock before it can pair.
-# `at_ms` (ticks ms, default now): the age the event had at that earlier
-# moment instead, judged with what is known now (nivek's clock once ready),
-# e.g. when a linked Twitcher copy arrived (_pair_audience_history_on_handover).
-func _audience_history_age_s(e: Dictionary, at_ms: int = -1) -> float:
-	var now_ms := Time.get_ticks_msec()
-	if at_ms < 0:
-		at_ms = now_ms
-	var held_s := maxf(0.0, float(at_ms - int(e["t"])) / 1000.0)
-	var replay_age_s := float(e["base_age_s"]) + held_s
-	if nivek_relay == null or not nivek_relay.is_ready():
-		return replay_age_s
-	var server_at := Time.get_unix_time_from_system() - float(now_ms - at_ms) / 1000.0 \
-		- nivek_relay.server_clock_offset_s()
-	return maxf(server_at - float(e["relay_ts"]), replay_age_s)
-
-
-# Keeps a dropped replayed relay copy that paired with nothing as a history
-# entry (see _route_audience), unless it has no relay_ts (age unknown) or the
-# event is already older than AUDIENCE_HISTORY_MAX_AGE_S (_audience_history_age_s:
-# before ready only its age within the backlog counts; it is judged on nivek's
-# clock once ready arrives).
-func _remember_audience_history(kind: String, key: String, data: RSTwitchEventData) -> void:
-	if key.is_empty() or data == null or data.relay_ts < 0.0:
-		return
-	var base_age_s := maxf(0.0, data.relay_newest_ts - data.relay_ts) if data.relay_newest_ts >= 0.0 else 0.0
-	var e := {"kind": kind, "key": key, "src": "relay", "t": Time.get_ticks_msec(), "delivered": false,
-		"history": true, "data": null, "relay_ts": data.relay_ts, "base_age_s": base_age_s}
-	if _audience_history_age_s(e) > AUDIENCE_HISTORY_MAX_AGE_S:
-		return
-	e["hid"] = _next_audience_hid()
-	_audience_recent.append(e)
-	while _audience_recent.size() > AUDIENCE_DEDUPE_MAX:
-		_audience_recent.remove_at(0)
-
-
-# Puts a history entry used up by a Twitcher copy back (see _route_audience)
-# for the one Twitcher copy still owed, unless it has expired. `live` is the
-# relay's copy (live or replayed) that paired with that Twitcher copy: the
-# entry is dated to it when newer (its relay_ts, held from now), because the
-# owed copy may be Twitcher's copy of that event, which arrives within seconds
-# of it, even when the backlog event's own age limit runs out first. Kept in
-# arrival order.
-func _restore_audience_history(h: Dictionary, live: RSTwitchEventData = null) -> void:
-	if h.is_empty():
-		return
-	var e: Dictionary = h.duplicate()
-	if live != null and live.relay_ts > float(h["relay_ts"]):
-		e["relay_ts"] = live.relay_ts
-		# A replayed relay copy is judged like a new history entry: by its age
-		# within the backlog until ready (about 0 for a live copy).
-		e["base_age_s"] = maxf(0.0, live.relay_newest_ts - live.relay_ts) if live.relay_newest_ts >= 0.0 else 0.0
-		e["t"] = Time.get_ticks_msec()
-	if _audience_history_age_s(e) > AUDIENCE_HISTORY_MAX_AGE_S:
-		return
-	e["hid"] = _next_audience_hid() # a new entry: no Twitcher copy lists it
-	var at := _audience_recent.size()
-	for i in _audience_recent.size():
-		if int(_audience_recent[i]["t"]) > int(e["t"]):
-			at = i
-			break
-	_audience_recent.insert(at, e)
-	while _audience_recent.size() > AUDIENCE_DEDUPE_MAX:
-		_audience_recent.remove_at(0)
-
-
-func _next_audience_hid() -> int:
-	_audience_hid_next += 1
-	return _audience_hid_next
-
-
-# `via_history`: the history entry this (Twitcher, delivered) copy used up;
-# marks the entry as via_history, from now (via_t; see _prune_audience,
-# _route_audience). Returns the entry ({} when not remembered: no key).
-func _remember_audience(kind: String, key: String, src: String, data: RSTwitchEventData, delivered: bool,
-		via_history: Dictionary = {}) -> Dictionary:
+func _remember_follow(key: String, src: String, data: RSTwitchEventData, delivered: bool) -> void:
 	if key.is_empty():
-		return {}
-	var e := {"kind": kind, "key": key, "src": src, "t": Time.get_ticks_msec(),
-		"delivered": delivered, "data": data}
-	if not via_history.is_empty():
-		e["via_history"] = via_history
-		e["via_t"] = e["t"]
-	_audience_recent.append(e)
-	while _audience_recent.size() > AUDIENCE_DEDUPE_MAX:
-		_audience_recent.remove_at(0)
-	return e
+		return
+	_follow_recent.append({"key": key, "src": src, "t": Time.get_ticks_msec(), "delivered": delivered,
+		"data": data, "backlog": src == "relay" and data != null and data.relay_replay})
+	while _follow_recent.size() > FOLLOW_DEDUPE_MAX:
+		_follow_recent.remove_at(0)
 
 
 ## Re-points the cheer consumers at whatever cheer_source() now returns.

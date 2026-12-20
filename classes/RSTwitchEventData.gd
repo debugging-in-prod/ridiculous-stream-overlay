@@ -22,32 +22,22 @@ var message: String
 var bits: int
 var tier: int
 var is_gift: bool
-# channel.subscription.gift (relay kind sub_gift): subs in this batch, and the
-# gifter's all-time gift count in the channel (0 when Twitch hides it).
-var total: int
-var cumulative_total: int
-# channel.subscription.message (relay kind resub): months subscribed in total,
-# the shared streak (0 when not shared) and the length of the purchase just
-# made (1 for a monthly renewal). The resub text goes in `message`.
-var cumulative_months: int
-var streak_months: int
-var duration_months: int
 var power_up_id: String
 var power_up_title: String
 var product_sku: String
 # Set by RSNivekRelay for relay events (cheer, redemption, power_up,
-# extension, follow, subscribe, sub_gift, resub, raid); empty/0 on
+# extension, follow); empty/0 on
 # the direct-Twitch path. relay_event_id is nivek's envelope `id`: for power_up
 # (and cheer) the Twitch EventSub message id, for extension the Bits
 # transaction id. One purchase = one id, so paid handlers dedupe on it
-# (RSCustom.paid_seen; redemptions: RSCustom.redemption_seen; follow, sub and
-# raid alerts: RSCustom.audience_seen). relay_seq is the
+# (RSCustom.paid_seen; redemptions: RSCustom.redemption_seen; follow alerts:
+# RSCustom.follow_seen). relay_seq is the
 # per-broadcaster relay log seq.
 var relay_event_id: String
 var relay_seq: int
 # Also set by RSNivekRelay, for live-only effects (RSCustom.turn_stream_off_stale_reason,
 # RSCustom.redemption_stale_reason for channel-point reward effects,
-# RSCustom.audience_stale_reason for follow, sub and raid alerts):
+# RSCustom.follow_stale_reason for follow alerts):
 # relay_replay is true when the event came with the replayed backlog (before
 # "ready", e.g. after a reconnect) or nivek flagged it replay/backfill;
 # relay_ts is the unix time of its server timestamp `ts` and relay_newest_ts the
@@ -146,37 +136,4 @@ static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchE
 		"channel.subscribe":
 			data.tier = body.tier as int
 			data.is_gift = body.is_gift
-		"channel.subscription.gift":
-			# Not on the direct-Twitch path (RSTwitcher doesn't route it); fed
-			# from the nivek relay's SubGiftPayload rebuilt as the Twitch body
-			# (RSNivekRelay.audience_event_body). Every field is optional here.
-			var anon: Variant = body.get("is_anonymous")
-			data.is_anonymous = anon is bool and anon
-			data.tier = _int_field(body, "tier")
-			data.total = _int_field(body, "total")
-			data.cumulative_total = _int_field(body, "cumulative_total")
-		"channel.subscription.message":
-			# Same: relay-only (ResubPayload). Twitch's body has message as an
-			# object {text, emotes}; a plain string is read too.
-			data.tier = _int_field(body, "tier")
-			var msg: Variant = body.get("message")
-			if msg is Dictionary and (msg as Dictionary).get("text") is String:
-				data.message = (msg as Dictionary)["text"]
-			elif msg is String:
-				data.message = msg
-			data.cumulative_months = _int_field(body, "cumulative_months")
-			data.streak_months = _int_field(body, "streak_months")
-			data.duration_months = _int_field(body, "duration_months")
 	return data
-
-
-# body[key] as an int: a number (truncated) or an integer string, else 0.
-static func _int_field(body: Dictionary, key: String) -> int:
-	var v: Variant = body.get(key)
-	if v is int:
-		return v
-	if v is float and is_finite(v):
-		return int(v)
-	if v is String and (v as String).strip_edges().is_valid_int():
-		return int((v as String).strip_edges())
-	return 0

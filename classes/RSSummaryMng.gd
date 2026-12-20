@@ -41,11 +41,8 @@ func connect_twitcher_events() -> void:
 	# Cheers come from the nivek relay when configured, else direct from Twitch,
 	# so bit totals track whichever source is actually delivering cheers.
 	RS.cheer_source().cheered.connect(_on_cheered)
-	# Raids and subs through RSMain's router (RS.audience_source(kind) per
-	# kind), so the counts track whichever source owns each kind and nothing
-	# is counted twice.
-	RS.audience_raided.connect(_on_raided)
-	RS.audience_subscribed.connect(_on_subscribed)
+	RS.twitcher.raided.connect(_on_raided)
+	RS.twitcher.subscribed.connect(_on_subscribed)
 #endregion
 
 
@@ -120,34 +117,8 @@ func _on_cheered(event_data: RSTwitchEventData) -> void:
 	user_interactions_updated.emit(user_id)
 
 
-## Relay raids and subs not counted again because their envelope id was already
-## counted in this summary (read by the smoke test).
-var audience_duplicates: int = 0
-
-
-# Relay raids and subs count like redemptions: every one once, including one
-# RSCustom skipped as flagged replay or stale (it is a real raid or sub, just
-# not live; the pre-ready backlog is dropped earlier by RSMain's router); an id this summary already counted ("<kind>:<relay_event_id>" in
-# RSSummary.counted_audience, saved with the counts) is not counted again.
-# Events without an id (the direct-Twitch path) always count. Gifts: each
-# recipient's subscribe (is_gift true) counts for the recipient, as on the
-# Twitcher path; the gifter's sub_gift is never counted (it isn't bound here).
-func _audience_already_counted(kind: String, event_data: RSTwitchEventData) -> bool:
-	if event_data.relay_event_id.is_empty():
-		return false
-	if summary.counted_audience.check_and_record("%s:%s" % [kind, event_data.relay_event_id]):
-		audience_duplicates += 1
-		_log.i("Relay %s id %s (seq %d) already counted in this summary, skipped" % [kind, event_data.relay_event_id, event_data.relay_seq])
-		return true
-	return false
-
-
 func _on_raided(event_data: RSTwitchEventData) -> void:
 	if event_data.type != "channel.raid":
-		return
-	if summary == null:
-		return
-	if _audience_already_counted("raid", event_data):
 		return
 	var user_id: int = int(event_data.from_broadcaster_user_id)
 	if not RS.user_mng.is_user_id_known(user_id):
@@ -159,10 +130,6 @@ func _on_raided(event_data: RSTwitchEventData) -> void:
 
 func _on_subscribed(event_data: RSTwitchEventData) -> void:
 	if event_data.type != "channel.subscribe":
-		return
-	if summary == null:
-		return
-	if _audience_already_counted("subscribe", event_data):
 		return
 	var user_id: int = int(event_data.user_id)
 	if not RS.user_mng.is_user_id_known(user_id):
@@ -317,11 +284,6 @@ class RSSummary:
 	## the newest RSEffects.PAID_SEEN_CAP. Saved as "counted_redemption_ids";
 	## older summary files without it load with none.
 	var counted_redemptions := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
-	## Relay raid and sub ids already counted ("raid:<id>" / "subscribe:<id>",
-	## RSSummaryMng._audience_already_counted), the newest
-	## RSEffects.PAID_SEEN_CAP. Saved as "counted_audience_ids"; older summary
-	## files without it load with none.
-	var counted_audience := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 
 	func to_dict() -> Dictionary:
 		var data: Dictionary = {}
@@ -329,7 +291,6 @@ class RSSummary:
 		data["stream_stopped"] = stream_stopped
 		data["counted_cheer_ids"] = counted_cheers.ids()
 		data["counted_redemption_ids"] = counted_redemptions.ids()
-		data["counted_audience_ids"] = counted_audience.ids()
 		data["user_interactions"] = {}
 		for user_id: int in user_interactions:
 			data["user_interactions"][user_id] = user_interactions[user_id].to_dict()
@@ -382,9 +343,6 @@ class RSSummary:
 		var counted_r: Variant = data.get("counted_redemption_ids", [])
 		if counted_r is Array:
 			new_summary.counted_redemptions.restore(counted_r)
-		var counted_a: Variant = data.get("counted_audience_ids", [])
-		if counted_a is Array:
-			new_summary.counted_audience.restore(counted_a)
 		for user_id_s: String in data.get("user_interactions", {}):
 			var user_id: int = int(user_id_s)
 			var interactions_data: Dictionary = data.get("user_interactions")[user_id_s]

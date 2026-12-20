@@ -137,34 +137,25 @@ that removes the need for users to bring their own Twitch client ID/secret.
 - Current state: cheers and channel-point redemptions use the nivek relay
   when it is configured (device token and relay URL), and fall back to
   Twitcher otherwise (`RS.cheer_source()` / `RS.redemption_source()`).
-  Follows, subs and incoming raids use the relay per kind only while nivek's
-  latest `enabled_subscription_types` (ready frame, or a live `subscriptions`
-  frame on a change or revocation) confirms the EventSub subscriptions
-  (nivek PR #315), else Twitcher
-  (`RS.audience_source(kind)`; see `docs/FEATURES.md` 2b). A relay event gives
-  the same `RSTwitchEventData` as the Twitch one. Power-ups were relay-only
-  already. nivek also relays `sub_gift` and `resub`; the overlay parses them
-  (`sub_gifted` / `resubscribed`) but nothing consumes them yet. Everything
-  else still goes through Twitcher.
-- Open (nivek side): the broadcaster must grant nivek
-  `moderator:read:followers` (follows) and `channel:read:subscriptions`
-  (subs). Without them nivek gets a 403 creating those subscriptions, leaves
-  them out of `enabled_subscription_types`, and the overlay keeps follows /
-  subs on Twitcher. Raids need no scope. Until nivek PR #315 is deployed
-  (deployed nivek dbbad0e sends no list), all three stay on Twitcher.
-- Open (overlay side, not blocked): whether to show a gift-batch alert from
-  `sub_gift` (instead of, or collapsing, the per-recipient gifted-sub alerts)
-  and a resub alert from `resub`; the Twitcher path has neither today. Live
-  follow-bot waves are not throttled or collapsed (replayed ones are skipped).
-- Blocked on nivek before Twitcher can be removed (nivek relays `cheer`,
-  `redemption`, `power_up`, `follow`, `subscribe`, `sub_gift`, `resub` and
-  incoming `raid` from Twitch EventSub today; don't guess the wire format of
-  the rest, wait for nivek to define it):
+  Follows use the relay only while nivek's latest `enabled_subscription_types`
+  lists `channel.follow` (nivek PR #315; the broadcaster must grant nivek
+  `moderator:read:followers`), else Twitcher (`RS.follow_source()`; see
+  `docs/FEATURES.md` 2b). A relay event gives the same `RSTwitchEventData` as
+  the Twitch one. Power-ups were relay-only already. Subs, gift subs, resubs
+  and raids stay on Twitcher (the relay's copies are skipped), as does
+  everything else.
+- Open: move subs (with gift subs and resubs) and raids to the relay. Needs a
+  reliable way to tell repeated same-key events apart across Twitcher and
+  nivek (two gifted subs to one viewer, one raider twice), so a source
+  switch can't lose or double one.
+- Blocked on nivek before Twitcher can be removed (the overlay takes `cheer`,
+  `redemption`, `power_up` and `follow` from the relay today; don't guess the
+  wire format of the rest, wait for nivek to define it):
   - live chat: messages, chat commands, the first-session message, chat
     colours, sending chat and announcements;
   - the broadcaster API calls the overlay makes (user lookups for the
-    redeemer and for follower and raider names, custom rewards, stream
-    title, raids, shoutouts and the rest `RSTwitcher` wraps);
+    redeemer and for follower names, custom rewards, stream title, raids,
+    shoutouts and the rest `RSTwitcher` wraps);
   - the streamer's identity (broadcaster id and name) from nivek instead of
     the saved settings;
   - one-click pairing in the browser, replacing the pasted device token.
@@ -172,12 +163,12 @@ that removes the need for users to bring their own Twitch client ID/secret.
   Twitch event and for chat; how the streamer signs
   in through nivek (browser consent stays with the streamer); what replaces
   "Connect with Twitcher" in the config window; what `RS.cheer_source()`,
-  `RS.redemption_source()` and `RS.audience_source(kind)` fall back to
-  without a relay token once Twitcher is gone; whether cheers and redemptions
-  should fall back while the relay is configured but disconnected or rejected
-  (today they then don't fire live; redemptions made meanwhile replay at the
-  next connect, counted but with no effect; follows, subs and raids already
-  fall back to Twitcher then; see `docs/FEATURES.md` 2a and 2b).
+  `RS.redemption_source()` and `RS.follow_source()` fall back to without a
+  relay token once Twitcher is gone; whether cheers and redemptions should
+  fall back while the relay is configured but disconnected or rejected (today
+  they then don't fire live; redemptions made meanwhile replay at the next
+  connect, counted but with no effect; follows already fall back to Twitcher
+  then; see `docs/FEATURES.md` 2a and 2b).
 - Open question for Kevin (his call): after the switch, are the saved client
   ID and secret, `broadcaster_id` and the Twitcher OAuth files kept, ignored
   or deleted?

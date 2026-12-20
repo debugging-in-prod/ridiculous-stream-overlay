@@ -5,8 +5,8 @@ extends RefCounted
 ## _load_paid_ledger):
 ## - seen: the paid relay event ids already handled (RSCustom.paid_seen and
 ##   cheer_seen), the relay channel-point redemption ids
-##   (RSCustom.redemption_seen) and the relay follow / sub / raid ids
-##   (RSCustom.audience_seen). They are written BEFORE the effect runs, so an event nivek
+##   (RSCustom.redemption_seen) and the relay follow ids
+##   (RSCustom.follow_seen). They are written BEFORE the effect runs, so an event nivek
 ##   re-delivers after a crash (the relay cursor is persisted after the event is
 ##   handled) is skipped as a duplicate instead of running a second time.
 ## - pending: paid triggers waiting in RSCustom.jumpscare_queue (or sitting out
@@ -31,11 +31,11 @@ extends RefCounted
 ##   {"version": 1,
 ##    "seen": {"paid": ["power_up:<id>", ...], "cheer": ["cheer:<id>", ...],
 ##             "redemption": ["redemption:<id>", ...],
-##             "audience": ["follow:<id>", "subscribe:<id>", "raid:<id>", ...]},
+##             "follow": ["follow:<id>", ...]},
 ##    "pending": [{"table": "power_up" | "extension", "key": "<entry key>",
 ##                 "event": RSTwitchEventData.to_persist_dict()}, ...]}
 ## Unknown keys are ignored, so a later version can add fields. "redemption"
-## and "audience" were added later without a version change: an older file
+## and "follow" were added later without a version change: an older file
 ## without them reads as none, and an older build reading a newer file ignores
 ## them.
 
@@ -53,7 +53,7 @@ const BAD_MAX_INDEX := 99
 
 ## An empty ledger in the normalised shape read_file returns.
 static func empty() -> Dictionary:
-	return {"version": VERSION, "seen": {"paid": [], "cheer": [], "redemption": [], "audience": []}, "pending": []}
+	return {"version": VERSION, "seen": {"paid": [], "cheer": [], "redemption": [], "follow": []}, "pending": []}
 
 
 ## The ledger stored in `path`, normalised (see empty()). A complete tmp file
@@ -124,7 +124,7 @@ static func normalise(d: Dictionary) -> Dictionary:
 	var out := empty()
 	var seen_v: Variant = d.get("seen")
 	if seen_v is Dictionary:
-		for set_name: String in ["paid", "cheer", "redemption", "audience"]:
+		for set_name: String in ["paid", "cheer", "redemption", "follow"]:
 			var ids_v: Variant = (seen_v as Dictionary).get(set_name)
 			if ids_v is Array:
 				var ids: Array = []

@@ -752,9 +752,9 @@ func _on_ln_device_token_text_submitted(_new_text: String) -> void:
 
 ## Saves the token; once the overlay is running, also reconnects the relay with
 ## it and re-points the cheer and redemption consumers (enabling the relay
-## changes what RSMain.cheer_source() / redemption_source() return; follows,
-## subs and raids need no rebind: RSMain routes them per event, and the
-## restarted relay owns none until its next ready frame). Before
+## changes what RSMain.cheer_source() / redemption_source() return; follows
+## need no rebind: RSMain routes them per event, and the restarted relay owns
+## them only after its next ready frame). Before
 ## Start the relay is not running: it
 ## starts with the overlay and picks the saved token up then.
 func apply_device_token() -> void:
