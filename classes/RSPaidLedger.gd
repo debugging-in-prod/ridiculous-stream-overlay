@@ -4,7 +4,8 @@ extends RefCounted
 ## runs exactly once (RSCustom owns it, see RSCustom._save_paid_ledger /
 ## _load_paid_ledger):
 ## - seen: the paid relay event ids already handled (RSCustom.paid_seen and
-##   cheer_seen). They are written BEFORE the effect runs, so an event nivek
+##   cheer_seen), and the relay channel-point redemption ids
+##   (RSCustom.redemption_seen). They are written BEFORE the effect runs, so an event nivek
 ##   re-delivers after a crash (the relay cursor is persisted after the event is
 ##   handled) is skipped as a duplicate instead of running a second time.
 ## - pending: paid triggers waiting in RSCustom.jumpscare_queue (or sitting out
@@ -24,10 +25,13 @@ extends RefCounted
 ##
 ## Format (version 1):
 ##   {"version": 1,
-##    "seen": {"paid": ["power_up:<id>", ...], "cheer": ["cheer:<id>", ...]},
+##    "seen": {"paid": ["power_up:<id>", ...], "cheer": ["cheer:<id>", ...],
+##             "redemption": ["redemption:<id>", ...]},
 ##    "pending": [{"table": "power_up" | "extension", "key": "<entry key>",
 ##                 "event": RSTwitchEventData.to_persist_dict()}, ...]}
-## Unknown keys are ignored, so a later version can add fields.
+## Unknown keys are ignored, so a later version can add fields. "redemption"
+## was added later without a version change: an older file without it reads as
+## none, and an older build reading a newer file ignores it.
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSPaidLedger")
 
@@ -43,7 +47,7 @@ const BAD_MAX_INDEX := 99
 
 ## An empty ledger in the normalised shape read_file returns.
 static func empty() -> Dictionary:
-	return {"version": VERSION, "seen": {"paid": [], "cheer": []}, "pending": []}
+	return {"version": VERSION, "seen": {"paid": [], "cheer": [], "redemption": []}, "pending": []}
 
 
 ## The ledger stored in `path`, normalised (see empty()). A complete tmp file
@@ -109,7 +113,7 @@ static func normalise(d: Dictionary) -> Dictionary:
 	var out := empty()
 	var seen_v: Variant = d.get("seen")
 	if seen_v is Dictionary:
-		for set_name: String in ["paid", "cheer"]:
+		for set_name: String in ["paid", "cheer", "redemption"]:
 			var ids_v: Variant = (seen_v as Dictionary).get(set_name)
 			if ids_v is Array:
 				var ids: Array = []

@@ -105,6 +105,10 @@ const TURN_STREAM_OFF_MAX_AGE_S := 60.0
 ## A trigger timestamp further than this in the future (clock skew or a bogus
 ## value) is refused too.
 const TURN_STREAM_OFF_MAX_FUTURE_S := 300.0
+## A live relay channel-point redemption more than this many seconds older than
+## the newest relay event of the connection (both nivek server times) runs no
+## effect (redemption_stale_reason).
+const REDEMPTION_MAX_AGE_S := 60.0
 
 # Follow / raid / sub alerts, the "Cheer!" reward and the slot machine widget
 # live in RSEventAlerts, RSCheer and RSSlots (RS.event_alerts, RS.cheer,
@@ -263,8 +267,7 @@ var extension_effects: RSEffects
 ## Paid relay power-ups and SKUs already handled, keyed "<kind>:<relay_event_id>"
 ## (kind = power_up / extension, so the two never collide). Checked first in
 ## on_power_up / on_extension_interaction (_paid_duplicate). Channel-point
-## rewards are not deduped here: twitcher already drops repeated EventSub
-## message ids.
+## redemptions have their own set (redemption_seen).
 ## Saved to the paid ledger (RSPaidLedger) as soon as an id is recorded, before
 ## the effect runs, so a re-delivery after a crash is still a duplicate.
 var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
@@ -273,6 +276,15 @@ var paid_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## paid_seen. Checked first in on_cheered (_paid_duplicate, see _seen_for).
 ## Saved to the paid ledger like paid_seen.
 var cheer_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
+## Relay channel-point redemptions already handled, keyed
+## "redemption:<relay_event_id>" (nivek's envelope id, the EventSub message id).
+## Checked first in on_channel_points_redeemed (_redemption_duplicate). Own set
+## (same cap) so a busy redemption stream can't evict paid ids. Saved to the
+## paid ledger ("seen"/"redemption") as soon as an id is recorded, before the
+## effect runs, so a re-delivery after a crash (the relay saves its cursor only
+## after the event was handled) is still a duplicate. An empty id (the
+## direct-Twitch path, which drops repeated message ids itself) is never one.
+var redemption_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Where the paid ledger lives (RSPaidLedger: seen ids + waiting paid scares).
 ## Vars so the smoke test can point a fresh RSCustom at temp paths.
 var paid_ledger_path: String = RSPaidLedger.PATH
@@ -290,6 +302,11 @@ var paid_restore_skipped: int = 0
 ## Paid relay events skipped as duplicates (same kind + id seen before):
 ## power-ups, SKUs and cheers alike.
 var paid_duplicates: int = 0
+## Relay channel-point redemptions skipped as duplicates (id in redemption_seen).
+var redemption_duplicates: int = 0
+## Relay channel-point redemptions that ran no effect because they were
+## replayed or stale (redemption_stale_reason).
+var redemptions_skipped: int = 0
 ## Paid relay events that did not play (RSEffects.run not accepted; paid
 ## entries are never dropped or cooled down today) and whose id was forgotten
 ## again (_paid_run).
@@ -362,6 +379,7 @@ func _load_paid_ledger() -> void:
 	var ledger: Dictionary = RSPaidLedger.read_file(paid_ledger_path, paid_ledger_tmp_path)
 	paid_seen.restore(ledger["seen"]["paid"])
 	cheer_seen.restore(ledger["seen"]["cheer"])
+	redemption_seen.restore(ledger["seen"]["redemption"])
 	if not jumpscare_queue.waiting_changed.is_connected(_save_paid_ledger):
 		jumpscare_queue.waiting_changed.connect(_save_paid_ledger)
 	var pending: Array = ledger["pending"]
@@ -390,7 +408,7 @@ func _load_paid_ledger() -> void:
 	_save_paid_ledger()
 
 
-# Writes the paid ledger: paid_seen, cheer_seen and the paid triggers in
+# Writes the paid ledger: paid_seen, cheer_seen, redemption_seen and the paid triggers in
 # jumpscare_queue that haven't started (RSEffects.Queue.pending_snapshot).
 # Called right after a new paid id is recorded (before its effect runs), after
 # one is released, and on every jumpscare_queue change. Nothing before
@@ -404,7 +422,7 @@ func _save_paid_ledger() -> void:
 			pending.append({"table": p.entry.table, "key": p.entry.key, "event": p.data.to_persist_dict()})
 	var ledger := {
 		"version": RSPaidLedger.VERSION,
-		"seen": {"paid": paid_seen.ids(), "cheer": cheer_seen.ids()},
+		"seen": {"paid": paid_seen.ids(), "cheer": cheer_seen.ids(), "redemption": redemption_seen.ids()},
 		"pending": pending,
 	}
 	paid_ledger_saves += 1
@@ -684,6 +702,19 @@ func on_first_session_message(t_message: TwitchChatMessage) -> void:
 
 
 func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
+	# Relay redemptions only (the direct-Twitch path has no id and no replay):
+	# a repeated envelope id (nivek re-sending it, or re-delivering it after a
+	# crash) runs nothing, then a replayed or stale one runs nothing. Both
+	# return before any await. RSSummaryMng counts on its own (a replayed one
+	# is still counted, once), and the relay advances its cursor either way.
+	if _redemption_duplicate(data):
+		_log.i("Reward '%s' from %s: duplicate id %s (seq %d), skipped" % [data.reward_title, data.username, data.relay_event_id, data.relay_seq])
+		return
+	var stale := redemption_stale_reason(data)
+	if not stale.is_empty():
+		redemptions_skipped += 1
+		_log.i("Reward '%s' from %s %s (seq %d): no effect run" % [data.reward_title, data.username, stale, data.relay_seq])
+		return
 	_log.i("Channel points redeemed. %s -> %s" % [data.username, data.reward_title] )
 	var user: RSUser = await RS.user_mng.get_any_user_from_username(data.username)
 	#if await !RS.no_obs_ws.is_stream_on: chat_on_stream_off(data.username); return
@@ -786,6 +817,43 @@ func on_power_up(data: RSTwitchEventData):
 		return
 	# Viewer credit comes from the run callable itself (_thanks_first), when it starts.
 	_paid_run("power_up", e, data)
+
+
+# True when this relay channel-point redemption (relay_event_id) was handled
+# before; counts it in redemption_duplicates. Otherwise records it in
+# redemption_seen and saves the paid ledger at once, before the effect runs
+# (same crash reasoning as _paid_duplicate). An empty id is never a duplicate.
+func _redemption_duplicate(data: RSTwitchEventData) -> bool:
+	if data.relay_event_id.is_empty():
+		return false
+	if not redemption_seen.check_and_record("redemption:%s" % data.relay_event_id):
+		_save_paid_ledger()
+		return false
+	redemption_duplicates += 1
+	return true
+
+
+## Why a channel-point redemption must run no effect, or "" to run it. Only
+## relay events can be refused; a direct-Twitch one (relay_replay false, no
+## relay_ts) is always "".
+##   - relay_replay (delivered with the reconnect backlog before "ready", i.e.
+##     redeemed while the overlay was closed, or flagged replay/backfill by
+##     nivek): refused, whatever its age, so a pile of old redemptions (some
+##     act on Twitch: Force raid, Change Stream Title) never fires at Start.
+##   - Live, but its server ts is more than REDEMPTION_MAX_AGE_S older than the
+##     newest relay event seen on the connection (server to server): refused.
+## Unlike turn_stream_off_stale_reason, a live event without a ts is kept and
+## the local clock is not used (as for live slots spins): a PC clock running
+## fast or slow must not drop ordinary live redemptions.
+static func redemption_stale_reason(data: RSTwitchEventData) -> String:
+	if data == null:
+		return "has no data"
+	if data.relay_replay:
+		return "was replayed (reconnect backlog, or flagged replay/backfill)"
+	if data.relay_ts >= 0.0 and data.relay_newest_ts >= 0.0 \
+			and data.relay_newest_ts - data.relay_ts > REDEMPTION_MAX_AGE_S:
+		return "is %.0f s older than the newest relay event" % (data.relay_newest_ts - data.relay_ts)
+	return ""
 
 
 # True when this paid relay event (kind + relay_event_id) was handled before;

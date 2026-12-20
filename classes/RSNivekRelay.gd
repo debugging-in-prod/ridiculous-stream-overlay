@@ -15,7 +15,8 @@ class_name RSNivekRelay
 ## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers), plus how
 ## it arrived (relay_replay: replayed backlog or flagged replay/backfill;
 ## relay_ts / relay_newest_ts: server times) so a live-only effect (Turn
-## Stream Off, RSCustom.turn_stream_off_stale_reason) can refuse replayed or stale
+## Stream Off, RSCustom.turn_stream_off_stale_reason) and channel-point reward
+## effects (RSCustom.redemption_stale_reason) can refuse replayed or stale
 ## events. Every other consumer ignores those, so replay behaves as before. See
 ## ~/code/nivek cmd/core-api overlay relay.
 ##
@@ -514,10 +515,11 @@ func _handle_event(event: Variant) -> void:
 	# Advance the cursor for EVERY event we consume -- including unknown kinds,
 	# malformed payloads, and slots spins that are invalid, duplicate,
 	# stale or hidden -- so a reconnect never replays them. Persist after handling
-	# so a crash mid-emit re-delivers rather than skips. Paid events carrying an
-	# id are not run twice by that re-delivery: RSCustom saves their id to the
-	# paid ledger (RSPaidLedger) before the effect runs and skips it as a
-	# duplicate after the restart.
+	# so a crash mid-emit re-delivers rather than skips. Paid events and
+	# channel-point redemptions carrying an id are not run twice by that
+	# re-delivery: RSCustom saves their id to the paid ledger (RSPaidLedger)
+	# before the effect runs and skips it as a duplicate after the restart (a
+	# redemption re-delivered in the backlog is skipped as replayed anyway).
 	# Guard: a seq-0 frame (goal state) never moves or writes the cursor.
 	if seq > 0 and seq > _last_seq:
 		_last_seq = seq

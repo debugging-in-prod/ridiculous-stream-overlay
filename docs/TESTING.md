@@ -685,7 +685,19 @@ data.
   counts nothing (no double firing). Frames with missing, null or wrongly
   typed fields emit `""` / 0 defaults without errors, a non-object payload is
   dropped, and the cursor passes every frame. With the token cleared it is
-  back on twitcher and the Twitch redemption runs. Last, a relay redemption
+  back on twitcher and the Twitch redemption runs. Replay and dedupe (while
+  the relay is the source): a redemption replayed before `ready`, one flagged
+  `replay` and a live one whose `ts` is 600 s older than the newest relay
+  event run nothing (`redemptions_skipped` + 3; `redemption_stale_reason`
+  also checked directly, a direct-Twitch event is never refused), are each
+  counted once in the summary, and the cursor (memory and file) passes each.
+  The id from the first frame and the replayed id resent live run nothing
+  and aren't counted again (`RSCustom.redemption_duplicates` and
+  `RSSummaryMng.redemption_duplicates` + 2), the cursor still advances; both
+  ids are in the paid ledger file (`"seen"` → `"redemption"`), and a fresh
+  RSCustom loading a copy of it skips the id (restart after a crash). An
+  empty id runs every time; a ledger file without `"redemption"` and a
+  summary without `counted_redemption_ids` load with none. Last, a relay redemption
   from an unseen viewer adds no names to `RSDiagnostics.collect_names()`
   (the relay registers none). `startup_before_start` / `startup_after_start`
   also check the redemption consumers are unbound before Start and on
