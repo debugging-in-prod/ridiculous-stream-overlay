@@ -542,6 +542,11 @@ var follow_rescued := {"twitch": 0, "relay": 0}
 ## Copies dropped while the other source owned follows, passed on when follows
 ## moved to their source (_hand_over_follows), per source.
 var follow_handed_over := {"twitch": 0, "relay": 0}
+## Follows where the relay owned follows and its copy was replayed or stale
+## (RSCustom.follow_stale_reason), so Twitcher's waiting copy of the same
+## follow was passed on instead (_route_follow; also counted in
+## follow_routed["twitch"]).
+var follow_swapped: int = 0
 
 ## How long one source's copy of a follow can pair with the other source's
 ## copy. nivek flushes what arrived during the replay right after "ready", and
@@ -608,6 +613,9 @@ func _on_relay_followed(data: RSTwitchEventData) -> void:
 #   backlog copy, or ownership moved without a handover), and a relay copy is
 #   swapped for Twitcher's (a relay copy may be replayed or stale, which
 #   RSCustom refuses to alert on).
+# - The relay owns follows and its copy pairs with Twitcher's waiting copy:
+#   the relay copy is passed on, unless RSCustom would refuse it (replayed or
+#   stale), then Twitcher's live copy is (follow_swapped, _twitch_copy_for).
 # - No pair: the owner's copy is passed on, the other one dropped
 #   (follow_dropped); either is remembered, and a dropped one is passed on if
 #   follows move to its source inside the window and the other source never
@@ -635,8 +643,34 @@ func _route_follow(data: RSTwitchEventData, source: Object) -> void:
 		_log.d("follow from %s passed on: the other source's copy was dropped" % src)
 	elif paired.is_empty():
 		_remember_follow(key, src, data, true)
+	elif src == "relay" and not RSCustom.follow_stale_reason(data).is_empty():
+		# The relay owns follows, its copy pairs with Twitcher's waiting copy
+		# (dropped as non-owner), but RSCustom would refuse the relay copy
+		# (replayed or stale: the live-only alert rule), losing the alert for a
+		# follow Twitcher saw live. Twitcher's copy is passed on instead.
+		data = _twitch_copy_for(paired["data"], data)
+		src = "twitch"
+		follow_swapped += 1
+		_log.d("follow from relay replayed or stale: passed on Twitcher's waiting copy instead")
+		# Remembered as delivered, so another relay copy of this follow inside
+		# the window pairs with it and is dropped instead of alerting again.
+		_remember_follow(key, src, data, true)
 	follow_routed[src] += 1
 	followed.emit(data)
+
+
+# Twitcher's waiting copy of a follow, passed on in place of a replayed or
+# stale relay copy (_route_follow). It carries the relay copy's envelope id
+# (and seq, for the log), so RSCustom.follow_seen records that id and a
+# re-delivery of the envelope is refused as a duplicate, as it would be had
+# the relay copy itself been passed on. relay_replay / relay_ts stay unset (a
+# live direct-Twitch event), so RSCustom alerts on it. Twitcher's copy was
+# only ever stored by the router (nothing else listens to
+# RSTwitcher.followed), so setting the id on it is safe.
+static func _twitch_copy_for(twitch_data: RSTwitchEventData, relay_data: RSTwitchEventData) -> RSTwitchEventData:
+	twitch_data.relay_event_id = relay_data.relay_event_id
+	twitch_data.relay_seq = relay_data.relay_seq
+	return twitch_data
 
 
 # Records who owns follows now and hands them over when the owner changed
@@ -801,15 +835,24 @@ func load_settings():
 	_log.i("Loading settings from %s..." % RSSettings.data_dir)
 	settings = loader.load_settings(settings)
 	if loader.last_load_unreadable:
-		# settings.tres exists but could not be read, and the defaults are now in
-		# memory: keep the file, back it up and refuse every save this session.
+		# settings.tres exists but could not be read (or was cut off, see
+		# RSSettings.is_cut_off), and the defaults are now in memory: keep the
+		# file, back it up and refuse every save this session.
 		loader.quarantine_unreadable_settings()
 	elif settings != null and not settings.migrated_keys.is_empty():
 		# An older settings.tres with renamed keys (RSSettings.LEGACY_RENAMED_KEYS):
-		# their values are already in the new properties. Save once (debounced)
-		# so the file holds the new keys; nothing is reset. Names only, no values.
-		_log.i("Settings: migrated renamed key(s) %s; saving them under the new names." % ", ".join(settings.migrated_keys))
-		mark_settings_dirty()
+		# their values are already in the new properties. Keep a copy of the file
+		# as it is, then save once (debounced) so the file holds the new keys;
+		# nothing is reset. Without the copy nothing is saved this session (the
+		# loader blocks saves and the config window warns). Names only, no values.
+		if loader.backup_settings_before_migration():
+			_log.i("Settings: migrated renamed key(s) %s; saving them under the new names." % ", ".join(settings.migrated_keys))
+			mark_settings_dirty()
+		else:
+			_log.e("Settings: renamed key(s) %s not saved under the new names: no backup copy could be written." % ", ".join(settings.migrated_keys))
+	if settings != null and not settings.unknown_keys().is_empty():
+		# Keys from a newer version: kept as they are and written back on save.
+		_log.i("Settings: keeping %d key(s) this version doesn't know: %s" % [settings.unknown_keys().size(), ", ".join(settings.unknown_keys())])
 
 
 ## Returns OK when settings.tres was written. Files that must match what is

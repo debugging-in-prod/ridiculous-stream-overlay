@@ -31,6 +31,13 @@
 #               (toggle off, Send diagnostics disabled, no report attempted) and
 #               stays off and unwritten on disk after the saves
 #               (share_diagnostics_default / share_diagnostics_saved_off).
+#               The OBS scene / source names (RSSettings.OBS_NAME_DEFAULTS),
+#               absent from the fixture, load as their defaults (the names
+#               that used to be hard-coded), the config drawer shows them, and
+#               the saves write none of them (obs_names_default /
+#               obs_names_not_written); then one name is saved through the
+#               drawer next to every fixture value unchanged
+#               (obs_name_save_preserves; restart loads it).
 #               effects_volume_percent, absent from the fixture, loads as 100
 #               (slider 100 %, Effects bus at 0 dB); the slider is then dragged
 #               to RESTART_EFFECTS_VOLUME (one preview sound on release, none
@@ -62,18 +69,43 @@
 #               connected, and every save writes the new key and drops the old
 #               one. The reward toggle's key is retired (RETIRED_KEYS): the
 #               file still loads, the config window has no such toggle, and
-#               every save drops the key.
+#               every save drops the key. Before that first save one verified
+#               copy of the fixture file is kept as
+#               settings.tres.pre-migration-<UTC> (migration_backup); the other
+#               cases make no such copy (no_migration_backup).
+#   newer_keys  the same checks on tests/fixtures/upgrade_v3 (upgrade_v1 plus
+#               the end markers, four keys from a "newer version" and a comment
+#               line), staged with CRLF line endings and no final newline: the
+#               file is not taken for a cut-off one (not_cut_off), the newer
+#               keys load in file order with their values (newer_keys_loaded)
+#               and every save writes them back unchanged (compared through
+#               `expected` after each save, and newer_keys_saved at the end),
+#               while the retired key is dropped as in preserve. Every
+#               preserve-like case checks that the saved file starts with
+#               settings_file_begin and ends with settings_file_end
+#               (saved_end_markers).
 #   restart     a second boot on the data the preserve case left (the wrapper
-#               runs it right after preserve, nothing restaged): every fixture
-#               value and the values preserve saved are loaded, the Effects
+#               runs it right after preserve, upgrade_turn_stream_off and
+#               upgrade_newer_keys, nothing restaged): every upgrade_v1 value
+#               and the values preserve saved are loaded, the Effects
 #               volume is back at RESTART_EFFECTS_VOLUME (slider, readout and
-#               Effects bus applied at boot), the Notifications bus at 0 dB.
+#               Effects bus applied at boot), the OBS overlay scene name is
+#               PRESERVE_OBS_SCENE (the other OBS names defaults), the
+#               Notifications bus at 0 dB; the saved file is not taken for a
+#               cut-off one and nothing is migrated again (restart_not_cut_off,
+#               restart_no_migration).
 #   corrupt     settings.tres is garbage text,
-#   wrong_type  settings.tres is a valid resource that is not an RSSettings:
+#   wrong_type  settings.tres is a valid resource that is not an RSSettings,
+#   truncated   settings.tres is the upgrade_v3 file cut off between two
+#               properties (Godot's loader accepts it; RSSettings.is_cut_off):
 #               the save block is on, a backup copy exists with the same bytes,
-#               the config window shows the warning, and the debounced save, the
+#               the config window shows the warning ("incomplete (cut off)" for
+#               truncated only), and the debounced save, the
 #               close-request save and a direct save are all refused with the
-#               file unchanged.
+#               file unchanged. truncated also cuts a freshly saved temp file
+#               in the middle of its lines (mid_line_cuts, see
+#               _check_mid_line_cuts): each cut fails to load or loads as cut
+#               off; the parse errors Godot logs for them are expected.
 # RSO_UPGRADE_DATA_DIR is the data folder settings.ini points at.
 #
 # Byte-level checks of the other files (settings.ini, auth.conf,
@@ -83,6 +115,8 @@
 # (exit 0) or UPGRADE_FAIL (exit 1). Run it through the wrapper only:
 #   tests/run_upgrade.sh <godot> upgrade_preserve
 #   tests/run_upgrade.sh <godot> upgrade_turn_stream_off
+#   tests/run_upgrade.sh <godot> upgrade_newer_keys
+#   tests/run_upgrade.sh <godot> upgrade_truncated
 #
 # Offline: the overlay is never started here (no "Save & Start Overlay"), so
 # RSTwitcher.start never runs, and the fixture keeps the relay (empty
@@ -99,14 +133,24 @@ const Isolation := preload("res://tests/test_isolation.gd")
 const FIXTURE_SETTINGS := "res://tests/fixtures/upgrade_v1/data/settings.tres"
 ## Case turn_stream_off_migrate: upgrade_v1 plus the pre-rename Turn Stream Off keys.
 const FIXTURE_SETTINGS_V2 := "res://tests/fixtures/upgrade_v2/data/settings.tres"
+## Case newer_keys: upgrade_v1 plus the end markers and keys from a newer version.
+const FIXTURE_SETTINGS_V3 := "res://tests/fixtures/upgrade_v3/data/settings.tres"
 const BOOT_TIMEOUT_S := 20.0
-const CASES: Array[String] = ["preserve", "restart", "turn_stream_off_migrate", "corrupt", "wrong_type"]
+const CASES: Array[String] = ["preserve", "restart", "turn_stream_off_migrate", "newer_keys", "corrupt", "wrong_type", "truncated"]
+## Cases that run _check_preserve (the others but restart run _check_blocked).
+const PRESERVE_CASES: Array[String] = ["preserve", "turn_stream_off_migrate", "newer_keys"]
+## Keys RSSettings doesn't declare, written into the upgrade_v3 fixture as a
+## newer version could (case newer_keys): kept on load, written back on save.
+const NEWER_KEYS: Array[String] = ["newer_version_note", "newer_version_list", "newer_version_map", "newer_version_count"]
 ## "Effects volume" the preserve case saves and the restart case must load
 ## (tests/run_upgrade.sh greps settings.tres for it too).
 const RESTART_EFFECTS_VOLUME := 37
 ## What preserve writes on top of the fixture (restart checks them).
 const PRESERVE_THANKS_MIN_BITS := 9
 const PRESERVE_DISCORD := "https://discord.gg/fixtureUpgrade"
+## OBS overlay scene name the preserve case saves through the config drawer
+## (the restart case must load it; the other OBS names stay defaults).
+const PRESERVE_OBS_SCENE := "Fixture Upgrade Scene"
 ## Fixture keys whose RSSettings field was removed on purpose. Old settings.tres
 ## files still contain them; they are ignored on load and dropped on save. Every
 ## other fixture key must still round-trip.
@@ -204,7 +248,7 @@ func _run(started: Array) -> void:
 	var expected_dir := OS.get_environment("RSO_UPGRADE_DATA_DIR")
 	_report("data_dir_from_settings_ini", _same_path(RSSettings.data_dir, expected_dir),
 		"RSSettings.data_dir='%s' expected '%s'" % [RSSettings.data_dir, expected_dir])
-	if _case == "preserve" or _case == "turn_stream_off_migrate":
+	if _case in PRESERVE_CASES:
 		await _check_preserve()
 	elif _case == "restart":
 		_check_restart()
@@ -289,6 +333,21 @@ func _check_preserve() -> void:
 	# treated as unreadable.
 	_report("not_quarantined", RS.settings is RSSettings and not loader.settings_quarantined and not loader.last_load_unreadable,
 		"settings=%s quarantined=%s unreadable=%s" % [RS.settings, loader.settings_quarantined, loader.last_load_unreadable])
+	# Not taken for a cut-off file: upgrade_v1/v2 have no end markers (older
+	# format), upgrade_v3 has both and is staged with CRLF line endings and no
+	# final newline (newer_keys).
+	_report("not_cut_off", not loader.last_load_cut_off and not loader.settings_cut_off and not RS.settings.is_cut_off(),
+		"last_load_cut_off=%s settings_cut_off=%s is_cut_off=%s" % [loader.last_load_cut_off, loader.settings_cut_off, RS.settings.is_cut_off()])
+	_check_migration_backup(migrate)
+	# Keys from a newer version (upgrade_v3 only) are kept in file order; the
+	# retired and renamed keys are not kept as unknown keys.
+	var unknown: PackedStringArray = RS.settings.unknown_keys()
+	if _case == "newer_keys":
+		var newer_bad := _diff(RS.settings, _subset(expected, NEWER_KEYS))
+		_report("newer_keys_loaded", unknown == PackedStringArray(NEWER_KEYS) and newer_bad.is_empty(),
+			"unknown_keys=[%s] differs: %s" % [", ".join(unknown), ", ".join(newer_bad)])
+	else:
+		_report("no_unknown_keys", unknown.is_empty(), "unknown_keys=[%s]" % ", ".join(unknown))
 	_check_retired_loaded(retired)
 	var mem_bad := _diff(RS.settings, expected)
 	_report("loaded_in_memory", mem_bad.is_empty(), "differs: %s" % ", ".join(mem_bad))
@@ -306,6 +365,16 @@ func _check_preserve() -> void:
 		and wc.ln_discord_url.text == RSSettings.DISCORD_URL_DEFAULT
 	_report("discord_url_default", discord_default, "fixture_has_key=%s discord_url='%s' field='%s'" % [
 		expected.has("discord_url"), RS.settings.discord_url, wc.ln_discord_url.text])
+	# The OBS scene / source names are newer than the fixture format: each loads
+	# as its default and its config field shows it.
+	var obs_bad: PackedStringArray = []
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		var want: String = RSSettings.OBS_NAME_DEFAULTS[key]
+		var ln: LineEdit = wc.obs_name_edits.get(key)
+		if expected.has(String(key)) or str(RS.settings.get(key)) != want or ln == null or ln.text != want:
+			obs_bad.append(String(key))
+	_report("obs_names_default", obs_bad.is_empty() and wc.obs_name_edits.size() == RSSettings.OBS_NAME_DEFAULTS.size(),
+		"not default: %s" % ", ".join(obs_bad))
 	# roulette_widget_enabled is newer than the fixture format and not in it: it
 	# loads as the default (on) and the config toggle shows it.
 	var roulette_default: bool = not expected.has("roulette_widget_enabled") \
@@ -482,6 +551,25 @@ func _check_preserve() -> void:
 	var cm_text := FileAccess.get_file_as_string(path)
 	_report("custom_media_not_written", not cm_text.is_empty() and not cm_text.contains("custom_media"),
 		"settings.tres holds a custom_media key after saving defaults")
+	# Same for the OBS names: three saves wrote none of them.
+	var obs_written: PackedStringArray = []
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		if cm_text.contains("\n%s = " % key):
+			obs_written.append(String(key))
+	_report("obs_names_not_written", not cm_text.is_empty() and obs_written.is_empty(),
+		"written while default: %s" % ", ".join(obs_written))
+	# One OBS name saved through the drawer (Enter): written next to every
+	# fixture value; the other names stay defaults and unwritten.
+	(wc.obs_name_edits[&"obs_overlay_scene"] as LineEdit).text = PRESERVE_OBS_SCENE
+	wc.apply_obs_name_fields()
+	var after_obs := _reload(path)
+	var bad_obs := _diff(after_obs, expected)
+	var obs_text := FileAccess.get_file_as_string(path)
+	var obs_saved: bool = after_obs != null and after_obs.obs_overlay_scene == PRESERVE_OBS_SCENE \
+		and after_obs.obs_brb_source == RSSettings.OBS_NAME_DEFAULTS[&"obs_brb_source"] \
+		and not obs_text.contains("\nobs_brb_source = ")
+	_report("obs_name_save_preserves", obs_saved and bad_obs.is_empty(),
+		"scene_written=%s differs: %s" % [obs_saved, ", ".join(bad_obs)])
 	if migrate:
 		# The rewritten file holds the new key (true), not the old one. It is
 		# also in `expected`, so _diff above already compared every save. The
@@ -517,6 +605,7 @@ func _check_preserve() -> void:
 	var forgotten0: int = RS.twitcher.sign_ins_forgotten
 	_check_twitch_credentials_drawer(path, expected)
 	await _check_twitch_zero_setup(path, expected, forgotten0)
+	_check_saved_markers(path, expected)
 	_report("no_tmp_left", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres left behind")
 	# All three saves above went through tmp + rename. Boot-time saves are not counted.
 	var saves: int = loader.settings_saves_ok - saves0
@@ -645,11 +734,55 @@ func _check_twitch_zero_setup(path: String, expected: Dictionary, forgotten0: in
 	_report("twitch_zero_setup_not_logged", leaks == 0, "%d logged line(s) contain a credential value" % leaks)
 
 
+## Backup before a migration save (RSLoader.backup_settings_before_migration):
+## with renamed keys (`migrate`) exactly one "settings.tres.pre-migration-*"
+## copy with the fixture's bytes, next to settings.tres, and saving not blocked;
+## without them no such copy at all.
+func _check_migration_backup(migrate: bool) -> void:
+	var loader: RSLoader = RS.loader
+	var settings_path := RSSettings.get_settings_filepath()
+	var prefix := settings_path.get_file() + ".pre-migration-"
+	var copies := _files_with_prefix(settings_path.get_base_dir(), prefix)
+	var bk: String = loader.settings_migration_backup_path
+	if migrate:
+		var ok: bool = not bk.is_empty() and _same_path(bk.get_base_dir(), settings_path.get_base_dir()) \
+			and bk.get_file().begins_with(prefix) \
+			and FileAccess.get_file_as_bytes(bk) == FileAccess.get_file_as_bytes(_fixture_path()) \
+			and copies.size() == 1 and not loader.settings_migration_backup_failed
+		_report("migration_backup", ok, "backup='%s' copies=%d failed=%s" % [bk, copies.size(), loader.settings_migration_backup_failed])
+	else:
+		_report("no_migration_backup", bk.is_empty() and copies.is_empty() and not loader.settings_migration_backup_failed,
+			"backup='%s' copies=%d" % [bk, copies.size()])
+
+
+## The file the saves above left: settings_file_begin right after the script
+## line, settings_file_end the very last line (after the kept unknown keys),
+## and (newer_keys) every newer key still there with its fixture value.
+func _check_saved_markers(path: String, expected: Dictionary) -> void:
+	var lines := _resource_lines(FileAccess.get_file_as_string(path))
+	var begin_ok: bool = lines.size() >= 2 and lines[0].begins_with("script = ") and lines[1] == "settings_file_begin = true"
+	var end_ok: bool = lines.size() >= 3 and lines[lines.size() - 1] == "%s = true" % RSSettings.FILE_END_KEY
+	_report("saved_end_markers", begin_ok and end_ok, "begin_marker_second_line=%s end_marker_last_line=%s" % [begin_ok, end_ok])
+	if _case == "newer_keys":
+		var disk := _reload(path)
+		var bad := _diff(disk, _subset(expected, NEWER_KEYS))
+		var text := FileAccess.get_file_as_string(path)
+		var kept: bool = bad.is_empty() and disk != null and disk.unknown_keys() == PackedStringArray(NEWER_KEYS) \
+			and text.contains("\nnewer_version_count = 12345\n")
+		_report("newer_keys_saved", kept, "differs: %s unknown_keys_on_reload=[%s]" % [
+			", ".join(bad), ", ".join(disk.unknown_keys()) if disk != null else "<not loaded>"])
+
+
 func _check_blocked() -> void:
 	var loader: RSLoader = RS.loader
 	var path := RSSettings.get_settings_filepath()
 	var at_boot := FileAccess.get_file_as_bytes(path)
 	_report("unreadable_detected", loader.settings_quarantined, "settings.tres was not quarantined as unreadable")
+	# Cut off (truncated: the upgrade_v3 file cut between two properties, which
+	# Godot's loader accepts) or really unreadable (corrupt, wrong_type).
+	var want_cut: bool = _case == "truncated"
+	_report("cut_off_detected" if want_cut else "not_cut_off", loader.settings_cut_off == want_cut and loader.last_load_cut_off == want_cut,
+		"settings_cut_off=%s last_load_cut_off=%s" % [loader.settings_cut_off, loader.last_load_cut_off])
 	_report("save_blocked", loader.is_settings_save_blocked(), "no save block")
 	var backup: String = loader.settings_backup_path
 	var backup_ok: bool = not backup.is_empty() and backup.get_base_dir() == path.get_base_dir() \
@@ -659,7 +792,8 @@ func _check_blocked() -> void:
 	var wc: RSWinConfig = RS.win_config
 	var warn: Label = wc.lb_settings_warning
 	var warn_ok: bool = warn != null and warn.visible and warn.text.contains(path) \
-		and (backup.is_empty() or warn.text.contains(backup))
+		and (backup.is_empty() or warn.text.contains(backup)) \
+		and warn.text.contains("incomplete (cut off)") == want_cut
 	_report("ui_warning", warn_ok, "warning label missing, hidden or without the paths")
 
 	var refused0: int = loader.settings_saves_refused
@@ -678,10 +812,96 @@ func _check_blocked() -> void:
 	_report("file_unchanged", FileAccess.get_file_as_bytes(path) == at_boot, "settings.tres changed")
 	_report("no_tmp_written", not FileAccess.file_exists(path.get_basename() + ".tmp.tres"), "settings.tmp.tres was written")
 	print("UPGRADE saves_refused=%d" % loader.settings_saves_refused)
+	if want_cut:
+		_check_mid_line_cuts()
 
 
-## Second boot on what the preserve case saved (tests/run_upgrade.sh runs it
-## right after preserve, without restaging): the saved values are loaded and
+## Case truncated: cuts in the middle of a line of a freshly saved settings file
+## (RSSettings.is_cut_off). Most of them make Godot's loader log a parse error
+## (a cut after the "=", inside a number, a string or the end marker's "true"),
+## so they are checked here: the wrappers fail a boot only on SCRIPT ERROR
+## lines, and these are engine errors (upgrade_corrupt logs the same kind). The
+## smoke test (settings_cut_off_detection) fails a feature on any error with a
+## GDScript backtrace, so it keeps only the cuts that load without one (line
+## boundaries, inside a key). An RSSettings with a few dummy non-default values
+## is saved to a temp file in user:// (the throwaway dir); each line from the
+## one after the begin marker to the end marker is cut inside its key, right
+## after the "=", right after "= ", in the middle of its value and before its
+## last character, and the end marker's line also after each of its
+## characters. Every cut must fail to load or load as cut off, never as a
+## complete file; at least one of each must occur. RS.settings and
+## settings.tres are not touched; the temp files are removed.
+func _check_mid_line_cuts() -> void:
+	const MARK_BITS := 4321
+	const MARK_ID := "upgrade-cut-client-id-not-real"
+	var full_path := ProjectSettings.globalize_path("user://upgrade_cut_probe_full.tres")
+	var probe_path := ProjectSettings.globalize_path("user://upgrade_cut_probe.tres")
+	var src := RSSettings.new()
+	src.thanks_min_bits = MARK_BITS
+	src.kevin_channel_extras = true
+	src.cheer_reward_title = "Upgrade Cut Cheer"
+	src.obs_websocket_port = 4466
+	src.client_id = MARK_ID
+	src.redirect_port = 7272
+	var saved: bool = ResourceSaver.save(src, full_path) == OK
+	var text := FileAccess.get_file_as_string(full_path) if saved else ""
+	var lines: PackedStringArray = text.split("\n")
+	var begin_i: int = lines.find("settings_file_begin = true")
+	var end_line := "%s = true" % RSSettings.FILE_END_KEY
+	var end_i: int = lines.find(end_line)
+	if not (saved and begin_i > 0 and end_i > begin_i):
+		DirAccess.remove_absolute(full_path)
+		_report("mid_line_cuts", false, "probe file not saved as expected: saved=%s begin_line=%d end_line=%d" % [saved, begin_i, end_i])
+		return
+	# The first k lines, each with its newline, then `piece`.
+	var cut := func(k: int, piece: String) -> String:
+		return "\n".join(lines.slice(0, k)) + "\n" + piece
+	var probes: Array[String] = []
+	for k in range(begin_i + 1, end_i + 1):
+		var line: String = lines[k]
+		var eq: int = line.find(" = ")
+		var at := {}
+		if eq > 1:
+			at[int(eq * 0.5)] = true
+			at[eq + 2] = true
+			at[eq + 3] = true
+			at[eq + 3 + int((line.length() - eq - 3) * 0.5)] = true
+		at[line.length() - 1] = true
+		if k == end_i:
+			for p in range(1, line.length()):
+				at[p] = true
+		for p: int in at:
+			if p > 0 and p < line.length():
+				probes.append(cut.call(k, line.substr(0, p)))
+	var bad := PackedStringArray()
+	var cut_off := 0
+	var unreadable := 0
+	for i in probes.size():
+		var f := FileAccess.open(probe_path, FileAccess.WRITE)
+		if f == null:
+			bad.append("probe_%d_not_written" % i)
+			continue
+		f.store_string(probes[i])
+		f.close()
+		var res: Resource = ResourceLoader.load(probe_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+		if res == null:
+			unreadable += 1
+		elif res is RSSettings and (res as RSSettings).is_cut_off():
+			cut_off += 1
+		else:
+			var s := res as RSSettings
+			bad.append("probe_%d->%s" % [i, "other" if s == null \
+				else ("ok" if s.thanks_min_bits == MARK_BITS and s.client_id == MARK_ID and s.redirect_port == 7272 else "ok_partial")])
+	DirAccess.remove_absolute(full_path)
+	DirAccess.remove_absolute(probe_path)
+	var cleaned: bool = not FileAccess.file_exists(full_path) and not FileAccess.file_exists(probe_path)
+	_report("mid_line_cuts", bad.is_empty() and cut_off > 0 and unreadable > 0 and cleaned,
+		"wrong: [%s] cuts=%d cut_off=%d unreadable=%d cleaned=%s" % [", ".join(bad), probes.size(), cut_off, unreadable, cleaned])
+
+
+## Second boot on what a preserve-like case saved (tests/run_upgrade.sh runs it
+## right after preserve, turn_stream_off_migrate and newer_keys, without
+## restaging): the saved values are loaded and
 ## the Effects volume is applied at boot. Nothing is saved here.
 func _check_restart() -> void:
 	var fixture := _fixture_values()
@@ -696,8 +916,20 @@ func _check_restart() -> void:
 	var preserve_ok: bool = s.thanks_min_bits == PRESERVE_THANKS_MIN_BITS and s.discord_url == PRESERVE_DISCORD
 	_report("restart_preserve_values", preserve_ok, "thanks_min_bits=%d discord_url_is_preserve_value=%s" % [
 		s.thanks_min_bits, s.discord_url == PRESERVE_DISCORD])
+	var obs_ok: bool = s.obs_overlay_scene == PRESERVE_OBS_SCENE \
+		and s.obs_mic_input == RSSettings.OBS_NAME_DEFAULTS[&"obs_mic_input"]
+	_report("restart_obs_names", obs_ok, "overlay_scene_is_preserve_value=%s mic_input_is_default=%s" % [
+		s.obs_overlay_scene == PRESERVE_OBS_SCENE, s.obs_mic_input == RSSettings.OBS_NAME_DEFAULTS[&"obs_mic_input"]])
 	var fx_ok: bool = s.effects_volume_percent == RESTART_EFFECTS_VOLUME and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
 	_report("restart_effects_volume", fx_ok, "effects_volume_percent=%d %s" % [s.effects_volume_percent, _effects_volume_state()])
+	# The file the first boot saved (with both end markers) is not taken for a
+	# cut-off one, and holds the renamed keys under their new names already, so
+	# nothing is migrated or backed up again.
+	var not_cut: bool = not loader.last_load_cut_off and not loader.settings_quarantined and not s.is_cut_off()
+	var no_migration: bool = s.migrated_keys.is_empty() and loader.settings_migration_backup_path.is_empty()
+	_report("restart_not_cut_off", not_cut, "last_load_cut_off=%s quarantined=%s" % [loader.last_load_cut_off, loader.settings_quarantined])
+	_report("restart_no_migration", no_migration, "migrated_keys=[%s] backup='%s'" % [
+		", ".join(s.migrated_keys), loader.settings_migration_backup_path])
 
 
 ## The "Effects volume" `pct` is in effect: slider and readout show it, the
@@ -760,7 +992,11 @@ func _retired_on_disk(path: String) -> PackedStringArray:
 # ============================== helpers =======================================
 ## The repo copy of the settings.tres this case staged.
 func _fixture_path() -> String:
-	return FIXTURE_SETTINGS_V2 if _case == "turn_stream_off_migrate" else FIXTURE_SETTINGS
+	if _case == "turn_stream_off_migrate":
+		return FIXTURE_SETTINGS_V2
+	if _case == "newer_keys":
+		return FIXTURE_SETTINGS_V3
+	return FIXTURE_SETTINGS
 
 
 ## key -> value for every property in the fixture's [resource] section (the
@@ -779,6 +1015,44 @@ func _fixture_values() -> Dictionary:
 		var key := line.substr(0, eq)
 		if key != "script":
 			out[key] = str_to_var(line.substr(eq + 3))
+	return out
+
+
+## The entries of `d` whose key is in `keys`.
+func _subset(d: Dictionary, keys: Array[String]) -> Dictionary:
+	var out: Dictionary = {}
+	for key: String in keys:
+		if d.has(key):
+			out[key] = d[key]
+		else:
+			out[key] = "<missing from the fixture>"
+	return out
+
+
+## Property lines of a saved .tres's [resource] section (blank lines and
+## "; comments" skipped, CR stripped).
+func _resource_lines(text: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var in_resource := false
+	for raw: String in text.split("\n"):
+		var line := raw.strip_edges()
+		if line.begins_with("["):
+			in_resource = line == "[resource]"
+			continue
+		if in_resource and not line.is_empty() and not line.begins_with(";"):
+			out.append(line)
+	return out
+
+
+## File names in `dir` that begin with `prefix`.
+func _files_with_prefix(dir: String, prefix: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var da := DirAccess.open(dir)
+	if da == null:
+		return out
+	for f: String in da.get_files():
+		if f.begins_with(prefix):
+			out.append(f)
 	return out
 
 

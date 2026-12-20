@@ -1,5 +1,5 @@
 extends SceneTree
-## Test double for tests/verify_isolation.sh step 11 (self_check --auth cases).
+## Test double for tests/verify_isolation.sh step 13 (self_check --auth cases).
 ## Not part of the app. Run in a throwaway project (no autoloads), like
 ## tests/self_check_auth.gd. Only fake sentinel values ever reach it.
 ##

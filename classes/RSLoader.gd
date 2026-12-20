@@ -27,11 +27,27 @@ var settings_saves_ok: int = 0
 ## True when the last load_settings() found settings.tres but could not use it
 ## and fell back to p_default (no usable settings.tmp.tres either).
 var last_load_unreadable: bool = false
+## True when the last load_settings() found settings.tres cut off (it loads,
+## but holds RSSettings' begin marker without the end marker, see
+## RSSettings.is_cut_off). Handled like an unreadable file.
+var last_load_cut_off: bool = false
+## The file the last load_settings() returned settings from (settings.tres or
+## settings.tmp.tres), "" when it returned p_default.
+var last_loaded_path: String = ""
+## True once quarantine_unreadable_settings() ran for a cut-off settings.tres.
+var settings_cut_off: bool = false
+## Copy of settings.tres kept before renamed keys are saved under their new
+## names (backup_settings_before_migration), "" if none was needed or made.
+var settings_migration_backup_path: String = ""
+## True when that copy could not be written: saving is blocked this session.
+var settings_migration_backup_failed: bool = false
 
 
 func load_settings(p_default: RSSettings = null) -> RSSettings:
 	var path_to_settings_file := RSSettings.get_settings_filepath()
 	last_load_unreadable = false
+	last_load_cut_off = false
+	last_loaded_path = ""
 	if FileAccess.file_exists(path_to_settings_file):
 		# settings.tres always wins when it loads. A leftover settings.tmp.tres
 		# (a save whose write or final move failed, see save_settings) is used
@@ -39,13 +55,24 @@ func load_settings(p_default: RSSettings = null) -> RSSettings:
 		# Godot's text loader accepts a file cut off between properties, so the
 		# missing fields (tokens, client id/secret) would silently become
 		# defaults and the next save would write them over the main file.
+		# A cut-off main file (RSSettings.is_cut_off: only files saved since the
+		# end markers exist can be told apart from an older, shorter file) is
+		# handled like an unreadable one.
 		var loaded_settings = ResourceLoader.load(path_to_settings_file)
 		if loaded_settings == null:
 			_log.w("[load_settings] Failed to load settings or was null: %s" % [path_to_settings_file])
 			var from_tmp := _load_settings_tmp()
 			last_load_unreadable = from_tmp == null
 			return from_tmp if from_tmp != null else p_default
+		if loaded_settings is RSSettings and (loaded_settings as RSSettings).is_cut_off():
+			_log.e("[load_settings] %s is incomplete: it ends before its last line (%s), so it was cut off; not using it" % [
+				path_to_settings_file, RSSettings.FILE_END_KEY])
+			last_load_cut_off = true
+			var tmp_for_cut := _load_settings_tmp()
+			last_load_unreadable = tmp_for_cut == null
+			return tmp_for_cut if tmp_for_cut != null else p_default
 		if loaded_settings is RSSettings:
+			last_loaded_path = path_to_settings_file
 			return loaded_settings
 		_log.e("[load_settings] Expected RSSettings but found %s at %s" % [RSUtl.get_type_string(loaded_settings), path_to_settings_file])
 		var tmp_settings := _load_settings_tmp()
@@ -118,8 +145,12 @@ func _load_settings_tmp() -> RSSettings:
 	# Bypass the resource cache: the tmp file is rewritten on every save, and a
 	# cached copy from an earlier load would hide the new contents.
 	var loaded = ResourceLoader.load(tmp_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if loaded is RSSettings and (loaded as RSSettings).is_cut_off():
+		_log.w("[load_settings] Temp settings file is incomplete (cut off): %s" % [tmp_path])
+		return null
 	if loaded is RSSettings:
 		_log.w("[load_settings] Recovered settings from %s" % [tmp_path])
+		last_loaded_path = tmp_path
 		return loaded
 	_log.w("[load_settings] Temp settings file is unreadable: %s" % [tmp_path])
 	return null
@@ -144,27 +175,59 @@ func block_settings_save(reason: String) -> void:
 ## For a settings.tres that exists but could not be read (last_load_unreadable):
 ## leaves the file untouched, copies it next to itself and blocks saving, so the
 ## defaults now in memory never replace the user's settings.
+## A cut-off settings.tres (last_load_cut_off) is handled the same way, with
+## settings_cut_off set so the warning can say so.
 func quarantine_unreadable_settings() -> void:
 	var path := RSSettings.get_settings_filepath()
 	settings_quarantined = true
+	settings_cut_off = last_load_cut_off
+	var problem := "is incomplete (cut off)" if settings_cut_off else "could not be read"
 	settings_backup_path = _backup_unreadable_settings(path)
 	if settings_backup_path.is_empty():
-		block_settings_save("%s could not be read (no backup copy could be written)" % path)
+		block_settings_save("%s %s (no backup copy could be written)" % [path, problem])
 	else:
-		block_settings_save("%s could not be read (backup copy: %s)" % [path, settings_backup_path])
+		block_settings_save("%s %s (backup copy: %s)" % [path, problem, settings_backup_path])
 
 
-## Byte copy of `path` as "<path>.unreadable-<YYYYMMDDTHHMMSSZ>" (UTC, no colons
-## so the name is valid on Windows). Never replaces an existing file. An earlier
-## backup with the same bytes is reused, so relaunching with the same broken
-## file doesn't pile up copies. Returns the backup path, or "" if no verified
-## copy could be written.
+## For settings loaded with renamed keys (RSSettings.migrated_keys not empty),
+## before the save that writes them under their new names: a verified copy of
+## the file they were loaded from (last_loaded_path), as
+## "<file>.pre-migration-<YYYYMMDDTHHMMSSZ>", next to it. Never replaces an
+## existing file; an identical earlier copy is reused, so relaunching before
+## the migration was saved doesn't pile up copies. Returns true when the copy
+## exists. When it can't be written, nothing may rewrite the file: saving is
+## blocked for the session (settings_migration_backup_failed, the config window
+## warns) and the file keeps its old keys, which still load (migrated in memory
+## again) on the next start.
+func backup_settings_before_migration() -> bool:
+	if last_loaded_path.is_empty():
+		return true # nothing on disk to keep
+	settings_migration_backup_path = _backup_settings_copy(last_loaded_path, "pre-migration")
+	if not settings_migration_backup_path.is_empty():
+		_log.i("Settings: kept a copy of %s before saving renamed keys: %s" % [last_loaded_path, settings_migration_backup_path])
+		return true
+	settings_migration_backup_failed = true
+	block_settings_save("no backup copy of %s could be written before saving its renamed keys under their new names" % last_loaded_path)
+	return false
+
+
+## Byte copy of an unreadable `path` as "<path>.unreadable-<YYYYMMDDTHHMMSSZ>"
+## (_backup_settings_copy).
 func _backup_unreadable_settings(path: String) -> String:
+	return _backup_settings_copy(path, "unreadable")
+
+
+## Byte copy of `path` as "<path>.<tag>-<YYYYMMDDTHHMMSSZ>" (UTC, no colons so
+## the name is valid on Windows). Never replaces an existing file. An earlier
+## "<path>.<tag>-*" backup with the same bytes is reused, so relaunching with
+## the same file doesn't pile up copies. Returns the backup path, or "" if no
+## verified copy could be written.
+func _backup_settings_copy(path: String, tag: String) -> String:
 	var original := FileAccess.get_file_as_bytes(path)
 	if FileAccess.get_open_error() != OK:
 		return ""
 	var dir := path.get_base_dir()
-	var prefix := path.get_file() + ".unreadable-"
+	var prefix := "%s.%s-" % [path.get_file(), tag]
 	var da := DirAccess.open(dir)
 	if da != null:
 		for f: String in da.get_files():
@@ -172,10 +235,10 @@ func _backup_unreadable_settings(path: String) -> String:
 				return dir.path_join(f)
 	var t := Time.get_datetime_dict_from_system(true)
 	var stamp := "%04d%02d%02dT%02d%02d%02dZ" % [t["year"], t["month"], t["day"], t["hour"], t["minute"], t["second"]]
-	var backup := path + ".unreadable-" + stamp
+	var backup := "%s.%s-%s" % [path, tag, stamp]
 	var n := 1
 	while FileAccess.file_exists(backup):
-		backup = "%s.unreadable-%s-%d" % [path, stamp, n]
+		backup = "%s.%s-%s-%d" % [path, tag, stamp, n]
 		n += 1
 	if DirAccess.copy_absolute(path, backup) != OK:
 		return ""

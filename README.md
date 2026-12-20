@@ -136,14 +136,22 @@ folders. Back it up before experimenting. `settings.tres` can contain
 credentials, so never commit or share it.
 
 If `settings.tres` exists but can't be read (damaged, or not a settings
-file), the overlay starts with default settings but never overwrites the
-file. It writes a copy next to it, `settings.tres.unreadable-<UTC time>`,
-saves nothing for the rest of the session, and shows a warning at the top of
-the config window. Fix or restore the file (or delete it to start fresh),
-then restart. The same save block, without a copy, applies when
-`settings.ini` can't be read or names a folder that can't be used.
-`settings.ini` itself is only written when it doesn't hold the data folder
-yet.
+file), or is incomplete (cut off, for example by a crash or a full disk), the
+overlay starts with default settings but never overwrites the file. It writes
+a copy next to it, `settings.tres.unreadable-<UTC time>`, saves nothing for
+the rest of the session, and shows a warning at the top of the config window.
+Fix or restore the file (or delete it to start fresh), then restart. The same
+save block, without a copy, applies when `settings.ini` can't be read or names
+a folder that can't be used. `settings.ini` itself is only written when it
+doesn't hold the data folder yet.
+
+Every save writes `settings_file_begin = true` as the first setting and
+`settings_file_end = true` as the last; that is how a cut-off file is
+recognised, so keep both lines when you edit `settings.tres` by hand (add
+your own lines anywhere). When an update renames a setting, a copy of the old
+file is kept first as `settings.tres.pre-migration-<UTC time>`. Settings
+written by a newer version that this version doesn't know are kept and
+written back unchanged.
 
 Media you add (sounds, videos, custom beans) stays on your PC. Godot plays
 WAV, Ogg Vorbis and MP3 audio, and Ogg Theora (`.ogv`) video. Convert other

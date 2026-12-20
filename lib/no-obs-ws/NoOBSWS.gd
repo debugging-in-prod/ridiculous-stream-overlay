@@ -116,8 +116,9 @@ var is_mic_muted := false:
 	set(val):
 		is_mic_muted = val
 		scenes_updated.emit()
-		var mute_icon_id = await get_scene_item_id("Overlay Stream", "mute_icon")
-		set_item_enabled("Overlay Stream", mute_icon_id, val)
+		var scene: String = obs_name(&"obs_overlay_scene")
+		var mute_icon_id = await get_scene_item_id(scene, obs_name(&"obs_mute_icon_source"))
+		set_item_enabled(scene, mute_icon_id, val)
 var is_brave_muted := false:
 	set(val):
 		is_brave_muted = val
@@ -126,6 +127,14 @@ var is_pixelate_on := false:
 	set(val):
 		is_pixelate_on = val
 		scenes_updated.emit()
+
+
+## The configured OBS scene/source/filter name for `key` (an
+## RSSettings.OBS_NAME_DEFAULTS property; the default without settings).
+static func obs_name(key: StringName) -> String:
+	if RS.settings == null:
+		return str(RSSettings.OBS_NAME_DEFAULTS.get(key, ""))
+	return RS.settings.obs_name(key)
 
 
 func start():
@@ -149,14 +158,15 @@ func start_connection() -> void:
 	if !is_state_open:
 		await connection_ready
 	
-	# "Mic/Aux", "Brave" and main_desk's "Blur" are Kevin's OBS source names:
-	# only read with kevin_channel_extras on. The stream status is generic.
+	# The mic / browser inputs and the pixelate filter are Kevin's OBS names
+	# (configurable, RSSettings.OBS_NAME_DEFAULTS): only read with
+	# kevin_channel_extras on. The stream status is generic.
 	if RSCustom.kevin_extras_on():
-		is_mic_muted = await get_input_mute("Mic/Aux")
-		is_brave_muted = await get_input_mute("Brave")
+		is_mic_muted = await get_input_mute(obs_name(&"obs_mic_input"))
+		is_brave_muted = await get_input_mute(obs_name(&"obs_browser_input"))
 	is_stream_on = await get_stream_status()
 	if RSCustom.kevin_extras_on():
-		is_pixelate_on = await get_item_filter_enabled("main_desk", "Blur")
+		is_pixelate_on = await get_item_filter_enabled(obs_name(&"obs_pixelate_source"), obs_name(&"obs_pixelate_filter"))
 	
 
 func _on_event_received(event: NoOBSMessage) -> void:
@@ -165,9 +175,11 @@ func _on_event_received(event: NoOBSMessage) -> void:
 	if data.event_type == "StreamStateChanged":
 		is_stream_on = data.event_data.output_active
 	if data.event_type == "InputMuteStateChanged":
-		match data.event_data.input_name:
-			"Mic/Aux": is_mic_muted = data.event_data.input_muted
-			"Brave": is_brave_muted = data.event_data.input_muted
+		var input_name: String = str(data.event_data.input_name)
+		if input_name == obs_name(&"obs_mic_input"):
+			is_mic_muted = data.event_data.input_muted
+		elif input_name == obs_name(&"obs_browser_input"):
+			is_brave_muted = data.event_data.input_muted
 
 ## OBS omits responseData entirely when a request fails -- an unknown source,
 ## scene or filter name, for instance. Every getter below used to dereference it
@@ -281,10 +293,10 @@ func set_item_filter_setting(source_name: String, filter_name: String, filter_se
 
 func toggle_mic_mute() -> void:
 	is_mic_muted = !is_mic_muted
-	set_input_mute("Mic/Aux", is_mic_muted)
+	set_input_mute(obs_name(&"obs_mic_input"), is_mic_muted)
 func toggle_brave_mute() -> void:
 	is_brave_muted = !is_brave_muted
-	set_input_mute("Brave", is_brave_muted)
+	set_input_mute(obs_name(&"obs_browser_input"), is_brave_muted)
 
 
 ## Sends OBS StopStream (the end of the Turn Stream Off countdown). If OBS is

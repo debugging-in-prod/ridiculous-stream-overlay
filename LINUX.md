@@ -232,11 +232,12 @@ anywhere.
 - **A strip under the desktop panel is not covered.** Layer surfaces respect
   other surfaces' exclusive zones by default. `set_exclusive_zone(-1)` would
   claim the full output including beneath the panel.
-- **`NoOBSWS` and `RSCustom` hardcode source names** from the original author's
-  OBS layout — inputs `Mic/Aux` and `Brave`, filter `main_desk`/`Blur`, scene
-  `Overlay Stream`/`BRB_text`. Names that do not exist in your scene collection
-  now log a warning naming the missing source instead of crashing, but the
-  corresponding buttons will not do anything.
+- **`NoOBSWS` and `RSCustom` default to the original author's OBS names**
+  (inputs `Mic/Aux` and `Brave`, filter `main_desk`/`Blur`, scene
+  `Overlay Stream`/`BRB_text`, ...). They are configurable in the config
+  window (Advanced tab, "OBS scene & source names"). Names that do not exist
+  in your scene collection log a warning naming the missing source instead of
+  crashing, but the corresponding buttons will not do anything.
 - **The engine is a fork you maintain.** Every Godot update means re-basing.
 - **GNOME on Wayland does not implement layer-shell**, so this approach will not
   work there. On GNOME or KDE under X11, always-on-top works natively and the

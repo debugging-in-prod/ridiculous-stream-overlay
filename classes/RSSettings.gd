@@ -82,6 +82,42 @@ const RS_OBJ_FOLDER = "obj/"
 const RS_SFX_FOLDER = "sfx/"
 
 
+# Cut-off detection (#48). Godot's text resource loader accepts a settings.tres
+# cut off between properties (or in the middle of a key name): the missing keys
+# silently load as defaults and the next save would write those defaults over
+# the user's file. So every save writes two marker lines:
+#   settings_file_begin = true   the first property (declared first below)
+#   settings_file_end = true     the last property (after every exported field
+#                                and every preserved unknown key, see
+#                                _get_property_list)
+# A file that holds the begin marker but not the end marker was cut off
+# (is_cut_off); RSLoader treats it like an unreadable file. Files without the
+# begin marker (every release before the markers existed, or a file an older
+# release saved after a newer one: older releases drop both lines) are never
+# called cut off. The check uses the keys the loader set, not the file text, so
+# CRLF line endings, a missing final newline and "; comments" don't matter.
+# Rules: never rename or remove either marker, keep settings_file_begin the
+# first exported property and settings_file_end the last stored one, and keep
+# its value `true` (no prefix of `true` parses as a value, so a file cut inside
+# that line fails to load instead of loading short).
+## Always saved as true (the getter); loading the line sets _file_begin_seen.
+## The declared default (false) differs from what is saved, so editor builds,
+## which skip properties equal to their default, still write it.
+@export_storage var settings_file_begin: bool = false:
+	get: return true
+	set(value): _file_begin_seen = value == true
+const FILE_END_KEY := &"settings_file_end"
+var _file_begin_seen := false
+var _file_end_seen := false
+
+
+## True when this instance was loaded from a settings file that holds the begin
+## marker but not the end marker: the file was cut off and must not be used or
+## overwritten (RSLoader.load_settings).
+func is_cut_off() -> bool:
+	return _file_begin_seen and not _file_end_seen
+
+
 @export var welcome_version: String = &""
 
 @export var twitch_features_enabled: Array[String] = []
@@ -111,7 +147,7 @@ const RS_SFX_FOLDER = "sfx/"
 # Kevin's own channel behaviour: chat text triggers (kiwi, theyagich "wb!",
 # dawdle), the first-message-of-session handler (needs OBS), the channel-specific
 # channel-point reward titles, Kevin's chat commands and named !b presets, and
-# the actions on his hardcoded OBS names in RSCustom. Off by default so another
+# the actions on his OBS names in RSCustom (obs_* names below). Off by default so another
 # streamer's overlay only runs the generic effects. Turn on with "Kevin channel
 # extras" in the config window (Interactions tab, "Channel Extras"), or
 # `kevin_channel_extras = true` in settings.tres. The "A mullion beanz" and
@@ -196,8 +232,9 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var auto_connect : bool = false
 # max_messages_in_chat (default 100) was removed: it was never used (the chat
 # panel's cap is RSPnlChat.max_display_messages). Older settings.tres files
-# still contain it; the loader ignores the unknown key and the next save drops
-# it (tests: upgrade_preserve retired_key_*, smoke settings_retired_max_messages).
+# still contain it; it is listed in RETIRED_KEYS, so the loader ignores it
+# (unlike other unknown keys, which are kept) and the next save drops it
+# (tests: upgrade_preserve retired_key_*, smoke settings_retired_max_messages).
 
 # no-OBS-ws settings
 @export var obs_use_module := true
@@ -209,6 +246,78 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var obs_websocket_port : int
 ## Never logged or shown in clear: the config window's field is secret.
 @export var obs_websocket_password : String
+
+# OBS scene / source / filter names used by Kevin's channel-specific OBS
+# actions (NoOBSWS, RSCustom, the floating-menu OBS buttons). Every action that
+# uses them stays behind kevin_channel_extras; these fields only say which OBS
+# names those actions talk to. Set in the config window (Advanced tab, "OBS
+# scene & source names" drawer) or in settings.tres. Each default is the name
+# that used to be hard-coded, so an existing setup behaves exactly as before:
+# a settings.tres written before these existed has no key for them and loads
+# these defaults; no migration. The saver skips a field while it holds its
+# default, so an untouched install's file gains no new lines. A blank value
+# (hand-edited settings.tres) means the default (obs_name).
+## Property name -> default. Read by obs_name() and the config drawer.
+const OBS_NAME_DEFAULTS := {
+	&"obs_overlay_scene": "Overlay Stream",
+	&"obs_mute_icon_source": "mute_icon",
+	&"obs_brb_source": "BRB_text",
+	&"obs_mic_input": "Mic/Aux",
+	&"obs_browser_input": "Brave",
+	&"obs_music_input": "Mozilla",
+	&"obs_pixelate_source": "main_desk",
+	&"obs_pixelate_filter": "Blur",
+	&"obs_cam_cutout_source": "Cam-cutout",
+	&"obs_cam_composite_source": "Cam-composite",
+	&"obs_colour_filter": "Colour Correction",
+	&"obs_do_it_media": "do_it_1.mp4, do_it_2.mp4, do_it_3.mp4",
+	&"obs_panda_no_media": "Panda_no",
+}
+## Scene holding the mute icon and the cig-break BRB text.
+@export var obs_overlay_scene: String = "Overlay Stream"
+## Source in obs_overlay_scene shown while the mic is muted.
+@export var obs_mute_icon_source: String = "mute_icon"
+## Source in obs_overlay_scene toggled by the cig-break reward / button.
+@export var obs_brb_source: String = "BRB_text"
+## Audio input muted by the "Toggle mute mic on stream" reward / mic button.
+@export var obs_mic_input: String = "Mic/Aux"
+## Audio input muted by the floating-menu Brave button.
+@export var obs_browser_input: String = "Brave"
+## Audio input muted by !toggle_music.
+@export var obs_music_input: String = "Mozilla"
+## Source whose obs_pixelate_filter the floating-menu pixelate button toggles.
+@export var obs_pixelate_source: String = "main_desk"
+@export var obs_pixelate_filter: String = "Blur"
+## Sources whose obs_colour_filter "Change streamer colour" sets (colour on the
+## cutout, opacity on the composite).
+@export var obs_cam_cutout_source: String = "Cam-cutout"
+@export var obs_cam_composite_source: String = "Cam-composite"
+@export var obs_colour_filter: String = "Colour Correction"
+## Media sources restarted by "Do it!" (one picked at random), comma-separated.
+@export var obs_do_it_media: String = "do_it_1.mp4, do_it_2.mp4, do_it_3.mp4"
+## Media source restarted by !pandano.
+@export var obs_panda_no_media: String = "Panda_no"
+
+
+## The OBS name in `key` (an OBS_NAME_DEFAULTS property), trimmed; its default
+## when blank.
+func obs_name(key: StringName) -> String:
+	var v: String = str(get(key)).strip_edges()
+	return v if not v.is_empty() else str(OBS_NAME_DEFAULTS.get(key, ""))
+
+
+## The comma-separated OBS names in `key`, trimmed, blanks dropped (the
+## default list when nothing is left).
+func obs_name_list(key: StringName) -> PackedStringArray:
+	var out := PackedStringArray()
+	for part: String in obs_name(key).split(","):
+		if not part.strip_edges().is_empty():
+			out.append(part.strip_edges())
+	if out.is_empty():
+		for part: String in str(OBS_NAME_DEFAULTS.get(key, "")).split(","):
+			if not part.strip_edges().is_empty():
+				out.append(part.strip_edges())
+	return out
 
 # Turn Stream Off: ends the stream through OBS (StopStream) after the 10 s
 # countdown banner (RSAlertOverlay.initialize_stop_streaming, no cancel). A
@@ -226,8 +335,8 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 # shut_down_stream_reward_enabled (default false) was removed: the "Shut down
 # stream" channel-point reward no longer ends the stream (Turn Stream Off is
 # the Power-up only). Older settings.tres files may still contain it; like
-# max_messages_in_chat above, the loader ignores the unknown key and the next
-# save drops it (tests: upgrade_turn_stream_off retired_key_*, smoke
+# max_messages_in_chat above, it is in RETIRED_KEYS: the loader ignores it and
+# the next save drops it (tests: upgrade_turn_stream_off retired_key_*, smoke
 # settings_retired_shut_down_stream_reward).
 
 # Custom media (M5): sounds and videos the streamer adds. They are copied into
@@ -254,9 +363,10 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 ## Settings keys renamed in a later release: old key -> new key. An older
 ## settings.tres still holds the old key; on load _set() copies its value into
 ## the new property (no reset), unless the file also holds the new key (the new
-## key wins). Only exported properties are saved, so the next save writes the
-## new key and drops the old one. RSMain.load_settings schedules that save when
-## migrated_keys is not empty.
+## key wins). The old key is not kept as an unknown key, so the next save writes
+## the new key and drops the old one. RSMain.load_settings keeps a backup copy
+## of the file (RSLoader.backup_settings_before_migration) and then schedules
+## that save when migrated_keys is not empty.
 ## - stream_blackout_bits_enabled: the "Turn Stream Off" Power-up toggle, before
 ##   the feature was renamed (tests: upgrade_turn_stream_off, smoke
 ##   settings_turn_stream_off_migration).
@@ -270,13 +380,44 @@ var migrated_keys: PackedStringArray = []
 var _explicit_keys: Dictionary = {}
 
 
+## Keys this script removed on purpose (see max_messages_in_chat and
+## shut_down_stream_reward_enabled above). An older settings.tres may still
+## hold them: they are ignored on load and the next save drops them. Every
+## other key the script doesn't know is kept (_unknown_keys).
+const RETIRED_KEYS: Array[StringName] = [&"max_messages_in_chat", &"shut_down_stream_reward_enabled"]
+## Keys this version doesn't know (written by a newer version), in file order:
+## key -> value as loaded. Written back unchanged on every save (in
+## _get_property_list, before settings_file_end), so running an older version
+## for a while (e.g. the stable tag) never drops a newer version's settings.
+var _unknown_keys: Dictionary = {}
+
+
+## Names of the unknown keys kept from the loaded file (tests, logs; no values).
+func unknown_keys() -> PackedStringArray:
+	var out := PackedStringArray()
+	for key: StringName in _unknown_keys:
+		out.append(String(key))
+	return out
+
+
 # Called by the resource loader (Object.set) for properties the script doesn't
-# declare, i.e. old keys. Unknown keys other than LEGACY_RENAMED_KEYS are still
-# ignored (retired keys, see max_messages_in_chat and
-# shut_down_stream_reward_enabled above).
+# declare: the end marker, renamed keys (LEGACY_RENAMED_KEYS), retired keys
+# (RETIRED_KEYS, ignored) and keys from newer versions (kept). Only plain
+# identifiers are kept: "script", "metadata/..." and the Resource properties
+# never get here as unknown keys (Object.set handles them), and anything else
+# is left to Godot.
 func _set(property: StringName, value: Variant) -> bool:
-	if not LEGACY_RENAMED_KEYS.has(property):
+	if property == FILE_END_KEY:
+		_file_end_seen = value == true
+		return true
+	if RETIRED_KEYS.has(property):
 		return false
+	if not LEGACY_RENAMED_KEYS.has(property):
+		var key := String(property)
+		if not key.is_valid_ascii_identifier() or key == "script" or key.begins_with("resource_"):
+			return false
+		_unknown_keys[property] = value
+		return true
 	var new_key: StringName = LEGACY_RENAMED_KEYS[property]
 	if not _explicit_keys.has(new_key):
 		set(new_key, value)
@@ -286,6 +427,27 @@ func _set(property: StringName, value: Variant) -> bool:
 	if not migrated_keys.has(String(property)):
 		migrated_keys.append(String(property))
 	return true
+
+
+func _get(property: StringName) -> Variant:
+	if property == FILE_END_KEY:
+		return true
+	return _unknown_keys.get(property)
+
+
+# The stored properties the script doesn't declare, which the saver writes
+# after every exported field: the kept unknown keys (file order, the type they
+# loaded with) and then the end marker, always last. Storage only (never shown
+# in the editor). Anything added here later must go before the end marker.
+func _get_property_list() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for key: StringName in _unknown_keys:
+		var type := typeof(_unknown_keys[key])
+		# A null value ("key = null") is declared as a Variant property.
+		var usage := PROPERTY_USAGE_STORAGE | (PROPERTY_USAGE_NIL_IS_VARIANT if type == TYPE_NIL else 0)
+		out.append({"name": key, "type": type, "usage": usage})
+	out.append({"name": FILE_END_KEY, "type": TYPE_BOOL, "usage": PROPERTY_USAGE_STORAGE})
+	return out
 
 # Nivek overlay relay (durable cheer feed). Leave blank to keep cheers on the
 # direct-Twitch path. When both are set, RSNivekRelay becomes the cheer source.

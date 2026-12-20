@@ -3,19 +3,19 @@
 #   1. isolation_check  (res://tests/isolation_check.tscn, ISOLATION_OK)
 #   2. laser_stress     (res://tests/laser_stress.tscn, STRESS_OK)
 #   3. smoke suite      (res://tests/smoke_all.tscn, SMOKE_ALL_OK)
-#   4-10. upgrade and stale import cache checks through tests/run_upgrade.sh
+#   4-12. upgrade and stale import cache checks through tests/run_upgrade.sh
 #      (pass line "run_upgrade: PASS (<case>)"):
-#      4 upgrade_preserve, 5 upgrade_turn_stream_off, 6 upgrade_corrupt,
-#      7 upgrade_wrong_type, 8 stale_cache_dry_run, 9 stale_cache_repair,
-#      10 stale_cache_no_godot.
-#   11. self_check     (tests/self_check.sh; see run_self_check_step:
+#      4 upgrade_preserve, 5 upgrade_turn_stream_off, 6 upgrade_newer_keys,
+#      7 upgrade_corrupt, 8 upgrade_wrong_type, 9 upgrade_truncated,
+#      10 stale_cache_dry_run, 11 stale_cache_repair, 12 stale_cache_no_godot.
+#   13. self_check     (tests/self_check.sh; see run_self_check_step:
 #      PASS/FAIL/SKIP lines and exit codes on throwaway user dirs with fake
 #      sentinel values, no network use offline, the --auth checks against a
 #      loopback fake relay / validate server only, no sentinel in the output).
 # Steps 1-3 go through tests/run_smoke.sh, which supplies the throwaway user
 # data dir, clears the relay env vars inside the Godot environment and checks
 # the pass marker under a watchdog. The test scenes apply the in-process stubs
-# (tests/test_isolation.gd, smoke_all.gd). Steps 4-10 use tests/run_upgrade.sh,
+# (tests/test_isolation.gd, smoke_all.gd). Steps 4-12 use tests/run_upgrade.sh,
 # which does the same for the upgrade fixture and scratch checkout copies.
 # This script adds the preconditions and the sequencing; it does not duplicate
 # those protections.
@@ -102,8 +102,8 @@ DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null | wc
 
 # --- Steps --------------------------------------------------------------------
 
-UPGRADE_STEPS=(upgrade_preserve upgrade_turn_stream_off upgrade_corrupt upgrade_wrong_type
-	stale_cache_dry_run stale_cache_repair stale_cache_no_godot)
+UPGRADE_STEPS=(upgrade_preserve upgrade_turn_stream_off upgrade_newer_keys upgrade_corrupt
+	upgrade_wrong_type upgrade_truncated stale_cache_dry_run stale_cache_repair stale_cache_no_godot)
 STEPS=(isolation_check laser_stress smoke_all "${UPGRADE_STEPS[@]}" self_check)
 declare -A RESULT=()
 for s in "${STEPS[@]}"; do RESULT[$s]="not run"; done
@@ -568,7 +568,8 @@ if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
 # kevin_channel_extras off, Kevin's extras gated (M2: his chat commands and
-# hardcoded OBS actions too, generic commands still on), the Interactions tab
+# OBS actions too, generic commands still on; the OBS scene/source names are
+# configurable and have their config drawer), the Interactions tab
 # toggles (sections, defaults, each of the six gating its triggers), the opt-in
 # diagnostics upload (off sends nothing, on sends one sanitized report to a
 # loopback stub, startup once, no device token sends nothing, endpoint
@@ -586,6 +587,8 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE kevin_extras_gated_skus OK' \
 	'^SMOKE kevin_extras_off OK' \
 	'^SMOKE kevin_chat_commands_gated OK' \
+	'^SMOKE obs_names_configurable OK' \
+	'^SMOKE config_obs_names_drawer OK' \
 	'^SMOKE kevin_extras_generic_commands OK' \
 	'^SMOKE config_interactions_sections OK' \
 	'^SMOKE settings_interactions_defaults OK' \
@@ -632,22 +635,30 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE config_height_lock OK' \
 	'^SMOKE sign_in_reset_marker_retry OK' \
 	'^SMOKE paid_ledger_bad_preserved OK' \
+	'^SMOKE settings_cut_off_detection OK' \
+	'^SMOKE settings_unknown_keys_kept OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
 
-# 4-10. User settings survive an update (renamed keys migrated), an unreadable settings.tres is never
-# overwritten, and a stale or missing class cache is repaired instead of
-# half-starting. run_upgrade.sh prints its pass line to stdout only; also
+# 4-12. User settings survive an update (renamed keys migrated after a backup
+# copy, keys from newer versions kept), an unreadable or cut-off settings.tres
+# is never overwritten, and a stale or missing class cache is repaired instead
+# of half-starting. run_upgrade.sh prints its pass line to stdout only; also
 # require the marker lines in each step log.
 n=4
 for s in "${UPGRADE_STEPS[@]}"; do
 	run_upgrade_step "$s" "$(printf '%02d' "$n")"
 	case "$s" in
-		upgrade_preserve|upgrade_turn_stream_off) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
+		upgrade_preserve|upgrade_turn_stream_off|upgrade_newer_keys) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 				'^UPGRADE custom_media_defaults OK' '^UPGRADE custom_media_not_written OK' \
 				'^UPGRADE effects_volume_release_preview OK' \
 				'^UPGRADE interactions_toggles_default OK' '^UPGRADE interactions_toggles_saved OK' \
 				'^UPGRADE share_diagnostics_default OK' '^UPGRADE share_diagnostics_saved_off OK' \
-			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview, interactions_toggles or share_diagnostics line missing" ;;
+				'^UPGRADE obs_names_default OK' '^UPGRADE obs_names_not_written OK' '^UPGRADE obs_name_save_preserves OK' \
+				'^UPGRADE not_cut_off OK' '^UPGRADE saved_end_markers OK' \
+			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview, interactions_toggles, share_diagnostics, obs_name(s), not_cut_off or saved_end_markers line missing" ;;
+		upgrade_truncated) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' '^UPGRADE cut_off_detected OK' \
+				'^UPGRADE mid_line_cuts OK' \
+			|| fail_step "$s" "UPGRADE_OK, cut_off_detected or mid_line_cuts missing" ;;
 		upgrade_*) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 			|| fail_step "$s" "UPGRADE_OK missing" ;;
 		stale_cache_dry_run) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=\[RSGoalUnlock, RSThanks\] action=' \
@@ -658,14 +669,26 @@ for s in "${UPGRADE_STEPS[@]}"; do
 	# upgrade_preserve also runs the restart boot: the Effects volume chosen
 	# with the slider (released after a drag) is back after the restart.
 	if [ "$s" = upgrade_preserve ]; then
-		require_lines "${LOGS[$s]}" "$s" '^UPGRADE restart_effects_volume OK' \
-			|| fail_step "$s" "restart_effects_volume line missing"
+		require_lines "${LOGS[$s]}" "$s" '^UPGRADE restart_effects_volume OK' '^UPGRADE restart_obs_names OK' \
+				'^UPGRADE no_migration_backup OK' \
+			|| fail_step "$s" "restart_effects_volume, restart_obs_names or no_migration_backup line missing"
+	fi
+	# The renamed keys are backed up once before the migration save; a second
+	# boot migrates nothing.
+	if [ "$s" = upgrade_turn_stream_off ]; then
+		require_lines "${LOGS[$s]}" "$s" '^UPGRADE migration_backup OK' '^UPGRADE restart_no_migration OK' \
+			|| fail_step "$s" "migration_backup or restart_no_migration line missing"
+	fi
+	# Keys from a newer version are loaded and written back by every save.
+	if [ "$s" = upgrade_newer_keys ]; then
+		require_lines "${LOGS[$s]}" "$s" '^UPGRADE newer_keys_loaded OK' '^UPGRADE newer_keys_saved OK' \
+			|| fail_step "$s" "newer_keys_loaded or newer_keys_saved line missing"
 	fi
 	n=$((n + 1))
 done
 
-# 11. Setup self-check, offline.
-run_self_check_step 11
+# 13. Setup self-check, offline.
+run_self_check_step 13
 
 summary
 echo "verify_isolation: PASS"
