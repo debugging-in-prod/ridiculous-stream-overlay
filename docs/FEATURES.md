@@ -260,13 +260,39 @@ other source's copy (`RSMain.audience_routed` / `audience_dropped`, debug
 log only). The consumers (`RSCustom.on_followed` / `on_subscribed` /
 `on_raided`, `RSSummaryMng._on_subscribed` / `_on_raided`) bind only to the
 router's `RS.audience_followed` / `audience_subscribed` / `audience_raided`,
-so one event never shows or counts twice and nothing needs re-pointing when
-the relay comes up, drops or the device token changes.
+so nothing needs re-pointing when the relay comes up, drops or the device
+token changes.
+
+Around an ownership switch both sources can deliver the same event as owner
+(Twitcher before `ready`, then the relay's copy right after; or the relay
+first, then Twitcher's copy after a revocation). The router's cross-source
+dedupe (`RSMain._route_audience`, `audience_dedupe_key`) catches that: each
+copy pairs with at most one not-yet-paired copy of the same event from the
+**other** source seen in the last 60 s (`AUDIENCE_DEDUPE_WINDOW_MS`, at most
+512 remembered), keyed `follow:<user>`, `subscribe:<user>:<tier>:gift|self`
+(the recipient for a gifted sub) or `raid:<from broadcaster>` (user = id, else
+login, else display name). If the paired copy was delivered, this one is
+dropped before the consumers (`RSMain.audience_cross_dupes`), so neither the
+alert nor the summary count repeats. If neither copy was delivered (each
+arrived while its source did not own the kind, i.e. ownership moved in
+between), the second is passed on anyway (`audience_cross_rescued`), so the
+event is not lost. Copies from the same source never pair:
+two gifted subs to the same viewer, two follows, the same raider twice all go
+through.
 
 The relay owns a kind only while it is configured (device token and relay
-URL), connected and caught up (`ready`), and that connection's ready frame
-listed every EventSub subscription the kind needs in
-`enabled_subscription_types` (nivek PR #315;
+URL), connected and caught up (`ready`), and nivek's latest set on that
+connection lists every EventSub subscription the kind needs in
+`enabled_subscription_types`: from the ready frame, or from a live
+`{"type":"subscriptions","enabled_subscription_types":[...]}` frame that nivek
+sends whenever the set changes mid-stream (a revocation, webhook verification
+completing, its startup reconciliation finishing). Each frame is the complete
+set and replaces the stored one at once, so a revoked type hands its kind
+back to Twitcher and a newly enabled one hands it to the relay from the next
+event on; it touches no seq, cursor or replay state. A `subscriptions` frame
+before `ready` is stored but ownership still waits for `ready`; a ready frame
+without the field keeps that set; a `subscriptions` frame without an array is
+ignored (`subscriptions_invalid`). (nivek PR #315;
 `RSNivekRelay.AUDIENCE_REQUIRED_SUBSCRIPTIONS`,
 `RSNivekRelay.handles_audience_kind`):
 
@@ -283,8 +309,8 @@ because the broadcaster never granted the scope; nivek logs it and carries
 on), and with an older nivek (e.g. dbbad0e) that sends no
 `enabled_subscription_types` at all, which leaves all three on Twitcher.
 `subscribe` needs all three sub types so gifted subs and resubs are never
-silently lost when nivek has only some of them. At `ready` the relay logs one
-line naming the owner of each kind and, for Twitcher-owned ones, the missing
+silently lost when nivek has only some of them. At `ready` and on each
+`subscriptions` frame the relay logs one line naming the owner of each kind and, for Twitcher-owned ones, the missing
 types (type names only). The scopes belong to nivek's Twitch authorization
 of the broadcaster, not to the overlay: the overlay's own Twitcher sign-in,
 client ID, client secret, `broadcaster_id` and OAuth files are unchanged.
@@ -389,7 +415,7 @@ Websocket to `NIVEK_RELAY_URL` (default
 | `slots` | `_handle_event` → `slots_spun` → `RSSlots.on_slots_spun` → `slots_spin` | Slot machine widget in the top-right corner showing a spin nivek has already decided and paid (nivek PR #287). See "Slot machine widget" in §4. Invalid, duplicate (`spin_id`), stale (> 30 s; live spins judged by server timestamps only, replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged. The cursor always advances. | yes, `slots_win`, `slots_lose`, `slots_dedupe`, `slots_stale`, `slots_queue`, `slots_disabled`, `slots_malformed`, `slots_cursor` | same |
 | `roulette` | `_handle_event` → `roulette_spun` → `RSRoulette.on_roulette_spun` → `roulette_spin` | Roulette wheel widget on the right edge showing a spin nivek has already decided and paid. Payload `{spin_id, user, bet_type, bet_value, pocket, color, result, bet, payout, new_balance, unit_name, created_at}`. See "Roulette wheel widget" in §4. Invalid (no `spin_id`, pocket not a whole number 0..36, result not `win`/`loss`), duplicate (`spin_id`), stale (> 30 s, same rules as slots; replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged; other fields are clamped (colour from the pocket, unknown `bet_type` blank, negative amounts 0). A non-object payload is ignored. The cursor always advances. | yes, `roulette_lands`, `roulette_dedupe`, `roulette_queue`, `roulette_stale`, `roulette_disabled`, `roulette_malformed` | same |
 | `redemption` | `_handle_event` → `channel_points_redeemed` → `RSCustom.on_channel_points_redeemed` and `RSSummaryMng._on_channel_points_redeemed` (only when the relay is enabled, via `RSMain.redemption_source`) | Same as the EventSub channel-point reward (2a), but live-only for effects: a replayed (made while the overlay was closed, or flagged replay/backfill) or stale (> 60 s older than the newest relay event) redemption runs nothing and a repeated id runs nothing (persisted in the paid ledger); the redeem counts still count a replayed one once (see 2a). No live redemptions while the relay is configured but disconnected or rejected (see 2a, "Outage"). nivek's flat payload (`user_id`, `user_login`, `user_name`, `reward_id`, `reward_title`, `reward_cost`, `user_input`, `status`) is rebuilt into the Twitch body shape (`RSNivekRelay.redemption_event_body`), so the event matches the Twitch one; there is no reward prompt and the envelope `ts` stands in for `redeemed_at`. Missing, null or wrongly typed fields read `""` / 0; a non-object payload is ignored with a warning. The cursor always advances, also past a skipped one. | yes, `relay_redemption` (source selection and rebind, exact nivek shape, same fields as the Twitch path, run and counted once, no double firing, missing fields, replayed / flagged / stale skipped but counted once, id dedupe across a restart, Twitch fallback) | same |
-| `follow`, `subscribe`, `raid` | `_handle_event` → `audience_event_body` (nivek's flat payload rebuilt as the Twitch body) → `followed` / `subscribed` / `raided` → `RSMain._route_audience` → `RSCustom.on_followed` / `on_subscribed` / `on_raided` and `RSSummaryMng._on_subscribed` / `_on_raided` (only for a kind the relay owns: ready frame `enabled_subscription_types` confirmed it, `RSMain.audience_source(kind)`; otherwise Twitcher's copy is used and this one dropped) | Same as the EventSub follow / sub / raid (2b), but live-only for alerts: the pre-ready backlog is dropped by the router; duplicate ids, flagged replay and stale (> 60 s) ones show nothing, subs and raids are still counted once (2b). A payload that is not an object or names nobody (no `user_login` / `user_name`; for `raid` no `from_broadcaster_user_login` / `_name`) is dropped with a warning (`audience_invalid`); other missing or wrongly typed fields read `""` / 0 / false. | yes, `relay_audience`, `relay_audience_gating` (all types / only `channel.raid` / field absent / `channel.subscribe` without gift and message / close and reconnect) | same |
+| `follow`, `subscribe`, `raid` | `_handle_event` → `audience_event_body` (nivek's flat payload rebuilt as the Twitch body) → `followed` / `subscribed` / `raided` → `RSMain._route_audience` → `RSCustom.on_followed` / `on_subscribed` / `on_raided` and `RSSummaryMng._on_subscribed` / `_on_raided` (only for a kind the relay owns: `enabled_subscription_types` from the ready frame or a later `subscriptions` frame confirms it, `RSMain.audience_source(kind)`; otherwise Twitcher's copy is used and this one dropped; a copy the other source already delivered is dropped by the cross-source dedupe) | Same as the EventSub follow / sub / raid (2b), but live-only for alerts: the pre-ready backlog is dropped by the router; duplicate ids, flagged replay and stale (> 60 s) ones show nothing, subs and raids are still counted once (2b). A payload that is not an object or names nobody (no `user_login` / `user_name`; for `raid` no `from_broadcaster_user_login` / `_name`) is dropped with a warning (`audience_invalid`); other missing or wrongly typed fields read `""` / 0 / false. | yes, `relay_audience`, `relay_audience_gating` (all types / only `channel.raid` / field absent / `channel.subscribe` without gift and message / close and reconnect), `relay_subscriptions_frame`, `relay_audience_cross_dedupe` | same |
 | `sub_gift`, `resub` | `_handle_event` → `sub_gifted` / `resubscribed` (`RSTwitchEventData` types `channel.subscription.gift` / `channel.subscription.message`) | Logged; no consumer, no alert, no count (Twitcher routes neither; the gift's recipients come as `subscribe` with `is_gift` true). A `sub_gift` that is not anonymous but names nobody, or has `total` < 1, is dropped (`audience_invalid`); an anonymous one has empty user fields. | yes, `relay_audience` | same |
 | legacy `command`, any unknown kind | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor`, `relay_unknown_kinds` (several unknown kinds and data shapes, live and replayed: no signal, no widget, no error) | same |
 | Paid-event dedupe (`power_up`, `extension`, `cheer`) | `_handle_event` puts the envelope `id`/`seq` on `RSTwitchEventData.relay_event_id`/`relay_seq` → `RSCustom.on_power_up` / `on_extension_interaction` / `on_cheered` check `RSCustom.paid_seen` (power-ups, SKUs) or `RSCustom.cheer_seen` (cheers) first | A second event with the same kind and `id` (EventSub message id for power-ups and cheers, Bits transaction id for SKUs) logs one "duplicate id … skipped" line and doesn't run (`RSCustom.paid_duplicates`, all three kinds). An empty id (e.g. the direct-Twitch cheer path) is never deduped. The last 256 ids are remembered per set (`RSEffects.PAID_SEEN_CAP`): cheers have their own set, so a busy cheer stream can't evict power-up or SKU ids. A new paid id is saved to the paid ledger (`user://paid_effects.json`) before its effect runs, so an event nivek re-delivers after a crash (the relay cursor is saved after the event is handled) is skipped as a duplicate instead of running twice. Relay channel-point redemptions are deduped the same way in their own set (`RSCustom.redemption_seen`, `redemption_duplicates`, see 2a); the direct-Twitch path isn't (twitcher drops repeated EventSub ids). `RSSummaryMng._on_cheered` counts a relay cheer's bits once per envelope id (`cheer_duplicates`); the counted ids are saved with the summary. | yes, `paid_dedupe`, `paid_dedupe_cheer`, `paid_ledger_restart`, `summary_cheer_dedupe` | same |

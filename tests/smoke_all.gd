@@ -451,6 +451,10 @@ func _report(feature: String, ok: bool, detail: String = "") -> void:
 
 func _begin() -> void:
 	_logger.take() # drop anything logged between features
+	# Each check starts with no remembered follow / sub / raid (RSMain's
+	# cross-source dedupe window would otherwise pair a later check's Twitcher
+	# copy with an earlier check's relay copy).
+	RS.clear_audience_dedupe()
 
 
 func _finish() -> void:
@@ -724,6 +728,10 @@ func _run() -> void:
 	# Per-kind relay / Twitcher ownership from the ready frame's
 	# enabled_subscription_types (nivek PR #315; older nivek omits it).
 	await _test_relay_audience_gating()
+	# Live `subscriptions` frames (revoke / enable a type mid-stream) and the
+	# cross-source dedupe around an ownership switch (Jelly's review of PR #95).
+	await _test_relay_subscriptions_frame()
+	await _test_relay_audience_cross_dedupe()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
@@ -3472,6 +3480,7 @@ func _test_relay_audience() -> void:
 	var saved_ws: Variant = relay._ws
 	var saved_ready: bool = relay._ready_seen
 	var saved_subs: Dictionary = relay._enabled_subscription_types.duplicate()
+	var saved_known: bool = relay._enabled_subscription_types_known
 	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
 	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
 	_relay_ready(SMOKE_ALL_SUB_TYPES)
@@ -3707,6 +3716,9 @@ func _test_relay_audience() -> void:
 	var g_ok: bool = invalid_ok and typed_ok and body_ok and cursor_g and counted_g and alerted_g
 
 	# --- h) relay off again: back on twitcher ---
+	# Fresh dedupe window: b) to g) left relay copies of the same follow / raid
+	# that h)'s Twitcher copies would otherwise pair with.
+	RS.clear_audience_dedupe()
 	s.nivek_device_token = saved_token
 	s.nivek_relay_url = saved_url
 	var restored: bool = not relay.is_enabled() and owned_by.call(tw) and _audience_router_wired()
@@ -3728,6 +3740,7 @@ func _test_relay_audience() -> void:
 		relay.disconnect(sig_name, grabs[sig_name])
 	relay._ready_seen = saved_ready
 	relay._enabled_subscription_types = saved_subs
+	relay._enabled_subscription_types_known = saved_known
 	relay._newest_ts = -1.0
 	s.names_on_screen_enabled = saved_names
 	s.event_alerts_enabled = saved_alerts
@@ -3840,6 +3853,7 @@ func _test_relay_audience_gating() -> void:
 			var counts0: Array = _audience_counts()
 			var routed0: int = RS.audience_routed[want]
 			var dropped0: int = RS.audience_dropped[other]
+			RS.clear_audience_dedupe()
 			relay._newest_ts = -1.0
 			_relay_frame(kind, bodies[kind][1], _slots_time(0), "smoke-gate-%s-%s" % [scenario, kind])
 			_eventsub(bodies[kind][0], bodies[kind][1])
@@ -3918,6 +3932,359 @@ func _test_relay_audience_gating() -> void:
 		"router_wired=%s all=relay:%s raid_only=%s absent=twitch:%s(junk=%s) sub_partial=%s(sub+gift_only=%s) lifecycle=%s(types=%s closed=%s reconnect=%s unconfigured=%s) bad=[%s]" % [
 		wired, all_ok, raid_only_ok, absent_ok, junk_ok, sub_partial_ok, sub_two_ok, lifecycle_ok,
 		types_ok, closed_ok, reconnect_ok, unconfigured_ok, ",".join(bad)])
+
+
+## A live `subscriptions` frame from nivek (PR #315): `types` as
+## enabled_subscription_types (null: the field is left out).
+func _relay_subscriptions(types: Variant) -> void:
+	var frame := {"type": "subscriptions"}
+	if typeof(types) != TYPE_NIL:
+		frame["enabled_subscription_types"] = types
+	RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
+
+
+## The smoke user's follow / subscribe / raid as Twitch EventSub type + body
+## (the relay frames use the same body as nivek's flat payload).
+func _audience_smoke_bodies() -> Dictionary:
+	var uid := str(SMOKE_USER_ID)
+	return {
+		"follow": ["channel.follow", {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+			"followed_at": "2026-12-19T11:59:58Z"}],
+		"subscribe": ["channel.subscribe", {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+			"tier": "1000", "is_gift": false}],
+		"raid": ["channel.raid", {"from_broadcaster_user_id": uid, "from_broadcaster_user_login": SMOKE_USER,
+			"from_broadcaster_user_name": "RsoSmokeUser", "viewers": 3}],
+	}
+
+
+## Sends every audience kind from both sources (a live relay frame with a fresh
+## id, then the same Twitch EventSub event) and returns the kinds that were not
+## alerted and counted exactly once from `owners[kind]` ("relay" / "twitch").
+## Starts each kind with a fresh dedupe window so only ownership decides.
+func _audience_send_both(tag: String, owners: Dictionary) -> Array[String]:
+	var relay: RSNivekRelay = RS.nivek_relay
+	var c: RSCustom = RS.custom
+	var bodies := _audience_smoke_bodies()
+	var bad: Array[String] = []
+	for kind: String in ["follow", "subscribe", "raid"]:
+		var want: String = owners[kind]
+		var other := "twitch" if want == "relay" else "relay"
+		var want_src: Object = RS.twitcher
+		if want == "relay":
+			want_src = relay
+		var src_ok: bool = RS.audience_source(kind) == want_src
+		var alerted0: int = c.audience_alerted
+		var counts0: Array = _audience_counts()
+		var routed0: int = RS.audience_routed[want]
+		var dropped0: int = RS.audience_dropped[other]
+		RS.clear_audience_dedupe()
+		relay._newest_ts = -1.0
+		_relay_frame(kind, bodies[kind][1], _slots_time(0), "smoke-%s-%s" % [tag, kind])
+		_eventsub(bodies[kind][0], bodies[kind][1])
+		await _physics_frames(2)
+		var want_counts: Array = counts0.duplicate()
+		if kind == "subscribe":
+			want_counts[0] += 1
+		elif kind == "raid":
+			want_counts[1] += 1
+		var once: bool = c.audience_alerted == alerted0 + 1 and _audience_counts() == want_counts \
+			and RS.audience_routed[want] == routed0 + 1 and RS.audience_dropped[other] == dropped0 + 1
+		if not (src_ok and once):
+			bad.append("%s/%s(want=%s src=%s once=%s)" % [tag, kind, want, src_ok, once])
+	return bad
+
+
+## Live `subscriptions` frames (Jelly's second medium on PR #95, nivek PR
+## #315): nivek pushes its complete enabled set (enabled_subscription_types,
+## the same field as the ready frame) whenever it changes mid-stream. Dummy
+## token and relay url, no socket; the relay starts ready with every type.
+## - revoke: a frame without channel.follow and channel.subscription.gift ->
+##   follow and subscribe fall back to Twitcher at once (the next event of each
+##   kind, sent from both sources, is alerted and counted once from Twitcher),
+##   raid stays on the relay; enabled_subscription_types_changed fires once
+##   with the new set.
+## - enable: a frame with every type again -> all three back on the relay.
+## - untouched: neither frame moves the seq, the cursor (memory and file),
+##   _conn_seq, _newest_ts or ready; subscriptions_updates counts them.
+## - same set again: applied (counted) but no changed signal.
+## - invalid: no field / a string -> ignored (subscriptions_invalid), the set
+##   kept.
+## - before ready: a frame on a fresh connection is stored but the relay owns
+##   nothing until ready; a ready frame without the field keeps that set
+##   (relay owns all), one with the field replaces it.
+func _test_relay_subscriptions_frame() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var s: RSSettings = RS.settings
+	var tw: RSTwitcher = RS.twitcher
+	var saved_names: bool = s.names_on_screen_enabled
+	var saved_alerts: bool = s.event_alerts_enabled
+	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
+	var saved_relay := _goal_relay_save()
+	s.names_on_screen_enabled = false
+	s.event_alerts_enabled = false
+	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	var changes: Array = []
+	var on_change := func(types: PackedStringArray) -> void: changes.append(types)
+	relay.enabled_subscription_types_changed.connect(on_change)
+	var all_relay := {"follow": "relay", "subscribe": "relay", "raid": "relay"}
+
+	_relay_ready(SMOKE_ALL_SUB_TYPES)
+	var bad: Array[String] = await _audience_send_both("subsframe-start", all_relay)
+	# State a `subscriptions` frame must never touch.
+	var snap := func() -> Array:
+		return [relay._last_seq, _slots_cursor_file(), relay._conn_seq, relay._newest_ts, relay._ready_seen,
+			relay._replayed_slots.size(), relay._replayed_roulette.size()]
+	var before: Array = snap.call()
+	var upd0: int = relay.subscriptions_updates
+	changes.clear()
+
+	# --- revoke channel.follow and channel.subscription.gift ---
+	var revoked: Array = SMOKE_ALL_SUB_TYPES.duplicate()
+	revoked.erase("channel.follow")
+	revoked.erase("channel.subscription.gift")
+	_relay_subscriptions(revoked)
+	var first_change := PackedStringArray()
+	if changes.size() == 1:
+		first_change = changes[0]
+	var revoke_state: bool = snap.call() == before and relay.subscriptions_updates == upd0 + 1 \
+		and not relay.has_subscription_type("channel.follow") and relay.has_subscription_type("channel.raid") \
+		and changes.size() == 1 and first_change.size() == revoked.size() and not first_change.has("channel.follow")
+	bad.append_array(await _audience_send_both("subsframe-revoke",
+		{"follow": "twitch", "subscribe": "twitch", "raid": "relay"}))
+	var revoke_ok: bool = revoke_state and bad.is_empty()
+
+	# --- enable everything again ---
+	before = snap.call()
+	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
+	var enable_state: bool = snap.call() == before and relay.subscriptions_updates == upd0 + 2 \
+		and changes.size() == 2 and relay.handles_audience_kind("follow") and relay.handles_audience_kind("subscribe")
+	bad.append_array(await _audience_send_both("subsframe-enable", all_relay))
+	var enable_ok: bool = enable_state and bad.is_empty()
+
+	# --- the same set again: applied, no change signal ---
+	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
+	var same_ok: bool = relay.subscriptions_updates == upd0 + 3 and changes.size() == 2
+
+	# --- invalid frames: ignored, set kept ---
+	var inv0: int = relay.subscriptions_invalid
+	before = snap.call()
+	_relay_subscriptions(null)
+	_relay_subscriptions("channel.follow")
+	var invalid_ok: bool = relay.subscriptions_invalid == inv0 + 2 and relay.subscriptions_updates == upd0 + 3 \
+		and changes.size() == 2 and snap.call() == before \
+		and relay.enabled_subscription_types().size() == SMOKE_ALL_SUB_TYPES.size()
+
+	# --- before ready: stored, ownership waits for ready ---
+	relay._reset_connection_state()
+	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
+	var pre_ready: bool = relay.enabled_subscription_types_known() and not relay.is_ready() \
+		and RS.audience_source("follow") == tw and RS.audience_source("subscribe") == tw \
+		and RS.audience_source("raid") == tw
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	var ready_keeps: bool = relay.is_ready() and RS.audience_source("follow") == relay \
+		and RS.audience_source("subscribe") == relay and RS.audience_source("raid") == relay
+	relay._on_message(JSON.stringify({"type": "ready", "enabled_subscription_types": ["channel.raid"]}).to_utf8_buffer())
+	var ready_replaces: bool = RS.audience_source("follow") == tw and RS.audience_source("raid") == relay
+	var before_ready_ok: bool = pre_ready and ready_keeps and ready_replaces
+
+	relay.enabled_subscription_types_changed.disconnect(on_change)
+	_goal_relay_restore(saved_relay)
+	relay._newest_ts = -1.0
+	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
+	s.names_on_screen_enabled = saved_names
+	s.event_alerts_enabled = saved_alerts
+	var ok: bool = revoke_ok and enable_ok and same_ok and invalid_ok and before_ready_ok
+	_report("relay_subscriptions_frame", ok,
+		"revoke=twitch_fallback:%s(state=%s) enable=relay:%s(state=%s) same_set=%s invalid=%s before_ready=%s(stored=%s ready_keeps=%s ready_replaces=%s) bad=[%s]" % [
+		revoke_ok, revoke_state, enable_ok, enable_state, same_ok, invalid_ok, before_ready_ok,
+		pre_ready, ready_keeps, ready_replaces, ",".join(bad)])
+
+
+## Cross-source dedupe around an ownership switch (Jelly's first medium on PR
+## #95; RSMain._route_audience, audience_dedupe_key). Dummy token and relay
+## url, no socket; alerts and names off. Alerts = RSCustom.audience_alerted,
+## counts = the smoke user's RSSummaryMng subs / raids.
+## - switch: Twitcher delivers follow, sub and raid while the relay is not
+##   caught up; the relay becomes ready (all types) and delivers the same three
+##   live -> 3 alerts, sub and raid counted once, audience_cross_dupes relay +3.
+## - revoke: the relay owns and delivers the three; a `subscriptions` frame
+##   revokes every audience type; Twitcher delivers the same three -> nothing
+##   more alerted or counted, audience_cross_dupes twitch +3.
+## - repeats from one source are never suppressed: two follows from different
+##   users and two gifted subs to the same viewer, from the relay (owner) ->
+##   4 alerts, 2 subs counted (Twitcher's copies then dropped); the same from
+##   Twitcher as owner -> 4 more alerts, 2 more subs.
+## - one-for-one: two gifted subs to the same viewer from Twitcher, then the
+##   relay takes over and sends three -> its first two pair off with
+##   Twitcher's, the third is new: 3 alerts, 3 subs counted.
+## - rescue: Twitcher's follow dropped while the relay owned follows, then a
+##   revocation, then the relay's late copy -> shown once
+##   (audience_cross_rescued relay +1), not lost.
+## - keys: Twitcher's and the relay's copies give the same key
+##   (follow:<id>, subscribe:<id>:<tier>:gift/self, raid:<from id>); login /
+##   name fallback; "" for another kind or nobody named.
+func _test_relay_audience_cross_dedupe() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var tw: RSTwitcher = RS.twitcher
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var saved_names: bool = s.names_on_screen_enabled
+	var saved_alerts: bool = s.event_alerts_enabled
+	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
+	var saved_relay := _goal_relay_save()
+	s.names_on_screen_enabled = false
+	s.event_alerts_enabled = false
+	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	var bodies := _audience_smoke_bodies()
+	var kinds: Array[String] = ["follow", "subscribe", "raid"]
+	var owned_by := func(src: Object) -> bool:
+		for kind: String in kinds:
+			if RS.audience_source(kind) != src:
+				return false
+		return true
+	var uid := str(SMOKE_USER_ID)
+
+	# --- switch: Twitcher before ready, the relay's copy after ready ---
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	var pre_twitch: bool = owned_by.call(tw)
+	var alerted0: int = c.audience_alerted
+	var counts0: Array = _audience_counts()
+	var rdup0: int = RS.audience_cross_dupes["relay"]
+	for kind: String in kinds:
+		_eventsub(bodies[kind][0], bodies[kind][1])
+	await _physics_frames(2)
+	_relay_ready(SMOKE_ALL_SUB_TYPES)
+	var post_relay: bool = owned_by.call(relay)
+	relay._newest_ts = -1.0
+	for kind: String in kinds:
+		_relay_frame(kind, bodies[kind][1], _slots_time(0), "smoke-xdup-switch-%s" % kind)
+	await _physics_frames(2)
+	var switch_ok: bool = pre_twitch and post_relay and c.audience_alerted == alerted0 + 3 \
+		and _audience_counts() == [counts0[0] + 1, counts0[1] + 1] and RS.audience_cross_dupes["relay"] == rdup0 + 3
+
+	# --- revoke: the relay's copy first, Twitcher's after the revocation ---
+	RS.clear_audience_dedupe()
+	var alerted_r0: int = c.audience_alerted
+	var counts_r0: Array = _audience_counts()
+	var tdup0: int = RS.audience_cross_dupes["twitch"]
+	relay._newest_ts = -1.0
+	for kind: String in kinds:
+		_relay_frame(kind, bodies[kind][1], _slots_time(0), "smoke-xdup-revoke-%s" % kind)
+	await _physics_frames(2)
+	_relay_subscriptions(["channel.cheer"])
+	var revoked_twitch: bool = owned_by.call(tw)
+	for kind: String in kinds:
+		_eventsub(bodies[kind][0], bodies[kind][1])
+	await _physics_frames(2)
+	var revoke_ok: bool = revoked_twitch and c.audience_alerted == alerted_r0 + 3 \
+		and _audience_counts() == [counts_r0[0] + 1, counts_r0[1] + 1] and RS.audience_cross_dupes["twitch"] == tdup0 + 3
+
+	# --- repeats from one source are never suppressed ---
+	var other_follow := {"user_id": "990000077", "user_login": "rso_smoke_follower2", "user_name": "RsoSmokeFollower2",
+		"followed_at": "2026-12-19T11:59:59Z"}
+	var gift := {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "tier": "1000", "is_gift": true}
+	RS.clear_audience_dedupe()
+	_relay_ready(SMOKE_ALL_SUB_TYPES)
+	relay._newest_ts = -1.0
+	var alerted_p0: int = c.audience_alerted
+	var counts_p0: Array = _audience_counts()
+	_relay_frame("follow", bodies["follow"][1], _slots_time(0), "smoke-xdup-follow-a")
+	_relay_frame("follow", other_follow, _slots_time(0), "smoke-xdup-follow-b")
+	_relay_frame("subscribe", gift, _slots_time(0), "smoke-xdup-gift-1")
+	_relay_frame("subscribe", gift, _slots_time(0), "smoke-xdup-gift-2")
+	await _physics_frames(2)
+	var relay_repeats: bool = c.audience_alerted == alerted_p0 + 4 and _audience_counts() == [counts_p0[0] + 2, counts_p0[1]]
+	_eventsub("channel.follow", bodies["follow"][1])
+	_eventsub("channel.follow", other_follow)
+	_eventsub("channel.subscribe", gift)
+	_eventsub("channel.subscribe", gift)
+	await _physics_frames(2)
+	var relay_copies: bool = c.audience_alerted == alerted_p0 + 4 and _audience_counts() == [counts_p0[0] + 2, counts_p0[1]]
+	RS.clear_audience_dedupe()
+	_relay_subscriptions(["channel.cheer"])
+	_eventsub("channel.follow", bodies["follow"][1])
+	_eventsub("channel.follow", other_follow)
+	_eventsub("channel.subscribe", gift)
+	_eventsub("channel.subscribe", gift)
+	await _physics_frames(2)
+	var twitch_repeats: bool = c.audience_alerted == alerted_p0 + 8 and _audience_counts() == [counts_p0[0] + 4, counts_p0[1]]
+	var repeats_ok: bool = relay_repeats and relay_copies and twitch_repeats
+
+	# --- one-for-one across a switch: 2 Twitcher gifts, then 3 relay gifts ---
+	RS.clear_audience_dedupe()
+	var alerted_o0: int = c.audience_alerted
+	var counts_o0: Array = _audience_counts()
+	var rdup_o0: int = RS.audience_cross_dupes["relay"]
+	_eventsub("channel.subscribe", gift)
+	_eventsub("channel.subscribe", gift)
+	await _physics_frames(2)
+	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
+	relay._newest_ts = -1.0
+	for i in 3:
+		_relay_frame("subscribe", gift, _slots_time(0), "smoke-xdup-gift-sw-%d" % i)
+	await _physics_frames(2)
+	var one_for_one_ok: bool = RS.audience_source("subscribe") == relay and c.audience_alerted == alerted_o0 + 3 \
+		and _audience_counts() == [counts_o0[0] + 3, counts_o0[1]] and RS.audience_cross_dupes["relay"] == rdup_o0 + 2
+
+	# --- lost-copy rescue: Twitcher's copy dropped while the relay owned the
+	# kind, then a revocation, then the relay's late copy: shown once ---
+	RS.clear_audience_dedupe()
+	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
+	var alerted_x0: int = c.audience_alerted
+	var rescued0: int = RS.audience_cross_rescued["relay"]
+	_eventsub("channel.follow", other_follow)
+	await _physics_frames(2)
+	var tw_dropped: bool = c.audience_alerted == alerted_x0
+	_relay_subscriptions(["channel.cheer"])
+	relay._newest_ts = -1.0
+	_relay_frame("follow", other_follow, _slots_time(0), "smoke-xdup-rescue")
+	await _physics_frames(2)
+	var rescue_ok: bool = tw_dropped and RS.audience_source("follow") == tw and c.audience_alerted == alerted_x0 + 1 \
+		and RS.audience_cross_rescued["relay"] == rescued0 + 1
+
+	# --- keys: same for both payload shapes ---
+	var key_bad: Array[String] = []
+	var key_cases := [
+		["follow", "channel.follow", bodies["follow"][1], "follow:%s" % uid],
+		["subscribe", "channel.subscribe", gift, "subscribe:%s:1000:gift" % uid],
+		["subscribe", "channel.subscribe", {"user_id": uid, "user_login": SMOKE_USER, "tier": "2000", "is_gift": false},
+			"subscribe:%s:2000:self" % uid],
+		["raid", "channel.raid", bodies["raid"][1], "raid:%s" % uid],
+		["follow", "channel.follow", {"user_login": " RSO_Smoke_X ", "user_name": "X", "followed_at": ""},
+			"follow:login:rso_smoke_x"],
+		["raid", "channel.raid", {"from_broadcaster_user_id": "0", "from_broadcaster_user_login": "",
+			"from_broadcaster_user_name": "Raider Y", "viewers": 1}, "raid:name:raider y"],
+	]
+	for kc: Array in key_cases:
+		var tw_key := RSMain.audience_dedupe_key(kc[0], RSTwitchEventData.create_from_event_body(kc[1], kc[2]))
+		var relay_key := RSMain.audience_dedupe_key(kc[0],
+			RSTwitchEventData.create_from_event_body(kc[1], RSNivekRelay.audience_event_body(kc[0], kc[2])))
+		if tw_key != kc[3] or relay_key != kc[3]:
+			key_bad.append("%s=%s/%s" % [kc[3], tw_key, relay_key])
+	var key_ok: bool = key_bad.is_empty() \
+		and RSMain.audience_dedupe_key("cheer", RSTwitchEventData.create_from_event_body("channel.follow", bodies["follow"][1])) == "" \
+		and RSMain.audience_dedupe_key("follow", RSTwitchEventData.create_from_event_body("channel.follow", {"followed_at": ""})) == "" \
+		and RSMain.audience_dedupe_key("follow", null) == ""
+
+	RS.clear_audience_dedupe()
+	_goal_relay_restore(saved_relay)
+	relay._newest_ts = -1.0
+	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
+	s.names_on_screen_enabled = saved_names
+	s.event_alerts_enabled = saved_alerts
+	var ok: bool = switch_ok and revoke_ok and repeats_ok and one_for_one_ok and rescue_ok and key_ok
+	_report("relay_audience_cross_dedupe", ok,
+		"switch(twitch_then_relay=once)=%s revoke(relay_then_twitch=once)=%s repeats(relay=%s relay_copies_dropped=%s twitch=%s) one_for_one=%s rescue=%s keys=%s(%s)" % [
+		switch_ok, revoke_ok, relay_repeats, relay_copies, twitch_repeats, one_for_one_ok, rescue_ok, key_ok, ",".join(key_bad)])
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).
@@ -11160,7 +11527,8 @@ func _goal_click_through() -> bool:
 func _goal_relay_save() -> Dictionary:
 	var relay: RSNivekRelay = RS.nivek_relay
 	return {"conn": relay._conn_seq, "ready": relay._ready_seen, "ts": relay._newest_ts,
-		"subs": relay._enabled_subscription_types.duplicate()}
+		"subs": relay._enabled_subscription_types.duplicate(),
+		"subs_known": relay._enabled_subscription_types_known}
 
 
 func _goal_relay_restore(saved: Dictionary) -> void:
@@ -11169,6 +11537,7 @@ func _goal_relay_restore(saved: Dictionary) -> void:
 	relay._ready_seen = saved["ready"]
 	relay._newest_ts = saved["ts"]
 	relay._enabled_subscription_types = (saved["subs"] as Dictionary).duplicate()
+	relay._enabled_subscription_types_known = saved["subs_known"]
 
 
 ## No goal frame before this check -> the bar was never built. Then, live:

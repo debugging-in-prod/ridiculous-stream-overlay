@@ -756,6 +756,33 @@ data.
   `has_subscription_type()` report the list; after `_on_closed`, after a
   reconnect before `ready`, and with the relay unconfigured, everything is
   Twitcher and the list is empty.
+- `relay_subscriptions_frame`: live
+  `{"type":"subscriptions","enabled_subscription_types":[...]}` frames, dummy
+  token, no socket, relay ready with every type. Revoking `channel.follow` and
+  `channel.subscription.gift` puts follow and subscribe on Twitcher at once
+  (the next event of each kind from both sources is alerted and counted once
+  from Twitcher), raid stays relay, `enabled_subscription_types_changed` fires
+  once; every type again puts all three back on the relay. Neither frame moves
+  the seq, the cursor (memory and file), `_conn_seq`, `_newest_ts`, ready or
+  the held replay. The same set again is applied without a change signal; no
+  field or a string is ignored (`subscriptions_invalid`). Before `ready` a
+  frame is stored but Twitcher keeps everything; a ready frame without the
+  field keeps that set, one with the field replaces it.
+- `relay_audience_cross_dedupe`: cross-source dedupe around an ownership
+  switch (`RSMain._route_audience`). Twitcher's follow / sub / raid before
+  `ready`, then the relay's copies after `ready`: 3 alerts, sub and raid
+  counted once (`audience_cross_dupes` relay + 3). The relay's three, then a
+  `subscriptions` frame revoking every audience type and Twitcher's copies:
+  nothing more (`audience_cross_dupes` twitch + 3). Two follows from different
+  users and two gifted subs to the same viewer all fire and count, from the
+  relay as owner (Twitcher's copies then dropped) and from Twitcher as owner.
+  Two Twitcher gifts, then the relay takes over and sends three: two pair off,
+  the third fires (3 alerts, 3 subs). Twitcher's follow dropped while the
+  relay owned follows, a revocation, then the relay's late copy: shown once
+  (`audience_cross_rescued`), not lost. `audience_dedupe_key` gives the same key
+  for both payload shapes, with login / name fallback. `_begin()` clears the
+  dedupe memory (`RS.clear_audience_dedupe`) so no check pairs with an
+  earlier one's events.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary

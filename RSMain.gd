@@ -506,8 +506,9 @@ func redemption_source() -> Object:
 ## Follows, subs and incoming raids, routed per kind ("follow", "subscribe",
 ## "raid"): the nivek relay when it owns the kind right now, otherwise
 ## Twitcher. The relay owns a kind only while it is configured, connected and
-## caught up ("ready"), and that ready frame's enabled_subscription_types
-## confirmed every EventSub type the kind needs
+## caught up ("ready"), and nivek's latest enabled_subscription_types (ready frame,
+## or a live `subscriptions` frame that added or revoked types) confirms every
+## EventSub type the kind needs
 ## (RSNivekRelay.handles_audience_kind; subscribe needs channel.subscribe,
 ## channel.subscription.gift and channel.subscription.message). An older
 ## nivek without the field, a scope nivek lacks (403 on subscription
@@ -523,7 +524,11 @@ func audience_source(kind: String) -> Object:
 ## and RSSummaryMng (counts) bind here, never to RSTwitcher or RSNivekRelay
 ## directly. Both sources stay wired (_wire_audience_router), and the copy from
 ## the other source is dropped (audience_dropped), so a relay coming up or going
-## down mid-stream needs no rebind and nothing is shown or counted twice.
+## down mid-stream needs no rebind. Around an ownership switch both sources can
+## deliver the same event as owner (Twitcher before ready, the relay's flush
+## right after; or the reverse on a revocation); the cross-source dedupe in
+## _route_audience drops the second copy (audience_cross_dupes), so nothing is
+## shown or counted twice.
 signal audience_followed(data: RSTwitchEventData)
 signal audience_subscribed(data: RSTwitchEventData)
 signal audience_raided(data: RSTwitchEventData)
@@ -532,6 +537,25 @@ signal audience_raided(data: RSTwitchEventData)
 var audience_routed := {"twitch": 0, "relay": 0}
 ## Audience events dropped because the other source owned their kind.
 var audience_dropped := {"twitch": 0, "relay": 0}
+## Audience events dropped because the other source already delivered the
+## same event (cross-source dedupe, _route_audience), per source of the copy
+## that was dropped (read by the smoke test).
+var audience_cross_dupes := {"twitch": 0, "relay": 0}
+## Audience events passed on from the non-owner because the other source's copy
+## had been dropped as non-owner before ownership moved (_route_audience).
+var audience_cross_rescued := {"twitch": 0, "relay": 0}
+
+## How long one source's copy of a follow / sub / raid can pair with the other
+## source's copy (cross-source dedupe). nivek flushes what arrived during the
+## replay right after "ready", and Twitcher's copy of the same event is seconds
+## apart, so 60 s is ample without holding anything long.
+const AUDIENCE_DEDUPE_WINDOW_MS := 60_000
+## Cap on remembered events (a follow-bot wave): oldest dropped first.
+const AUDIENCE_DEDUPE_MAX := 512
+# Recent audience events not yet paired with the other source's copy, oldest
+# first: {key: String, src: "twitch" / "relay", t: int (ticks ms), delivered:
+# bool (passed on, or dropped because the other source owned the kind)}.
+var _audience_recent: Array[Dictionary] = []
 
 
 # Connects both sources' followed / subscribed / raided to the router, once
@@ -563,17 +587,48 @@ func _on_relay_raided(data: RSTwitchEventData) -> void:
 	_route_audience("raid", data, nivek_relay)
 
 
-# Passes `data` on only when `source` owns `kind` right now. The relay's
-# replayed backlog arrives before "ready", so it is always dropped: Twitcher
-# owned the kind then (and delivered live what happened while the relay was
-# down); the relay's cursor still moves past it. Debug log only (a follow-bot
-# wave would flood info), no names.
+# Passes `data` on only when `source` owns `kind` right now and the other
+# source has not already delivered the same event. The relay's replayed
+# backlog arrives before "ready", so it is always dropped: Twitcher owned the
+# kind then (and delivered live what happened while the relay was down); the
+# relay's cursor still moves past it. Debug log only (a follow-bot wave would
+# flood info), no names.
+#
+# Cross-source dedupe (Twitcher copies carry no relay_event_id, so the id
+# dedupe in RSCustom / RSSummaryMng can't see them): every copy pairs with at
+# most one unpaired copy of the same event (audience_dedupe_key) from the
+# OTHER source seen in the last AUDIENCE_DEDUPE_WINDOW_MS, and that entry is
+# used up. If the paired copy was delivered, this one is dropped
+# (audience_cross_dupes). If it was not (both copies arrived while their source
+# did not own the kind: ownership flipped in between, e.g. Twitcher's copy
+# while the relay owned it, then a revocation before the relay's copy), this
+# one is passed on even from the non-owner, so the event is not lost
+# (audience_cross_rescued). Otherwise the usual ownership rule decides. A copy
+# that pairs with nothing is remembered. Copies from the same source never
+# pair, so two real events with the same key (two gifted subs to the same
+# viewer, the same raider twice) both go through, and each copy from one
+# source can cancel only one copy from the other.
 func _route_audience(kind: String, data: RSTwitchEventData, source: Object) -> void:
 	var src := "relay" if source == nivek_relay else "twitch"
-	if audience_source(kind) != source:
+	var owner: bool = audience_source(kind) == source
+	var key := audience_dedupe_key(kind, data)
+	var paired := _take_audience_pair(key, src)
+	if not owner and not paired.is_empty() and not paired.get("delivered", false):
+		audience_cross_rescued[src] += 1
+		owner = true
+		_log.d("%s from %s passed on: the other source's copy was dropped before ownership moved" % [kind, src])
+	if not owner:
+		if paired.is_empty():
+			_remember_audience(key, src, false)
 		audience_dropped[src] += 1
 		_log.d("%s from %s dropped: %s is handled by the other source" % [kind, src, kind])
 		return
+	if paired.get("delivered", false):
+		audience_cross_dupes[src] += 1
+		_log.d("%s from %s dropped: the other source already delivered it" % [kind, src])
+		return
+	if paired.is_empty():
+		_remember_audience(key, src, true)
 	audience_routed[src] += 1
 	match kind:
 		"follow":
@@ -582,6 +637,74 @@ func _route_audience(kind: String, data: RSTwitchEventData, source: Object) -> v
 			audience_subscribed.emit(data)
 		"raid":
 			audience_raided.emit(data)
+
+
+## The key under which the Twitcher and relay copies of one follow / sub / raid
+## match (both are built by RSTwitchEventData.create_from_event_body from the
+## same Twitch fields, audience_event_body on the relay side):
+## follow:<user>, subscribe:<user>:<tier>:<is_gift> (user = the recipient for a
+## gifted sub; channel.subscribe has no gifter), raid:<from broadcaster>. The
+## user is the numeric id when set, else the login, else the display name,
+## lowercased and stripped. "" (never deduped) for another kind or when no
+## user is named. Static for the smoke test.
+static func audience_dedupe_key(kind: String, data: RSTwitchEventData) -> String:
+	if data == null:
+		return ""
+	var who := ""
+	match kind:
+		"follow", "subscribe":
+			who = _audience_who(data.user_id, data.username, data.display_name)
+		"raid":
+			who = _audience_who(data.from_broadcaster_user_id, data.from_broadcaster_username,
+				data.from_broadcaster_display_name)
+		_:
+			return ""
+	if who.is_empty():
+		return ""
+	if kind == "subscribe":
+		return "subscribe:%s:%d:%s" % [who, data.tier, "gift" if data.is_gift else "self"]
+	return "%s:%s" % [kind, who]
+
+
+static func _audience_who(id: int, login: String, display: String) -> String:
+	if id > 0:
+		return str(id)
+	var l := login.strip_edges().to_lower()
+	if not l.is_empty():
+		return "login:" + l
+	var d := display.strip_edges().to_lower()
+	return "" if d.is_empty() else "name:" + d
+
+
+## Forgets every remembered audience event (cross-source dedupe). The smoke
+## test calls it between checks, standing in for the window passing.
+func clear_audience_dedupe() -> void:
+	_audience_recent.clear()
+
+
+# Drops entries older than the window, then removes and returns the oldest
+# unpaired entry for `key` from the source other than `src` ({} when none, or
+# when key is "").
+func _take_audience_pair(key: String, src: String) -> Dictionary:
+	var now := Time.get_ticks_msec()
+	while not _audience_recent.is_empty() and now - int(_audience_recent[0]["t"]) > AUDIENCE_DEDUPE_WINDOW_MS:
+		_audience_recent.remove_at(0)
+	if key.is_empty():
+		return {}
+	for i in _audience_recent.size():
+		var e: Dictionary = _audience_recent[i]
+		if e["key"] == key and e["src"] != src:
+			_audience_recent.remove_at(i)
+			return e
+	return {}
+
+
+func _remember_audience(key: String, src: String, delivered: bool) -> void:
+	if key.is_empty():
+		return
+	_audience_recent.append({"key": key, "src": src, "t": Time.get_ticks_msec(), "delivered": delivered})
+	while _audience_recent.size() > AUDIENCE_DEDUPE_MAX:
+		_audience_recent.remove_at(0)
 
 
 ## Re-points the cheer consumers at whatever cheer_source() now returns.

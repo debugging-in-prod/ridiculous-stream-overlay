@@ -137,9 +137,10 @@ that removes the need for users to bring their own Twitch client ID/secret.
 - Current state: cheers and channel-point redemptions use the nivek relay
   when it is configured (device token and relay URL), and fall back to
   Twitcher otherwise (`RS.cheer_source()` / `RS.redemption_source()`).
-  Follows, subs and incoming raids use the relay per kind only once nivek's
-  ready frame confirms the EventSub subscriptions in
-  `enabled_subscription_types` (nivek PR #315), else Twitcher
+  Follows, subs and incoming raids use the relay per kind only while nivek's
+  latest `enabled_subscription_types` (ready frame, or a live `subscriptions`
+  frame on a change or revocation) confirms the EventSub subscriptions
+  (nivek PR #315), else Twitcher
   (`RS.audience_source(kind)`; see `docs/FEATURES.md` 2b). A relay event gives
   the same `RSTwitchEventData` as the Twitch one. Power-ups were relay-only
   already. nivek also relays `sub_gift` and `resub`; the overlay parses them
