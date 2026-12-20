@@ -35,7 +35,9 @@ func start() -> void:
 
 func connect_twitcher_events() -> void:
 	RS.twitcher.received_chat_message.connect(_on_received_chat_message)
-	RS.twitcher.channel_points_redeemed.connect(_on_channel_points_redeemed)
+	# Channel-point redemptions follow the same source rule as cheers, so the
+	# redeem counts track whichever source is delivering them.
+	RS.redemption_source().channel_points_redeemed.connect(_on_channel_points_redeemed)
 	# Cheers come from the nivek relay when configured, else direct from Twitch,
 	# so bit totals track whichever source is actually delivering cheers.
 	RS.cheer_source().cheered.connect(_on_cheered)
@@ -52,8 +54,25 @@ func _on_received_chat_message(t_message: TwitchChatMessage) -> void:
 	_add_interaction_from_chat(t_message)
 
 
+## Relay redemptions not counted again because their envelope id was already
+## counted in this summary (read by the smoke test).
+var redemption_duplicates: int = 0
+
+
+# Counts every redemption once, including a relay one RSCustom skipped as
+# replayed or stale (it is a real redemption, just not live). A relay
+# redemption whose id this summary already counted (nivek re-sending it, or
+# re-delivering it after a crash) is not counted again: the ids live in the
+# summary (RSSummary.counted_redemptions), saved with its counts, like cheers.
+# Redemptions without an id (the direct-Twitch path) always count.
 func _on_channel_points_redeemed(event_data: RSTwitchEventData) -> void:
 	if event_data.type != "channel.channel_points_custom_reward_redemption.add":
+		return
+	if summary == null:
+		return
+	if summary.counted_redemptions.check_and_record(event_data.relay_event_id):
+		redemption_duplicates += 1
+		_log.i("Redemption id %s (seq %d) already counted in this summary, skipped" % [event_data.relay_event_id, event_data.relay_seq])
 		return
 	var user_id: int = int(event_data.user_id)
 	if not RS.user_mng.is_user_id_known(user_id):
@@ -261,12 +280,17 @@ class RSSummary:
 	## RSEffects.PAID_SEEN_CAP. Saved as "counted_cheer_ids"; older summary
 	## files without it load with none.
 	var counted_cheers := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
+	## Relay redemption ids already counted (RSSummaryMng._on_channel_points_redeemed),
+	## the newest RSEffects.PAID_SEEN_CAP. Saved as "counted_redemption_ids";
+	## older summary files without it load with none.
+	var counted_redemptions := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 
 	func to_dict() -> Dictionary:
 		var data: Dictionary = {}
 		data["stream_start"] = stream_start
 		data["stream_stopped"] = stream_stopped
 		data["counted_cheer_ids"] = counted_cheers.ids()
+		data["counted_redemption_ids"] = counted_redemptions.ids()
 		data["user_interactions"] = {}
 		for user_id: int in user_interactions:
 			data["user_interactions"][user_id] = user_interactions[user_id].to_dict()
@@ -316,6 +340,9 @@ class RSSummary:
 		var counted_v: Variant = data.get("counted_cheer_ids", [])
 		if counted_v is Array:
 			new_summary.counted_cheers.restore(counted_v)
+		var counted_r: Variant = data.get("counted_redemption_ids", [])
+		if counted_r is Array:
+			new_summary.counted_redemptions.restore(counted_r)
 		for user_id_s: String in data.get("user_interactions", {}):
 			var user_id: int = int(user_id_s)
 			var interactions_data: Dictionary = data.get("user_interactions")[user_id_s]

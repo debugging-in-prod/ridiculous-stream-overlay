@@ -717,6 +717,8 @@ func _run() -> void:
 	await _test_relay_cursor_ahead()
 	await _test_relay_cursor_tmp()
 	await _test_paid_dedupe_cheer()
+	# Channel-point redemptions through the relay (#80 step 1).
+	await _test_relay_redemption()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
@@ -3124,6 +3126,276 @@ func _test_relay_only_start() -> void:
 		after_start, relay_source, stays_off, reason.contains("relay-only"), relay._ws == saved_ws, restored])
 
 
+## Channel-point redemptions through the nivek relay (issue #80, step 1), after
+## Start. Uses a probe entry in RSCustom.reward_effects (GATE_NONE, removed
+## afterwards) to count runs, and the smoke user's RSSummaryMng redeem counts.
+## a) RS.redemption_source(): twitcher with no device token (the smoke default)
+##    and RSCustom / RSSummaryMng bound to it only; with a dummy device token and
+##    relay url (no socket opened: RSNivekRelay.start is not called again) the
+##    relay, and rebind_redemption_source (run twice: idempotent) moves both
+##    consumers to it; cleared again, back on twitcher.
+## b) A "redemption" frame in nivek's exact RedemptionPayload shape (flat
+##    user_id, user_login, user_name, reward_id, reward_title, reward_cost,
+##    user_input, status; envelope id and ts): RSTwitchEventData fields as sent,
+##    field for field the same as RSTwitcher builds from the equivalent Twitch
+##    body, relay ids set; the reward runs once and is counted once. A Twitch
+##    EventSub redemption while the relay is the source runs nothing and counts
+##    nothing (no double firing). Once the relay is off again the Twitch one
+##    runs (fallback).
+## c) Missing, null and wrongly typed fields: emitted with safe defaults (""/0),
+##    a numeric user_id and a string cost are read, a non-object payload is
+##    dropped; no error, and every frame advances the cursor.
+## e) Replayed (backlog before "ready"), flagged replay and stale (live, ts
+##    more than RSCustom.REDEMPTION_MAX_AGE_S older than the newest relay
+##    event) redemptions run no effect (redemptions_skipped + 1 each, also via
+##    RSCustom.redemption_stale_reason directly; a direct-Twitch event is never
+##    refused), are still counted once in RSSummaryMng, and advance the cursor
+##    (memory and file).
+## f) Dedupe on relay_event_id: the id from b) again, and the replayed id from
+##    e) resent live, run nothing (RSCustom.redemption_duplicates) and are not
+##    counted again (RSSummaryMng.redemption_duplicates); the cursor still
+##    advances. The id is in the paid ledger file ("seen"/"redemption"), and a
+##    fresh RSCustom loading a copy of it skips the same id (restart after a
+##    crash). An empty id (direct-Twitch path) runs every time. A ledger
+##    without "redemption" (older file) loads with none; the summary saves the
+##    counted ids ("counted_redemption_ids") and an older summary without the
+##    key loads with none.
+## d) RSNivekRelay registers no names with RSDiagnostics for any kind (names
+##    come from RSUserMng), so a relay redemption from an unseen viewer adds
+##    none.
+func _test_relay_redemption() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var tw: RSTwitcher = RS.twitcher
+	var c: RSCustom = RS.custom
+	var mng: RSSummaryMng = RS.summary_mng
+	var s: RSSettings = RS.settings
+	const TYPE := "channel.channel_points_custom_reward_redemption.add"
+	const PROBE := "smoke_redemption_probe"
+	const STRANGER := "rso_smoke_redeem_stranger"
+	var runs := [0]
+	c.reward_effects.add(PROBE, func(_u, _d): runs[0] += 1, false, RSEffects.GATE_NONE)
+	var got: Array[RSTwitchEventData] = []
+	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
+	relay.channel_points_redeemed.connect(grab)
+	var bound_to := func(src: Object) -> bool:
+		var other: Object = relay if src == tw else tw
+		return src.is_connected(&"channel_points_redeemed", c.on_channel_points_redeemed) \
+			and src.is_connected(&"channel_points_redeemed", mng._on_channel_points_redeemed) \
+			and not other.is_connected(&"channel_points_redeemed", c.on_channel_points_redeemed) \
+			and not other.is_connected(&"channel_points_redeemed", mng._on_channel_points_redeemed)
+
+	# --- a) relay off: twitcher ---
+	var off_ok: bool = not relay.is_enabled() and RS.redemption_source() == tw and bound_to.call(tw)
+	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
+	var saved_ws: Variant = relay._ws
+	# Live delivery, judged only against this test's own frames.
+	var saved_ready: bool = relay._ready_seen
+	relay._ready_seen = true
+	relay._newest_ts = -1.0
+	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	RS.rebind_redemption_source()
+	RS.rebind_redemption_source()
+	var on_ok: bool = relay.is_enabled() and RS.redemption_source() == relay and bound_to.call(relay) \
+		and relay._ws == saved_ws and RS.cheer_source() == relay
+
+	# --- b) nivek's exact shape, relay is the source ---
+	var ts := "2026-12-19T12:00:00Z"
+	var payload := {
+		"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+		"reward_id": "smoke-reward-1", "reward_title": PROBE, "reward_cost": 250,
+		"user_input": "go on then", "status": "unfulfilled",
+	}
+	var counts0: Array = _redeem_counts(PROBE)
+	var seq := _relay_frame("redemption", payload, ts, "smoke-redeem-msg-1")
+	var ran: bool = await _until(func(): return runs[0] == 1, 2.0)
+	await _physics_frames(2)
+	var d: RSTwitchEventData = got[0] if got.size() == 1 else null
+	var fields_ok: bool = d != null and d.type == TYPE and d.user_id == SMOKE_USER_ID and d.username == SMOKE_USER \
+		and d.display_name == "RsoSmokeUser" and d.reward_id == "smoke-reward-1" and d.reward_title == PROBE \
+		and d.reward_cost == 250 and d.reward_prompt == "" and d.user_input == "go on then" and d.status == "unfulfilled" \
+		and d.created_at == ts and d.relay_event_id == "smoke-redeem-msg-1" and d.relay_seq == seq
+	var twitch_body := {
+		"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
+		"user_input": "go on then", "status": "unfulfilled", "redeemed_at": ts,
+		"reward": {"id": "smoke-reward-1", "title": PROBE, "cost": 250, "prompt": ""},
+	}
+	var ref := RSTwitchEventData.create_from_event_body(TYPE, twitch_body)
+	var same_as_twitch: bool = d != null
+	for f: String in ["type", "user_id", "username", "display_name", "user_input", "status", "reward_id",
+			"reward_title", "reward_cost", "reward_prompt", "created_at", "is_anonymous", "bits", "message"]:
+		if d != null and d.get(f) != ref.get(f):
+			same_as_twitch = false
+	var counts1: Array = _redeem_counts(PROBE)
+	var counted_once: bool = counts1[0] == counts0[0] + 1 and counts1[1] == counts0[1] + 250
+	# Twitch also delivers it while the relay is the source: nothing runs.
+	_eventsub(TYPE, _reward_body(PROBE))
+	await _physics_frames(3)
+	var no_double: bool = ran and runs[0] == 1 and _redeem_counts(PROBE) == counts1
+	var cursor_b: bool = relay._last_seq == seq
+
+	# --- c) missing / null / wrongly typed fields (still the source) ---
+	got.clear()
+	var last := _relay_frame("redemption", {})
+	last = _relay_frame("redemption", {"user_id": null, "user_login": null, "user_name": null, "reward_id": null,
+		"reward_title": null, "reward_cost": null, "user_input": null, "status": null})
+	last = _relay_frame("redemption", {"user_id": "not-a-number", "user_login": true, "reward_title": ["x"],
+		"reward_cost": {"a": 1}, "status": 3.5, "user_input": {"x": 1}})
+	last = _relay_frame("redemption", {"user_id": SMOKE_USER_ID, "user_login": SMOKE_USER, "reward_title": PROBE,
+		"reward_cost": "7"})
+	_seq += 1
+	last = _seq
+	relay._on_message(JSON.stringify({"type": "event", "event": {"seq": _seq, "kind": "redemption", "data": "text"}}).to_utf8_buffer())
+	var ran_c: bool = await _until(func(): return runs[0] == 2, 2.0)
+	await _physics_frames(2)
+	var empty_ok: bool = got.size() == 4
+	for i in mini(got.size(), 3):
+		var e: RSTwitchEventData = got[i]
+		if e.type != TYPE or e.user_id != 0 or e.username != "" or e.display_name != "" or e.reward_id != "" \
+				or e.reward_title != "" or e.reward_cost != 0 or e.user_input != "" or e.created_at != "":
+			empty_ok = false
+	var typed_ok: bool = got.size() == 4 and got[3].user_id == SMOKE_USER_ID and got[3].reward_title == PROBE \
+		and got[3].reward_cost == 7 and got[2].status == ""
+	var counts2: Array = _redeem_counts(PROBE)
+	var counted_c: bool = counts2[0] == counts1[0] + 1 and counts2[1] == counts1[1] + 7
+	var cursor_c: bool = relay._last_seq == last
+
+	# --- e) replayed / flagged / stale: no effect, counted once, cursor moves ---
+	var skipped0: int = c.redemptions_skipped
+	var runs_e: int = runs[0]
+	var now_t := _slots_time(0)
+	relay._ready_seen = false
+	var seq_replay := _relay_frame("redemption", payload, now_t, "smoke-redeem-replay-1")
+	var cursor_replay: bool = relay._last_seq == seq_replay and _slots_cursor_file() == str(seq_replay)
+	relay._ready_seen = true
+	var flagged := payload.duplicate()
+	flagged["replay"] = true
+	var seq_flagged := _relay_frame("redemption", flagged, now_t, "smoke-redeem-flagged-1")
+	var cursor_flagged: bool = relay._last_seq == seq_flagged
+	relay._newest_ts = Time.get_unix_time_from_system()
+	var seq_stale := _relay_frame("redemption", payload, _slots_time(-600), "smoke-redeem-stale-1")
+	await _physics_frames(3)
+	var cursor_stale: bool = relay._last_seq == seq_stale and _slots_cursor_file() == str(seq_stale)
+	var skipped_ok: bool = runs[0] == runs_e and c.redemptions_skipped == skipped0 + 3
+	var counts_e: Array = _redeem_counts(PROBE)
+	var counted_e: bool = counts_e[0] == counts2[0] + 3 and counts_e[1] == counts2[1] + 750
+	var live_ref := RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE))
+	var replay_ref := RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE))
+	replay_ref.relay_replay = true
+	var old_ref := RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE))
+	old_ref.relay_ts = 1000.0
+	old_ref.relay_newest_ts = 1000.0 + RSCustom.REDEMPTION_MAX_AGE_S + 1.0
+	var near_ref := RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE))
+	near_ref.relay_ts = 1000.0
+	near_ref.relay_newest_ts = 1000.0 + RSCustom.REDEMPTION_MAX_AGE_S - 1.0
+	var reason_ok: bool = RSCustom.redemption_stale_reason(live_ref) == "" \
+		and RSCustom.redemption_stale_reason(replay_ref) != "" \
+		and RSCustom.redemption_stale_reason(old_ref) != "" \
+		and RSCustom.redemption_stale_reason(near_ref) == ""
+	var e_ok: bool = cursor_replay and cursor_flagged and cursor_stale and skipped_ok and counted_e and reason_ok
+
+	# --- f) dedupe on relay_event_id, persisted in the paid ledger ---
+	relay._newest_ts = -1.0
+	var cdup0: int = c.redemption_duplicates
+	var mdup0: int = mng.redemption_duplicates
+	var runs_f: int = runs[0]
+	_relay_frame("redemption", payload, now_t, "smoke-redeem-msg-1")
+	var seq_dup := _relay_frame("redemption", payload, now_t, "smoke-redeem-replay-1")
+	await _physics_frames(3)
+	var dup_ok: bool = runs[0] == runs_f and c.redemption_duplicates == cdup0 + 2 \
+		and mng.redemption_duplicates == mdup0 + 2 and _redeem_counts(PROBE) == counts_e \
+		and relay._last_seq == seq_dup
+	var on_disk: Dictionary = RSPaidLedger.read_file(c.paid_ledger_path, c.paid_ledger_tmp_path)
+	var ledger_ok: bool = (on_disk["seen"]["redemption"] as Array).has("redemption:smoke-redeem-msg-1") \
+		and (on_disk["seen"]["redemption"] as Array).has("redemption:smoke-redeem-replay-1")
+	# Restart: a fresh RSCustom on a copy of the ledger (no waiting scares) skips it.
+	const COPY_P := "user://smoke_redemption_ledger.json"
+	const COPY_TMP := "user://smoke_redemption_ledger.json.tmp"
+	_remove_test_file(COPY_P)
+	_remove_test_file(COPY_TMP)
+	var copy: Dictionary = on_disk.duplicate(true)
+	copy["pending"] = []
+	RSPaidLedger.write_file(COPY_P, COPY_TMP, copy)
+	var c2 := RSCustom.new()
+	c2.paid_ledger_path = COPY_P
+	c2.paid_ledger_tmp_path = COPY_TMP
+	c2._build_effects()
+	c2.reward_effects.add(PROBE, func(_u, _d): runs[0] += 1, false, RSEffects.GATE_NONE)
+	c2._load_paid_ledger()
+	var again := RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE))
+	again.relay_event_id = "smoke-redeem-msg-1"
+	c2.on_channel_points_redeemed(again)
+	var restart_ok: bool = c2.redemption_duplicates == 1 and runs[0] == runs_f
+	c2.free()
+	_remove_test_file(COPY_P)
+	_remove_test_file(COPY_TMP)
+	# Older ledger file without "redemption": loads with none.
+	_write_test_file(COPY_P, JSON.stringify({"version": 1, "seen": {"paid": ["power_up:x"], "cheer": []}, "pending": []}))
+	var old_ledger_ok: bool = (RSPaidLedger.read_file(COPY_P, COPY_TMP)["seen"]["redemption"] as Array).is_empty()
+	_remove_test_file(COPY_P)
+	# An empty id (direct-Twitch path) is never a duplicate: runs each time.
+	c.on_channel_points_redeemed(RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE)))
+	c.on_channel_points_redeemed(RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE)))
+	var no_id_ok: bool = await _until(func(): return runs[0] == runs_f + 2, 2.0)
+	no_id_ok = no_id_ok and c.redemption_duplicates == cdup0 + 2
+	# The summary keeps the counted ids; an older summary file loads with none.
+	var sdict: Dictionary = JSON.parse_string(JSON.stringify(mng.summary.to_dict()))
+	var summary_saved: bool = RSSummaryMng.RSSummary.from_json(sdict).counted_redemptions.has("smoke-redeem-msg-1")
+	sdict.erase("counted_redemption_ids")
+	var summary_old: bool = RSSummaryMng.RSSummary.from_json(sdict).counted_redemptions.size() == 0
+	var f_ok: bool = dup_ok and ledger_ok and restart_ok and old_ledger_ok and no_id_ok and summary_saved and summary_old
+
+	# --- relay off again: back on twitcher, the Twitch path runs ---
+	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
+	RS.rebind_redemption_source()
+	var restored: bool = not relay.is_enabled() and RS.redemption_source() == tw and bound_to.call(tw)
+	var runs_fb: int = runs[0]
+	_eventsub(TYPE, _reward_body(PROBE))
+	var fallback: bool = await _until(func(): return runs[0] == runs_fb + 1, 2.0)
+	await _physics_frames(2)
+	var counts3: Array = _redeem_counts(PROBE)
+	fallback = fallback and counts3[0] == counts_e[0] + 1 and counts3[1] == counts_e[1] + 1
+
+	# --- d) no names registered by the relay (it is not the source now) ---
+	var names_ok: bool = true
+	if is_instance_valid(RS.diagnostics):
+		var names0: PackedStringArray = RS.diagnostics.collect_names()
+		got.clear()
+		_relay_frame("redemption", {"user_id": "990000077", "user_login": STRANGER, "user_name": "RsoSmokeStranger",
+			"reward_title": PROBE, "reward_cost": 1})
+		await _physics_frames(2)
+		var names1: PackedStringArray = RS.diagnostics.collect_names()
+		names_ok = got.size() == 1 and runs[0] == runs_fb + 1 and names1.size() == names0.size() \
+			and not names1.has(STRANGER) and not names1.has("RsoSmokeStranger")
+
+	relay.channel_points_redeemed.disconnect(grab)
+	c.reward_effects._entries.erase(PROBE)
+	relay._ready_seen = saved_ready
+	relay._newest_ts = -1.0
+	var ok: bool = off_ok and on_ok and fields_ok and same_as_twitch and counted_once and no_double and cursor_b \
+		and ran_c and empty_ok and typed_ok and counted_c and cursor_c and e_ok and f_ok and restored and fallback \
+		and names_ok
+	_report("relay_redemption", ok,
+		"source_off=twitcher:%s source_on=relay+rebound:%s fields=%s same_as_twitch=%s counted_once=%s no_double_fire=%s cursor=%s/%s missing_fields_safe=%s typed=%s counted_c=%s replay_skipped(cursor=%s/%s/%s skipped=%s counted_once=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id_runs=%s summary_saved=%s summary_old=%s) restored=%s twitch_fallback=%s no_names=%s runs=%d" % [
+		off_ok, on_ok, fields_ok, same_as_twitch, counted_once, no_double, cursor_b, cursor_c, empty_ok, typed_ok,
+		counted_c, cursor_replay, cursor_flagged, cursor_stale, skipped_ok, counted_e, reason_ok,
+		dup_ok, ledger_ok, restart_ok, old_ledger_ok, no_id_ok, summary_saved, summary_old,
+		restored, fallback, names_ok, runs[0]])
+
+
+## [redeem count, channel points spent] for `title` in the smoke user's
+## RSSummaryMng interactions ([0, 0] before any).
+func _redeem_counts(title: String) -> Array:
+	var summary: RSSummaryMng.RSSummary = RS.summary_mng.summary
+	if summary == null or not summary.user_interactions.has(SMOKE_USER_ID):
+		return [0, 0]
+	var inter: RSUser.Interactions = summary.user_interactions[SMOKE_USER_ID]
+	return [int(inter.redeems.get(title, 0)), inter.channel_points_spent_count]
+
+
 ## settings.tres as it is on disk now (bypasses the resource cache).
 func _reload_settings(path: String) -> RSSettings:
 	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
@@ -3870,6 +4142,8 @@ func _test_startup_start() -> void:
 		and not RS.no_obs_ws.has_socket() and RS.no_obs_ws.connect_attempts == 0
 	var unbound: bool = not RS.twitcher.cheered.is_connected(c.on_cheered) \
 		and not relay.cheered.is_connected(c.on_cheered) \
+		and not RS.twitcher.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
+		and not relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
 		and not RS.twitcher.received_chat_message.is_connected(c.on_chat) \
 		and not relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and not relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
@@ -3927,6 +4201,8 @@ func _test_startup_start() -> void:
 		and RS.loader.settings_saves_ok == saves0 + 1 and _main_window_state_ok(false) and result_cleared
 	var released_state: String = _main_window_state()
 	var bound: bool = RS.twitcher.cheered.is_connected(c.on_cheered) \
+		and RS.twitcher.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
+		and not relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
 		and RS.twitcher.received_chat_message.is_connected(c.on_chat) \
 		and relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
@@ -5129,7 +5405,7 @@ func _test_relay_cursor() -> void:
 	_begin()
 	RS.nivek_relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
 	var ready_ok: bool = RS.nivek_relay.is_ready()
-	_relay_frame("redemption", {"user_login": SMOKE_USER}) # ignored, but advances the cursor
+	_relay_frame("redemption", {"user_login": SMOKE_USER}) # relay isn't the redemption source here: nothing runs, the cursor advances
 	var seq := _relay_frame("command", {"action": "beans", "args": ["3"], "user_login": SMOKE_USER}) # legacy kind: same
 	var f := FileAccess.open(RSNivekRelay._CURSOR_PATH, FileAccess.READ)
 	var persisted := f.get_as_text().strip_edges() if f else "<missing>"
@@ -6491,7 +6767,7 @@ func _test_relay_unknown_kinds() -> void:
 	var emits := [0]
 	var count1 := func(_a: Variant) -> void: emits[0] += 1
 	var count2 := func(_a: Variant, _b: Variant) -> void: emits[0] += 1
-	var one_arg: Array[Signal] = [relay.cheered, relay.power_up_redeemed, relay.extension_interaction]
+	var one_arg: Array[Signal] = [relay.cheered, relay.channel_points_redeemed, relay.power_up_redeemed, relay.extension_interaction]
 	var two_args: Array[Signal] = [relay.roulette_spun, relay.slots_spun, relay.goal_updated, relay.goal_unlocked]
 	for sig in one_arg:
 		sig.connect(count1)
