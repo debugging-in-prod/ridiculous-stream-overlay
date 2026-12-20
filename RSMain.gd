@@ -542,6 +542,11 @@ var follow_rescued := {"twitch": 0, "relay": 0}
 ## Copies dropped while the other source owned follows, passed on when follows
 ## moved to their source (_hand_over_follows), per source.
 var follow_handed_over := {"twitch": 0, "relay": 0}
+## Follows where the relay owned follows and its copy was replayed or stale
+## (RSCustom.follow_stale_reason), so Twitcher's waiting copy of the same
+## follow was passed on instead (_route_follow; also counted in
+## follow_routed["twitch"]).
+var follow_swapped: int = 0
 
 ## How long one source's copy of a follow can pair with the other source's
 ## copy. nivek flushes what arrived during the replay right after "ready", and
@@ -608,6 +613,9 @@ func _on_relay_followed(data: RSTwitchEventData) -> void:
 #   backlog copy, or ownership moved without a handover), and a relay copy is
 #   swapped for Twitcher's (a relay copy may be replayed or stale, which
 #   RSCustom refuses to alert on).
+# - The relay owns follows and its copy pairs with Twitcher's waiting copy:
+#   the relay copy is passed on, unless RSCustom would refuse it (replayed or
+#   stale), then Twitcher's live copy is (follow_swapped, _twitch_copy_for).
 # - No pair: the owner's copy is passed on, the other one dropped
 #   (follow_dropped); either is remembered, and a dropped one is passed on if
 #   follows move to its source inside the window and the other source never
@@ -635,8 +643,34 @@ func _route_follow(data: RSTwitchEventData, source: Object) -> void:
 		_log.d("follow from %s passed on: the other source's copy was dropped" % src)
 	elif paired.is_empty():
 		_remember_follow(key, src, data, true)
+	elif src == "relay" and not RSCustom.follow_stale_reason(data).is_empty():
+		# The relay owns follows, its copy pairs with Twitcher's waiting copy
+		# (dropped as non-owner), but RSCustom would refuse the relay copy
+		# (replayed or stale: the live-only alert rule), losing the alert for a
+		# follow Twitcher saw live. Twitcher's copy is passed on instead.
+		data = _twitch_copy_for(paired["data"], data)
+		src = "twitch"
+		follow_swapped += 1
+		_log.d("follow from relay replayed or stale: passed on Twitcher's waiting copy instead")
+		# Remembered as delivered, so another relay copy of this follow inside
+		# the window pairs with it and is dropped instead of alerting again.
+		_remember_follow(key, src, data, true)
 	follow_routed[src] += 1
 	followed.emit(data)
+
+
+# Twitcher's waiting copy of a follow, passed on in place of a replayed or
+# stale relay copy (_route_follow). It carries the relay copy's envelope id
+# (and seq, for the log), so RSCustom.follow_seen records that id and a
+# re-delivery of the envelope is refused as a duplicate, as it would be had
+# the relay copy itself been passed on. relay_replay / relay_ts stay unset (a
+# live direct-Twitch event), so RSCustom alerts on it. Twitcher's copy was
+# only ever stored by the router (nothing else listens to
+# RSTwitcher.followed), so setting the id on it is safe.
+static func _twitch_copy_for(twitch_data: RSTwitchEventData, relay_data: RSTwitchEventData) -> RSTwitchEventData:
+	twitch_data.relay_event_id = relay_data.relay_event_id
+	twitch_data.relay_seq = relay_data.relay_seq
+	return twitch_data
 
 
 # Records who owns follows now and hands them over when the owner changed

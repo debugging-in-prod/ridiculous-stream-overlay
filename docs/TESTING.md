@@ -259,7 +259,7 @@ What it adds on top of the wrapper:
   `custom_media_root_follows_data_dir`, `custom_media_migration_move`,
   `custom_media_migration_collision`, `custom_media_migration_interrupted`,
   `custom_media_migration_rerun`, `custom_media_migration_fallback`,
-  `custom_media_async_import`,
+  `custom_media_migration_background`, `custom_media_async_import`,
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
@@ -778,7 +778,14 @@ data.
   arrival hands over first), or the handover skipped on purpose (the
   replayed copy rescues Twitcher's stored copy). The relay's live copy
   dropped while `channel.follow` was missing, then a `subscriptions` frame
-  adds it: the relay's copy shown, Twitcher's later copy dropped. `_begin()`
+  adds it: the relay's copy shown, Twitcher's later copy dropped. The relay
+  owns follows, Twitcher's copy waits (dropped), then the relay's copy is
+  stale (> 60 s behind the newest relay event) or flagged `backfill`:
+  Twitcher's copy is alerted instead (`follow_swapped`), carrying the relay
+  envelope id; another live relay copy of the follow is dropped against it,
+  and the same envelope after the window is refused as a duplicate
+  (`follow_seen`), so one alert in all. With a live relay copy instead, the
+  relay's copy is passed on (no swap). `_begin()`
   clears the dedupe memory (`RS.clear_follow_dedupe`) so no check pairs with
   an earlier one's events.
 - `relay_follow_key`: follows keyed by Twitch's `followed_at`
@@ -1897,6 +1904,16 @@ afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
   same folder spelled differently is a no-op. The same folder through a
   symlink (only where `DirAccess.create_link` works, so usually skipped on
   Windows) is detected by the probe file and nothing is deleted.
+- `custom_media_migration_background`: the launch path (`start_migration`)
+  with two registered files and slowed chunks: while the first copy runs the
+  store is busy (job `migrate`) and `import_file_async` and `remove_entry`
+  are refused (`busy`, nothing changed); `shutdown()` mid-copy (as on quit):
+  state `partial`, no `migration_finished`, both originals byte-identical in
+  the old folder, nothing and no `.part` in the new folder; a later
+  `start_migration` in the same frame (the cancelled worker's queued finish
+  still pending, and ignored by its job serial) finishes the move: one
+  `migration_finished` with the new run's result (`done`, both moved), files
+  byte-identical in the new folder, entries play from there, nothing saved.
 - `custom_media_async_import`: `import_file_async` with small slowed chunks:
   busy while copying (`busy_changed` true, frames keep coming), a second
   import refused (`busy`), nothing listed yet; when done the entry is added

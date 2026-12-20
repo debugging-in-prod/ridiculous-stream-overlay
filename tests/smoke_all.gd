@@ -654,6 +654,7 @@ func _run() -> void:
 	_test_custom_media_migration_interrupted()
 	_test_custom_media_migration_rerun()
 	_test_custom_media_migration_fallback()
+	await _test_custom_media_migration_background()
 	await _test_custom_media_async_import()
 	await _test_config_warning_band()
 	_test_config_top_edge()
@@ -4309,10 +4310,66 @@ func _test_relay_follow_handover() -> void:
 	await _physics_frames(2)
 	check.call("to_relay", 1, skipped0, false, tr_dropped and tr_now and RS.follow_cross_dupes["twitch"] == tdup0 + 1)
 
+	# --- owner_stale / owner_flagged: the relay owns follows, Twitcher's copy
+	# waits (dropped), the relay's copy is stale or flagged backfill -> Twitcher's
+	# copy alerted instead, carrying the relay envelope id; the same envelope
+	# again, or another relay copy of the follow, never alerts twice ---
+	for mode: String in ["owner_stale", "owner_flagged"]:
+		start.call(SMOKE_ALL_SUB_TYPES)
+		skipped0 = c.follow_skipped
+		var alerted0: int = c.follow_alerted
+		var swapped0: int = RS.follow_swapped
+		var dups0: int = c.follow_duplicates
+		rdup0 = RS.follow_cross_dupes["relay"]
+		var env_id := "smoke-ho-%s" % mode
+		_eventsub("channel.follow", body)
+		await _physics_frames(2)
+		var ow_dropped: bool = got.is_empty()
+		var relay_body := body.duplicate()
+		var ts := _slots_time(0)
+		if mode == "owner_stale":
+			relay._newest_ts = Time.get_unix_time_from_system()
+			ts = _slots_time(-int(RSCustom.FOLLOW_MAX_AGE_S) - 60)
+		else:
+			relay_body["backfill"] = true
+		_relay_frame("follow", relay_body, ts, env_id)
+		await _physics_frames(2)
+		var ow_swapped: bool = got.size() == 1 and RS.follow_swapped == swapped0 + 1 \
+			and c.follow_alerted == alerted0 + 1 and got[0].relay_event_id == env_id \
+			and not got[0].relay_replay and got[0].relay_ts < 0.0 \
+			and got[0].followed_at == body["followed_at"]
+		# Another live relay copy of the follow inside the window (new id, so
+		# follow_seen can't catch it): pairs with the remembered delivered
+		# copy, dropped.
+		relay._newest_ts = -1.0
+		_relay_frame("follow", body, _slots_time(0), env_id + "-again")
+		await _physics_frames(2)
+		var ow_paired: bool = got.size() == 1 and RS.follow_cross_dupes["relay"] == rdup0 + 1
+		# Window gone: the same envelope live again reaches RSCustom, refused on
+		# the carried id (follow_seen), no second alert.
+		RS.clear_follow_dedupe()
+		_relay_frame("follow", body, _slots_time(0), env_id)
+		await _physics_frames(2)
+		var ow_seen: bool = c.follow_duplicates == dups0 + 1 and c.follow_alerted == alerted0 + 1
+		if not (ow_dropped and ow_swapped and ow_paired and ow_seen and c.follow_skipped == skipped0):
+			bad.append("%s(dropped=%s swapped=%s paired=%s seen=%s passed=%d skipped=%d)" % [
+				mode, ow_dropped, ow_swapped, ow_paired, ow_seen, got.size(), c.follow_skipped - skipped0])
+
+	# --- owner_live: as above with a live relay copy -> the relay's copy is
+	# passed on (no swap) ---
+	start.call(SMOKE_ALL_SUB_TYPES)
+	skipped0 = c.follow_skipped
+	var swapped_l0: int = RS.follow_swapped
+	_eventsub("channel.follow", body)
+	_relay_frame("follow", body, _slots_time(0), "smoke-ho-owner-live")
+	await _physics_frames(2)
+	check.call("owner_live", 1, skipped0, false, RS.follow_swapped == swapped_l0
+		and got.size() == 1 and got[0].relay_event_id == "smoke-ho-owner-live" and RS._follow_recent.is_empty())
+
 	RS.followed.disconnect(grab)
 	_follow_test_restore(saved)
 	_report("relay_follow_handover", bad.is_empty(),
-		"switch revoke repeats backlog(after_ready,before_ready,twitch_first) closed revoked_never_sent no_signal safety_net to_relay bad=[%s]" % ",".join(bad))
+		"switch revoke repeats backlog(after_ready,before_ready,twitch_first) closed revoked_never_sent no_signal safety_net to_relay owner_stale owner_flagged owner_live bad=[%s]" % ",".join(bad))
 
 
 ## Follows keyed by Twitch's followed_at (RSMain.follow_dedupe_key). F1 and F2
@@ -10884,6 +10941,99 @@ func _test_custom_media_migration_fallback() -> void:
 	_report(NAME, unwritable_ok and import_old and lazy_ok and quiet_refusal and same_ok and link_ok and no_saves,
 		"unwritable_keeps_old=%s import_into_old=%s first_import_falls_back=%s quiet_refusal_blocker_untouched=%s same_folder_spelled_no_op=%s symlink_same_folder=%s saves=%d result=%s" % [
 		unwritable_ok, import_old, lazy_ok, quiet_refusal, same_ok, link_note, saves[0], r1])
+
+
+## The background migration as RSMain runs it at launch (start_migration), with
+## quit mid-move (shutdown, from RSMain._exit_tree) and the next start. Two
+## registered files in the old folder; a.wav sorts first and is copied in small
+## slowed chunks:
+## - running: start_migration true, busy (job migrate, busy_changed true),
+##   a.wav.part appears in the new folder; import_file_async and remove_entry
+##   are refused with code busy and change nothing;
+## - shutdown mid-copy of a.wav: not busy, state partial, busy_changed false,
+##   no migration_finished, both originals byte-identical in the old folder,
+##   nothing (no copy, no .part) in the new folder or a .part in the old one,
+##   registry unchanged and not saved, entries still play from the old folder;
+## - a later start_migration in the same frame (before the cancelled worker's
+##   queued finish has run; that finish must not be taken for the new run):
+##   the move finishes, migration_finished fires once with the new run's
+##   result (done, not cancelled, both moved), both files in the new folder with
+##   the same bytes, gone from the old one, no .part, legacy_root cleared,
+##   entries play from the new folder, nothing saved.
+func _test_custom_media_migration_background() -> void:
+	_begin()
+	const NAME := "custom_media_migration_background"
+	if not _cm_mig_reset():
+		_report(NAME, false, "scratch folders not in the smoke data dir")
+		return
+	var wav := _cm_fixture("tone_440hz.wav")  # ~22 KB
+	var ogg := _cm_fixture("tone_660hz.ogg")  # ~4 KB
+	_cm_put(CM_LEGACY, "a.wav", wav)
+	_cm_put(CM_LEGACY, "b.ogg", ogg)
+	var s := RSSettings.new()
+	s.custom_media_copyright_agreed = true
+	var entries: Array[Dictionary] = [
+		{"id": "bg_a", "name": "Bg a", "kind": "audio", "file": "a.wav"},
+		{"id": "bg_b", "name": "Bg b", "kind": "audio", "file": "b.ogg"},
+	]
+	s.custom_media_entries = entries
+	var entries_before := var_to_str(s.custom_media_entries)
+	var saves := [0]
+	var persist := func() -> Error:
+		saves[0] += 1
+		return OK
+	var store := _cm_mig_store(s, persist)
+	var busy_events: Array = []
+	store.busy_changed.connect(func(b: bool) -> void: busy_events.append(b))
+	var finished: Array = []
+	store.migration_finished.connect(func(r: Dictionary) -> void: finished.append(r))
+	store.copy_chunk_bytes = 256
+	store.copy_chunk_delay_usec = 20000 # ~88 chunks x 20 ms for a.wav: still copying when we quit
+
+	# --- running ---
+	var started: bool = store.start_migration()
+	var part_seen: bool = await _until(func() -> bool: return FileAccess.file_exists(CM_NEW.path_join("a.wav.part")), 5.0)
+	var running: bool = started and part_seen and store.is_busy() and store.busy_job() == CustomMedia.JOB_MIGRATE \
+		and store.migration_state == CustomMedia.MIGRATION_RUNNING and busy_events == [true]
+	var imp: Dictionary = await store.import_file_async(_cm_source("tone_660hz.ogg", "new_one.ogg"), "New one")
+	var rem: Dictionary = store.remove_entry("bg_a")
+	var refused: bool = not imp.get("ok", true) and imp.get("code", &"") == CustomMedia.E_BUSY \
+		and not rem.get("ok", true) and rem.get("code", &"") == CustomMedia.E_BUSY \
+		and var_to_str(s.custom_media_entries) == entries_before and saves[0] == 0 \
+		and not FileAccess.file_exists(CM_NEW.path_join("new_one.ogg"))
+
+	# --- quit mid-copy ---
+	store.shutdown()
+	var originals_kept: bool = _cm_get(CM_LEGACY, "a.wav") == wav and _cm_get(CM_LEGACY, "b.ogg") == ogg
+	var nothing_new: bool = not FileAccess.file_exists(CM_NEW.path_join("a.wav")) \
+		and not FileAccess.file_exists(CM_NEW.path_join("b.ogg")) and not _cm_has_parts(CM_NEW) and not _cm_has_parts(CM_LEGACY)
+	var stopped: bool = not store.is_busy() and store.migration_state == CustomMedia.MIGRATION_PARTIAL \
+		and busy_events == [true, false] and finished.is_empty() and store.legacy_root == CM_LEGACY \
+		and var_to_str(s.custom_media_entries) == entries_before and saves[0] == 0 \
+		and store.absolute_path(entries[0]) == CM_LEGACY.path_join("a.wav") and store.load_stream("bg_a") is AudioStreamWAV
+
+	# --- next start, same frame: the cancelled run's queued finish is still pending ---
+	store.copy_chunk_bytes = CustomMedia.COPY_CHUNK_BYTES
+	store.copy_chunk_delay_usec = 0
+	var restarted: bool = store.start_migration()
+	var done: bool = await _until(func() -> bool: return not finished.is_empty() and not store.is_busy(), 10.0)
+	await _physics_frames(3) # a stale second finish would show up here
+	var r: Dictionary = finished[0] if not finished.is_empty() else {}
+	var moved_list: Array = r.get("moved", [])
+	var result_ok: bool = done and finished.size() == 1 and str(r.get("state", "")) == CustomMedia.MIGRATION_DONE \
+		and not r.get("cancelled", true) and moved_list.has("a.wav") and moved_list.has("b.ogg")
+	var moved: bool = _cm_get(CM_NEW, "a.wav") == wav and _cm_get(CM_NEW, "b.ogg") == ogg \
+		and not FileAccess.file_exists(CM_LEGACY.path_join("a.wav")) and not FileAccess.file_exists(CM_LEGACY.path_join("b.ogg")) \
+		and not _cm_has_parts(CM_NEW) and store.legacy_root.is_empty() and store.migration_state == CustomMedia.MIGRATION_DONE \
+		and busy_events == [true, false, true, false] and saves[0] == 0 \
+		and var_to_str(s.custom_media_entries) == entries_before \
+		and store.absolute_path(entries[0]) == CM_NEW.path_join("a.wav") and store.load_stream("bg_a") is AudioStreamWAV \
+		and store.load_stream("bg_b") is AudioStreamOggVorbis
+	store.shutdown() # no-op unless a check above failed with a job still running
+	_cm_mig_cleanup()
+	_report(NAME, running and refused and originals_kept and nothing_new and stopped and restarted and result_ok and moved,
+		"running=%s(started=%s part_seen=%s) import_and_remove_refused_busy=%s quit_originals_kept=%s quit_nothing_left_in_new=%s quit_state_partial=%s restarted=%s finished_once_new_result=%s(finishes=%d) moved=%s busy_events=%s result=%s" % [
+		running, started, part_seen, refused, originals_kept, nothing_new, stopped, restarted, result_ok, finished.size(), moved, busy_events, r])
 
 
 ## Background copy (import_file_async), the way the config drawer adds a file:

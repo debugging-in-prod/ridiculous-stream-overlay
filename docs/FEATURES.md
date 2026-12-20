@@ -307,8 +307,13 @@ Twitcher even when `ready` moved follows to the relay first. A copy dropped
 as non-owner is passed on once if follows move to its source within the 60 s
 and the other source never delivered it (`RSMain._hand_over_follows`,
 `follow_handed_over`; never the relay's replayed backlog), and stays
-remembered as delivered so the other source's late copy is dropped. Copies
-from the same source never pair.
+remembered as delivered so the other source's late copy is dropped. When the
+relay owns follows and its copy pairs with Twitcher's waiting copy but would
+be refused (replayed / flagged backfill, or stale; see below), Twitcher's
+live copy is passed on instead, carrying the relay envelope id so that id is
+still recorded (`follow_swapped`); it stays remembered as delivered, so one
+more relay copy of that follow inside the window is dropped. Copies from the
+same source never pair.
 
 Relay follows are live-only for alerts, like redemptions (2a; checked first;
 the direct-Twitch path is never refused):

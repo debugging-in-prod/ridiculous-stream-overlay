@@ -831,6 +831,10 @@ func start_migration() -> bool:
 		legacy_root = ""
 		return false
 	var plan := _migration_plan()
+	# Job serial, as for imports: a cancelled run's deferred finish (queued by
+	# its worker before shutdown() joined it) must not be taken for a later run.
+	_job_serial += 1
+	plan["job"] = _job_serial
 	migration_state = MIGRATION_RUNNING
 	if not _start_job(JOB_MIGRATE, plan, _migration_worker.bind(plan)):
 		var applied := _apply_migration(_migrate_files(plan, _cancel, copy_fault_after_bytes, copy_chunk_bytes, copy_chunk_delay_usec))
@@ -873,12 +877,12 @@ func _migration_plan() -> Dictionary:
 
 func _migration_worker(plan: Dictionary) -> void:
 	var res := _migrate_files(plan, _cancel, copy_fault_after_bytes, copy_chunk_bytes, copy_chunk_delay_usec)
-	_on_migration_done.call_deferred(res)
+	_on_migration_done.call_deferred(res, int(plan.get("job", -2)))
 
 
-func _on_migration_done(res: Dictionary) -> void:
-	if _thread == null or _job_kind != JOB_MIGRATE:
-		return # shut down meanwhile
+func _on_migration_done(res: Dictionary, job: int) -> void:
+	if _thread == null or _job_kind != JOB_MIGRATE or int(_job_plan.get("job", -1)) != job:
+		return # shut down meanwhile (a later run, if any, finishes on its own)
 	_end_job()
 	var applied := _apply_migration(res)
 	busy_changed.emit(false)
