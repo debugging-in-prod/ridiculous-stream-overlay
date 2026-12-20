@@ -4319,11 +4319,24 @@ func _test_relay_audience_cross_dedupe() -> void:
 ##   its copies -> both Twitcher copies shown at once, the sub counted once
 ##   (audience_handed_over twitch +2). Enabling and revoking again delivers
 ##   nothing more; the relay's late live copies are dropped as duplicates.
-## - c) history never pairs: a pre-ready replayed relay sub that pairs with
-##   nothing is not remembered; then a new live sub with the same key, sent
+## - c) old history never pairs: a pre-ready replayed relay sub 30 s old
+##   (over AUDIENCE_HISTORY_MAX_AGE_S) that pairs with nothing is not kept;
+##   then a different, new sub with the same key, whose two copies (Twitcher's
+##   and the relay's live one, both belonging to the new sub) are sent
 ##   (1) Twitcher first while the relay owns, (2) relay first while the relay
 ##   owns, (3) from Twitcher while it still owns before ready and the relay's
-##   live copy after ready -> each shown and counted once.
+##   live copy after ready. Checked after the first copy too: in (1) Twitcher's
+##   copy is not passed on (it did not pair with the old replayed sub), in (2)
+##   and (3) the first copy is passed on. Each new sub shown and counted once.
+## - d) fresh history (the hold's lost-event order): a pre-ready replayed relay
+##   sub 2 s old pairs with nothing and is kept as a history entry; ready moves
+##   subs to the relay and hands nothing over; Twitcher's copy arrives and the
+##   relay sends NO new copy -> Twitcher's copy shown and counted exactly once
+##   (audience_history_delivered +1), nothing left remembered. History never
+##   pairs with a relay copy: the relay's live copy of a different same-key sub
+##   after ready is passed on as owner and the history entry stays. Expiry by
+##   event age: a history entry whose relay_ts is moved 11 s back is dropped,
+##   so Twitcher's copy then pairs with nothing and is not passed on.
 func _test_relay_audience_handover() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
@@ -4447,7 +4460,7 @@ func _test_relay_audience_handover() -> void:
 	var b_ok: bool = b_dropped and b_handed and b_once and got.size() == 2 and c.audience_alerted == alerted_d0 + 2 \
 		and _audience_counts() == [counts_d0[0] + 1, counts_d0[1]] and RS.audience_dropped["relay"] == rdrop_d0 + 2
 
-	# --- c) a replayed copy that pairs with nothing is never remembered ---
+	# --- c) an old replayed copy is not kept and pairs with no later event ---
 	var c_bad: Array[String] = []
 	for order: String in ["twitch_first", "relay_first", "twitch_owner_before_ready"]:
 		RS.clear_audience_dedupe()
@@ -4458,28 +4471,94 @@ func _test_relay_audience_handover() -> void:
 		_relay_frame("subscribe", sub_body, _slots_time(-30), "smoke-ho-c-old-%s" % order)
 		await _physics_frames(2)
 		var forgotten: bool = got.is_empty() and RS._audience_recent.is_empty()
+		# Both copies below belong to the new sub; after the first one only the
+		# expected passes have happened (twitch_first: none, Twitcher's copy did
+		# not pair with the old replayed sub).
+		var first_passed := -1
 		match order:
 			"twitch_first":
 				_relay_ready(SMOKE_ALL_SUB_TYPES)
 				relay._newest_ts = -1.0
 				_eventsub("channel.subscribe", sub_body)
+				first_passed = got.size()
 				_relay_frame("subscribe", sub_body, _slots_time(0), "smoke-ho-c-new-%s" % order)
 			"relay_first":
 				_relay_ready(SMOKE_ALL_SUB_TYPES)
 				relay._newest_ts = -1.0
 				_relay_frame("subscribe", sub_body, _slots_time(0), "smoke-ho-c-new-%s" % order)
+				first_passed = got.size()
 				_eventsub("channel.subscribe", sub_body)
 			"twitch_owner_before_ready":
 				_eventsub("channel.subscribe", sub_body)
+				first_passed = got.size()
 				_relay_ready(SMOKE_ALL_SUB_TYPES)
 				relay._newest_ts = -1.0
 				_relay_frame("subscribe", sub_body, _slots_time(0), "smoke-ho-c-new-%s" % order)
+		var first_ok: bool = first_passed == (0 if order == "twitch_first" else 1)
 		await _physics_frames(2)
 		var once: bool = got.size() == 1 and c.audience_alerted == alerted_e0 + 1 \
 			and _audience_counts() == [counts_e0[0] + 1, counts_e0[1]]
-		if not (forgotten and once):
-			c_bad.append("%s(forgotten=%s once=%s passed=%d)" % [order, forgotten, once, got.size()])
+		if not (forgotten and first_ok and once):
+			c_bad.append("%s(forgotten=%s first=%d once=%s passed=%d)" % [order, forgotten, first_passed, once, got.size()])
 	var c_ok: bool = c_bad.is_empty()
+
+	# --- d1) fresh replayed copy, ready, Twitcher's copy only: shown once ---
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	got.clear()
+	var alerted_f0: int = c.audience_alerted
+	var skipped_f0: int = c.audience_skipped
+	var counts_f0: Array = _audience_counts()
+	var hist_f0: int = RS.audience_history_delivered
+	var handed_f0: int = RS.audience_handed_over["relay"]
+	_relay_frame("subscribe", sub_body, _slots_time(-2), "smoke-ho-d1-replayed")
+	await _physics_frames(2)
+	var d1_kept: bool = got.is_empty() and RS._audience_recent.size() == 1 \
+		and RS._audience_recent[0].get("history", false)
+	_relay_ready(SMOKE_ALL_SUB_TYPES)
+	await _physics_frames(2)
+	var d1_not_handed: bool = RS.audience_source("subscribe") == relay and got.is_empty() \
+		and RS.audience_handed_over["relay"] == handed_f0 and RS._audience_recent.size() == 1
+	_eventsub("channel.subscribe", sub_body) # no new relay copy follows
+	await _physics_frames(2)
+	var d1_ok: bool = d1_kept and d1_not_handed and twitch_copies.call(1) \
+		and c.audience_alerted == alerted_f0 + 1 and c.audience_skipped == skipped_f0 \
+		and _audience_counts() == [counts_f0[0] + 1, counts_f0[1]] \
+		and RS.audience_history_delivered == hist_f0 + 1 and RS._audience_recent.is_empty()
+
+	# --- d2) history never pairs with a relay copy ---
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	got.clear()
+	var alerted_g0: int = c.audience_alerted
+	var counts_g0: Array = _audience_counts()
+	_relay_frame("subscribe", sub_body, _slots_time(-2), "smoke-ho-d2-replayed")
+	_relay_ready(SMOKE_ALL_SUB_TYPES)
+	_relay_frame("subscribe", sub_body, _slots_time(0), "smoke-ho-d2-live-other")
+	await _physics_frames(2)
+	var d2_hist_left := 0
+	for e: Dictionary in RS._audience_recent:
+		if e.get("history", false):
+			d2_hist_left += 1
+	var d2_ok: bool = got.size() == 1 and got[0].relay_event_id == "smoke-ho-d2-live-other" \
+		and c.audience_alerted == alerted_g0 + 1 and _audience_counts() == [counts_g0[0] + 1, counts_g0[1]] \
+		and d2_hist_left == 1
+
+	# --- d3) a history entry expires by event age ---
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	got.clear()
+	var hist_h0: int = RS.audience_history_delivered
+	_relay_frame("subscribe", sub_body, _slots_time(-2), "smoke-ho-d3-replayed")
+	_relay_ready(SMOKE_ALL_SUB_TYPES)
+	var d3_kept: bool = RS._audience_recent.size() == 1 and RS._audience_recent[0].get("history", false)
+	if d3_kept:
+		RS._audience_recent[0]["relay_ts"] = float(RS._audience_recent[0]["relay_ts"]) - 11.0
+	_eventsub("channel.subscribe", sub_body)
+	await _physics_frames(2)
+	var d3_ok: bool = d3_kept and got.is_empty() and RS.audience_history_delivered == hist_h0 \
+		and RS._audience_recent.size() == 1 and not RS._audience_recent[0].get("history", false)
+	var d_ok: bool = d1_ok and d2_ok and d3_ok
 
 	RS.audience_followed.disconnect(grab)
 	RS.audience_subscribed.disconnect(grab)
@@ -4490,10 +4569,11 @@ func _test_relay_audience_handover() -> void:
 	s.nivek_relay_url = saved_url
 	s.names_on_screen_enabled = saved_names
 	s.event_alerts_enabled = saved_alerts
-	var ok: bool = a_ok and b_ok and c_ok
+	var ok: bool = a_ok and b_ok and c_ok and d_ok
 	_report("relay_audience_handover", ok,
-		"relay_closes(handed=%s backlog_dropped=%s no_signal=%s rescue_uses_twitch_copy=%s) revocation(dropped=%s handed=%s not_again=%s late_relay_dropped=%s) history_never_pairs=%s(%s)" % [
-		a1_handed, a1_ok, a2_ok, a3_ok, b_dropped, b_handed, b_once, b_ok, c_ok, ",".join(c_bad)])
+		"relay_closes(handed=%s backlog_dropped=%s no_signal=%s rescue_uses_twitch_copy=%s) revocation(dropped=%s handed=%s not_again=%s late_relay_dropped=%s) old_history_never_pairs=%s(%s) fresh_history(kept=%s not_handed=%s twitch_copy_once=%s no_relay_pair=%s expires=%s)" % [
+		a1_handed, a1_ok, a2_ok, a3_ok, b_dropped, b_handed, b_once, b_ok, c_ok, ",".join(c_bad),
+		d1_kept, d1_not_handed, d1_ok, d2_ok, d3_ok])
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).

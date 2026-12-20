@@ -285,8 +285,17 @@ while the relay owned the kind is shown, as Twitcher's own copy (never a
 replayed relay copy, which `RSCustom` refuses), when the relay closes or loses
 the subscription before sending its copy. A replayed relay copy (pre-ready
 backlog, or flagged replay/backfill) is history: it may cancel one copy
-Twitcher delivered but is never remembered, so it can't pair with a later
-event with the same key. If ownership ever moved without a handover, a copy
+Twitcher delivered. One that pairs with nothing is kept as a history entry
+only while the event is at most 10 s old by its `ts`
+(`AUDIENCE_HISTORY_MAX_AGE_S`; older or untimestamped: not kept). Only a
+Twitcher copy that arrives while the relay owns the kind pairs with it, and
+that Twitcher copy is shown (`audience_history_delivered`): an event that
+reached nivek while the relay was disconnected comes back only in the
+pre-ready backlog, so when ready moves the kind to the relay before
+Twitcher's copy arrives, Twitcher's copy is the one shown and counted. A
+history entry never pairs with another relay copy, is never passed on by a
+handover, and expires by event age, so an old backlog event can't pair with
+a later, different event with the same key. If ownership ever moved without a handover, a copy
 from the non-owner that pairs with an undelivered one is passed on anyway as
 Twitcher's copy (`audience_cross_rescued`), so the event is not lost. Copies
 from the same source never pair: two gifted subs to the same viewer, two

@@ -796,10 +796,19 @@ data.
   `subscriptions` frame revokes both and the relay never sends its copies:
   both shown at once, the sub counted once; enabling and revoking again shows
   nothing more, and the relay's late live copies are dropped. c) A pre-ready
-  replayed relay sub that pairs with nothing is not remembered; a new live sub
-  with the same key (Twitcher first or relay first while the relay owns, or
-  Twitcher as owner before ready and the relay's copy after) is shown and
-  counted once.
+  replayed relay sub 30 s old (over `AUDIENCE_HISTORY_MAX_AGE_S`) that pairs
+  with nothing is not kept; a different, new sub with the same key, with both
+  its copies (Twitcher first or relay first while the relay owns, or Twitcher
+  as owner before ready and the relay's copy after), is shown and counted
+  once, and with Twitcher first its copy is not passed on before the relay's
+  (it did not pair with the old replayed sub). d) A pre-ready replayed relay
+  sub 2 s old is kept as a history entry, ready hands nothing over, then
+  Twitcher's copy arrives and the relay sends no new copy: Twitcher's copy
+  shown and counted exactly once (`audience_history_delivered`), nothing left
+  remembered. The relay's live copy of a different same-key sub after ready
+  doesn't pair with the history entry (shown once, the entry stays). A history
+  entry whose `relay_ts` is moved 11 s back expires, and Twitcher's copy then
+  pairs with nothing.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary
