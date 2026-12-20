@@ -9,7 +9,7 @@ There are four automated headless tests and one manual checklist:
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
 | `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
 | `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (Xvfb with X11, or Wayland with `CAPTURE_DRIVER=wayland`), optionally in a Twitch state (`fresh`, `saved`, `connected`, `error`, `settled`); fails if any captured pixel is not opaque, or if the window size or the Twitch button's rect differ from the plain fresh layout. See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
-| `tests/self_check.sh` / `tests/self_check.ps1` | Not a Godot test scene: the one-command setup self-check (Godot version, class cache, device token, Twitch settings and sign-in; `--online` / `-Online` adds reachability, `--auth` / `-Auth` a real relay login and Twitch token validation through the headless helper `tests/self_check_auth.gd`). Offline by default. Its own offline test is step 13 of `tests/verify_isolation.sh`. See [Setup self-check](#setup-self-check). | `self_check: PASS` | a few seconds |
+| `tests/self_check.sh` / `tests/self_check.ps1` | Not a Godot test scene: the one-command setup self-check (Godot version, class cache, device token, Twitch settings and sign-in; `--online` / `-Online` adds reachability, `--auth` / `-Auth` a real relay login and Twitch token validation through the headless helper `tests/self_check_auth.gd`). Offline by default. Its own test is step 13 of `tests/verify_isolation.sh`: the offline cases plus the `--auth` cases against the loopback fake server `tests/self_check_fake_server.gd`. See [Setup self-check](#setup-self-check). | `self_check: PASS` | a few seconds |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
 All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
@@ -263,7 +263,8 @@ What it adds on top of the wrapper:
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
-  the OBS names lines (`obs_names_configurable`, `config_obs_names_drawer`),
+  the OBS names lines (`obs_names_configurable`, `config_obs_names_drawer`,
+  `obs_custom_names_fake_obs`),
   the Interactions toggle lines (`config_interactions_sections`,
   `settings_interactions_defaults`, `interactions_toggle_mullion_beanz`,
   `_jumpscare`, `_beans`, `_grenades`, `_fart`, `_cheer`), the diagnostics
@@ -1218,6 +1219,22 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     defaults) with them on; a blank `obs_pixelate_filter` means its default
     (`NoOBSWS.obs_name`), and `obs_name_list` splits the default `Do it!`
     list into its three names. The names and the extras are put back.
+  - `obs_custom_names_fake_obs` (right after the Turn Stream Off checks):
+    `NoOBSWS` itself against the fake OBS v5 server (`FakeObsServer`, which
+    answers `GetInputMute` from its own input table and records each
+    request's data), extras on, custom names: `start_connection` reads the
+    mute state of the custom mic input (a name containing a comma) and
+    browser input and none of the defaults, and the muted mic shows the
+    custom mute icon in the custom scene; `InputMuteStateChanged` for the
+    custom browser input updates it, one for the default mic name doesn't;
+    `toggle_mic_mute` / `toggle_brave_mute` send `SetInputMute` to the custom
+    names; renaming the mic and browser inputs in the OBS names drawer
+    (Enter) while connected reads the new inputs' mute state
+    (`NoOBSWS.refresh_input_mute`), renaming another name or doing it with
+    the extras off reads nothing; `obs_do_it_media` `Clip\, One.mp4` makes
+    "Do it!" restart `Clip, One.mp4`, and `RSSettings.split_obs_name_list`
+    splits the old comma-separated format and the default list as before
+    and keeps other backslashes. Settings put back and saved, socket closed.
   - `kevin_extras_generic_commands`: with the extras off, `!discord` with a
     configured invite posts it, `!knock` and `!d` play, `!b 2` spawns beans,
     `!snow` snows with no chat line, every `GENERIC_EXTENSION_SKUS` entry is

@@ -637,6 +637,7 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE paid_ledger_bad_preserved OK' \
 	'^SMOKE settings_cut_off_detection OK' \
 	'^SMOKE settings_recovery_backup OK' \
+	'^SMOKE obs_custom_names_fake_obs OK' \
 	'^SMOKE settings_unknown_keys_kept OK' \
 	|| fail_step smoke_all "required SMOKE line(s) missing"
 

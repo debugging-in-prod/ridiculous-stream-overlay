@@ -1886,7 +1886,7 @@ const OBS_NAME_FIELDS: Array = [
 	[&"obs_cam_cutout_source", "Cam cutout", "Source whose colour filter \"Change streamer colour\" tints."],
 	[&"obs_cam_composite_source", "Cam composite", "Source whose colour filter \"Change streamer colour\" sets the opacity of."],
 	[&"obs_colour_filter", "Colour filter", "Colour correction filter on both cam sources."],
-	[&"obs_do_it_media", "Do it! media", "Media sources \"Do it!\" restarts (one at random), comma-separated."],
+	[&"obs_do_it_media", "Do it! media", "Media sources \"Do it!\" restarts (one at random), comma-separated; write \\, for a comma inside a name."],
 	[&"obs_panda_no_media", "Pandano media", "Media source !pandano restarts."],
 ]
 var btn_obs_names_drawer: Button
@@ -1977,6 +1977,9 @@ func apply_obs_name_fields() -> void:
 
 ## Copies the OBS name fields into RS.settings (no save). Each is trimmed; a
 ## blank field stores the default and shows it again. True when one changed.
+## A changed mic or browser input name has its mute state read again while OBS
+## is connected (NoOBSWS.refresh_input_mute), so the cached state is not the
+## previous input's.
 func _take_obs_name_fields() -> bool:
 	var changed := false
 	for key: StringName in obs_name_edits:
@@ -1987,8 +1990,11 @@ func _take_obs_name_fields() -> bool:
 		if ln.text != v:
 			ln.text = v
 		if str(RS.settings.get(key)) != v:
+			var name_was: String = RS.settings.obs_name(key)
 			RS.settings.set(key, v)
 			changed = true
+			if RS.settings.obs_name(key) != name_was and RS.no_obs_ws != null:
+				RS.no_obs_ws.refresh_input_mute(key)
 	return changed
 #endregion
 

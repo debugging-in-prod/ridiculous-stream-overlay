@@ -112,8 +112,12 @@ class SmokeLogger extends Logger:
 ## rpcVersion 1 and base64(sha256(base64(sha256(password + salt)) + challenge))
 ## (computed here independently of lib/no-obs-ws/Authenticator.gd), else the
 ## socket is closed with 4009; Identified (op 2) follows. Requests (op 6) from
-## an identified peer are recorded by requestType and answered with a
-## successful RequestResponse (op 7). Driven by poll(), called by the test.
+## an identified peer are recorded by requestType (and requestData) and
+## answered with a successful RequestResponse (op 7); GetInputMute answers from
+## input_muted (an unknown input fails with code 600 and no responseData, as
+## OBS does), SetInputMute updates it, and GetSceneItemId / GetStreamStatus /
+## GetSourceFilter get fixed responseData. send_event pushes an Event (op 5) to
+## the identified peers. Driven by poll(), called by the test.
 class FakeObsServer extends RefCounted:
 	var password: String
 	var challenge: String
@@ -128,6 +132,10 @@ class FakeObsServer extends RefCounted:
 	var auth_failures: int = 0
 	## requestType of every request received from an identified peer, in order.
 	var requests: Array[String] = []
+	## requestData of each of those requests (same order).
+	var request_data: Array[Dictionary] = []
+	## Input name -> muted, for GetInputMute / SetInputMute.
+	var input_muted: Dictionary = {}
 	var responses_sent: int = 0
 	var _peers: Array[WebSocketPeer] = []
 	## instance id -> {hello: bool, identified: bool}
@@ -200,13 +208,61 @@ class FakeObsServer extends RefCounted:
 					ws.close(4007, "Not identified.")
 					return
 				var t := str(d.get("requestType", ""))
+				var rd_v: Variant = d.get("requestData")
+				var rd: Dictionary = rd_v if rd_v is Dictionary else {}
 				requests.append(t)
-				_send(ws, 7, {"requestType": t, "requestId": d.get("requestId", ""),
-					"requestStatus": {"result": true, "code": 100}})
+				request_data.append(rd)
+				var resp := {"requestType": t, "requestId": d.get("requestId", ""),
+					"requestStatus": {"result": true, "code": 100}}
+				match t:
+					"GetInputMute":
+						var input := str(rd.get("inputName", ""))
+						if input_muted.has(input):
+							resp["responseData"] = {"inputMuted": bool(input_muted[input])}
+						else:
+							resp["requestStatus"] = {"result": false, "code": 600,
+								"comment": "No source was found by the name of `%s`." % input}
+					"SetInputMute":
+						input_muted[str(rd.get("inputName", ""))] = bool(rd.get("inputMuted", false))
+					"GetSceneItemId":
+						resp["responseData"] = {"sceneItemId": 7}
+					"GetStreamStatus":
+						resp["responseData"] = {"outputActive": true}
+					"GetSourceFilter":
+						resp["responseData"] = {"filterEnabled": false, "filterSettings": {}}
+				_send(ws, 7, resp)
 				responses_sent += 1
 
 	func _send(ws: WebSocketPeer, op: int, d: Dictionary) -> void:
 		ws.send_text(JSON.stringify({"op": op, "d": d}))
+
+	## Sends an Event (op 5) to every open, identified peer; returns how many.
+	func send_event(event_type: String, event_data: Dictionary) -> int:
+		var n := 0
+		for ws: WebSocketPeer in _peers:
+			if ws.get_ready_state() == WebSocketPeer.STATE_OPEN and _state.get(ws.get_instance_id(), {}).get("identified", false):
+				_send(ws, 5, {"eventType": event_type, "eventIntent": 8, "eventData": event_data})
+				n += 1
+		return n
+
+	## Requests of `type` received so far whose requestData holds every
+	## field of `fields` (numbers compared as floats: JSON has no ints).
+	func count_requests(type: String, fields: Dictionary = {}) -> int:
+		var n := 0
+		for i in requests.size():
+			if requests[i] != type:
+				continue
+			var match_all := true
+			for k: String in fields:
+				var got: Variant = request_data[i].get(k)
+				var want: Variant = fields[k]
+				if typeof(want) == TYPE_INT or typeof(want) == TYPE_FLOAT:
+					match_all = match_all and (typeof(got) == TYPE_INT or typeof(got) == TYPE_FLOAT) and is_equal_approx(float(got), float(want))
+				else:
+					match_all = match_all and typeof(got) == typeof(want) and got == want
+			if match_all:
+				n += 1
+		return n
 
 	## Open peers that completed Identify.
 	func identified_peers() -> int:
@@ -800,6 +856,7 @@ func _run() -> void:
 	await _test_audio_buses(user)
 	await _test_alert_stop_streaming()
 	await _test_turn_stream_off()
+	await _test_obs_custom_names_fake_obs()
 	await _test_summary_start()
 	await _test_summary_cheer_dedupe()
 	await _test_user_list_no_summary()
@@ -9635,6 +9692,158 @@ func _test_alert_stop_streaming() -> void:
 	var ten_s: bool = is_equal_approx(duration, RSAlertOverlay.DURATION) and RSAlertOverlay.DURATION == 10.0
 	_report("turn_stream_off_alert", shown and bars == 1 and no_cancel and ten_s,
 		"alert bar shown=%s bars=%d cancel_button_hidden=%s countdown=%.1f s (cancelled in code before OBS call)" % [shown, bars, no_cancel, duration])
+
+
+## NoOBSWS against the fake OBS v5 server (FakeObsServer, 127.0.0.1) with
+## custom OBS names (RSSettings.OBS_NAME_DEFAULTS), kevin_channel_extras on:
+## - start_reads: start_connection() connects, authenticates and reads the
+##   mute state of the custom mic input (a name with a comma) and browser
+##   input, never a default name ("Mic/Aux", "Brave"); the muted mic shows the
+##   custom mute icon in the custom overlay scene (GetSceneItemId +
+##   SetSceneItemEnabled).
+## - events: InputMuteStateChanged for the custom browser input updates
+##   is_brave_muted; one for the default mic name changes nothing.
+## - toggles: toggle_mic_mute / toggle_brave_mute send SetInputMute to the
+##   custom names.
+## - rename_refresh (review follow-up of PR #96): renaming the mic and the
+##   browser input in the config window's OBS names drawer (Enter) while
+##   connected reads the new inputs' mute state (NoOBSWS.refresh_input_mute),
+##   so the cached state is the new input's; renaming another name, or with
+##   kevin_channel_extras off, reads nothing.
+## - do_it_comma: obs_do_it_media "Clip\, One.mp4" (a comma inside the name,
+##   written "\,") makes "Do it!" restart the media source "Clip, One.mp4";
+##   RSSettings.split_obs_name_list keeps the old comma-separated format
+##   (and the default list) as it was and keeps other backslashes.
+## The OBS settings and names are put back and saved, the socket closed.
+func _test_obs_custom_names_fake_obs() -> void:
+	await _settle()
+	_begin()
+	const NAME := "obs_custom_names_fake_obs"
+	var obs: NoOBSWS = RS.no_obs_ws
+	var wc: RSWinConfig = RS.win_config
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var password := "smoke-obs-names-pw-%d" % randi()
+	var fake := FakeObsServer.new(password)
+	var saved_tick: float = obs.tick_freq
+	var saved := {"extras": s.kevin_channel_extras, "url": s.obs_websocket_url, "port": s.obs_websocket_port,
+		"password": s.obs_websocket_password, "toggle": s.turn_stream_off_power_up_enabled}
+	var was_names: Dictionary = {}
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		was_names[key] = s.get(key)
+	var saved_state := [obs.is_mic_muted, obs.is_brave_muted, obs.is_stream_on, obs.is_pixelate_on]
+	var hooked_events: bool = not obs.event_received.is_connected(obs._on_event_received)
+	var bad := PackedStringArray()
+
+	var listening: bool = fake.listen()
+	obs.tick_freq = 0.0
+	s.kevin_channel_extras = true
+	s.turn_stream_off_power_up_enabled = false
+	s.obs_websocket_url = "127.0.0.1"
+	s.obs_websocket_port = fake.port
+	s.obs_websocket_password = password
+	s.obs_mic_input = "Smoke Mic, Left"
+	s.obs_browser_input = "SmokeBrowser"
+	s.obs_overlay_scene = "SmokeScene"
+	s.obs_mute_icon_source = "SmokeMuteIcon"
+	s.obs_do_it_media = "Clip\\, One.mp4"
+	wc.load_obs_name_fields()
+	fake.input_muted = {"Smoke Mic, Left": true, "SmokeBrowser": false, "Mic/Aux": false, "Brave": true,
+		"SmokeMic2": true, "SmokeBrowser2": true}
+	# start() is disabled in RSMain; its event hookup is what this check needs.
+	if hooked_events:
+		obs.event_received.connect(obs._on_event_received)
+
+	# --- start_reads ---
+	obs.start_connection() # not awaited: it waits for the fake's answers
+	var read: bool = await _obs_until(fake, func(): return fake.count_requests("GetSourceFilter") >= 1 \
+		and fake.count_requests("SetSceneItemEnabled") >= 1 and fake.responses_sent >= fake.requests.size(), 4.0)
+	var start_ok: bool = listening and read and obs.is_identified and obs.is_mic_muted and not obs.is_brave_muted \
+		and fake.count_requests("GetInputMute", {"inputName": "Smoke Mic, Left"}) == 1 \
+		and fake.count_requests("GetInputMute", {"inputName": "SmokeBrowser"}) == 1 \
+		and fake.count_requests("GetInputMute", {"inputName": "Mic/Aux"}) == 0 \
+		and fake.count_requests("GetInputMute", {"inputName": "Brave"}) == 0 \
+		and fake.count_requests("GetSceneItemId", {"sceneName": "SmokeScene", "sourceName": "SmokeMuteIcon"}) == 1 \
+		and fake.count_requests("SetSceneItemEnabled", {"sceneName": "SmokeScene", "sceneItemId": 7, "sceneItemEnabled": true}) == 1
+	if not start_ok:
+		bad.append("start_reads(listening=%s read=%s identified=%s mic=%s browser=%s requests=%s)" % [
+			listening, read, obs.is_identified, obs.is_mic_muted, obs.is_brave_muted, fake.requests])
+
+	# --- events ---
+	fake.send_event("InputMuteStateChanged", {"inputName": "SmokeBrowser", "inputMuted": true})
+	fake.send_event("InputMuteStateChanged", {"inputName": "Mic/Aux", "inputMuted": false})
+	var ev: bool = await _obs_until(fake, func(): return obs.is_brave_muted, 2.0)
+	await _obs_until(fake, func(): return false, 0.2)
+	if not (ev and obs.is_brave_muted and obs.is_mic_muted):
+		bad.append("events(browser=%s mic=%s)" % [obs.is_brave_muted, obs.is_mic_muted])
+
+	# --- toggles ---
+	obs.toggle_mic_mute()
+	obs.toggle_brave_mute()
+	var tg: bool = await _obs_until(fake, func(): return fake.count_requests("SetInputMute") >= 2, 2.0)
+	if not (tg and fake.count_requests("SetInputMute", {"inputName": "Smoke Mic, Left", "inputMuted": false}) == 1 \
+			and fake.count_requests("SetInputMute", {"inputName": "SmokeBrowser", "inputMuted": false}) == 1 \
+			and fake.count_requests("SetInputMute", {"inputName": "Mic/Aux"}) == 0 \
+			and fake.count_requests("SetInputMute", {"inputName": "Brave"}) == 0 \
+			and not obs.is_mic_muted and not obs.is_brave_muted):
+		bad.append("toggles(sent=%s mic=%s browser=%s)" % [tg, obs.is_mic_muted, obs.is_brave_muted])
+
+	# --- rename_refresh ---
+	var ref0: int = obs.input_mute_refreshes
+	(wc.obs_name_edits[&"obs_mic_input"] as LineEdit).text = "SmokeMic2"
+	(wc.obs_name_edits[&"obs_browser_input"] as LineEdit).text = " SmokeBrowser2 "
+	wc.apply_obs_name_fields()
+	var rr: bool = await _obs_until(fake, func(): return obs.is_mic_muted and obs.is_brave_muted, 2.0)
+	var rename_ok: bool = rr and obs.input_mute_refreshes == ref0 + 2 \
+		and fake.count_requests("GetInputMute", {"inputName": "SmokeMic2"}) == 1 \
+		and fake.count_requests("GetInputMute", {"inputName": "SmokeBrowser2"}) == 1
+	# Another name changed: no read. Extras off: no read.
+	var gim0: int = fake.count_requests("GetInputMute")
+	(wc.obs_name_edits[&"obs_overlay_scene"] as LineEdit).text = "SmokeScene2"
+	wc.apply_obs_name_fields()
+	s.kevin_channel_extras = false
+	(wc.obs_name_edits[&"obs_mic_input"] as LineEdit).text = "SmokeMic3"
+	wc.apply_obs_name_fields()
+	s.kevin_channel_extras = true
+	await _obs_until(fake, func(): return false, 0.3)
+	var quiet: bool = obs.input_mute_refreshes == ref0 + 2 and fake.count_requests("GetInputMute") == gim0
+	if not (rename_ok and quiet):
+		bad.append("rename_refresh(updated=%s refreshes=%d quiet=%s mic=%s browser=%s)" % [
+			rr, obs.input_mute_refreshes - ref0, quiet, obs.is_mic_muted, obs.is_brave_muted])
+
+	# --- do_it_comma ---
+	c.play_doit()
+	var di: bool = await _obs_until(fake, func(): return fake.count_requests("TriggerMediaInputAction") >= 1, 2.0)
+	var split_ok: bool = s.obs_name_list(&"obs_do_it_media") == PackedStringArray(["Clip, One.mp4"]) \
+		and RSSettings.split_obs_name_list("a.mp4, b.mp4 ,, c.mp4") == PackedStringArray(["a.mp4", "b.mp4", "c.mp4"]) \
+		and RSSettings.split_obs_name_list(RSSettings.OBS_NAME_DEFAULTS[&"obs_do_it_media"]) == PackedStringArray(["do_it_1.mp4", "do_it_2.mp4", "do_it_3.mp4"]) \
+		and RSSettings.split_obs_name_list("A\\, B, C\\,, D\\x") == PackedStringArray(["A, B", "C,", "D\\x"]) \
+		and RSSettings.split_obs_name_list(" , ").is_empty()
+	if not (di and split_ok and fake.count_requests("TriggerMediaInputAction", {"inputName": "Clip, One.mp4"}) == 1):
+		bad.append("do_it_comma(sent=%s split=%s requests=%s)" % [di, split_ok, fake.request_data])
+
+	# --- restore ---
+	if hooked_events and obs.event_received.is_connected(obs._on_event_received):
+		obs.event_received.disconnect(obs._on_event_received)
+	obs.disconnect_obs()
+	fake.stop()
+	obs.tick_freq = saved_tick
+	for key: StringName in was_names:
+		s.set(key, was_names[key])
+	s.kevin_channel_extras = saved["extras"]
+	s.obs_websocket_url = saved["url"]
+	s.obs_websocket_port = saved["port"]
+	s.obs_websocket_password = saved["password"]
+	s.turn_stream_off_power_up_enabled = saved["toggle"]
+	wc.load_obs_name_fields()
+	RS.save_settings()
+	await _physics_frames(2)
+	obs.is_brave_muted = saved_state[1]
+	obs.is_stream_on = saved_state[2]
+	obs.is_pixelate_on = saved_state[3]
+	var closed: bool = not obs.has_socket() and not obs.is_identified
+	_report(NAME, bad.is_empty() and closed,
+		"start_reads events toggles rename_refresh do_it_comma bad=[%s] closed=%s" % [", ".join(bad), closed])
 
 
 # ============================ Turn Stream Off =================================

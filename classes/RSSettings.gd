@@ -293,7 +293,8 @@ const OBS_NAME_DEFAULTS := {
 @export var obs_cam_cutout_source: String = "Cam-cutout"
 @export var obs_cam_composite_source: String = "Cam-composite"
 @export var obs_colour_filter: String = "Colour Correction"
-## Media sources restarted by "Do it!" (one picked at random), comma-separated.
+## Media sources restarted by "Do it!" (one picked at random), comma-separated;
+## "\," is a comma inside a name (obs_name_list / split_obs_name_list).
 @export var obs_do_it_media: String = "do_it_1.mp4, do_it_2.mp4, do_it_3.mp4"
 ## Media source restarted by !pandano.
 @export var obs_panda_no_media: String = "Panda_no"
@@ -307,16 +308,39 @@ func obs_name(key: StringName) -> String:
 
 
 ## The comma-separated OBS names in `key`, trimmed, blanks dropped (the
-## default list when nothing is left).
+## default list when nothing is left). See split_obs_name_list for commas
+## inside a name.
 func obs_name_list(key: StringName) -> PackedStringArray:
-	var out := PackedStringArray()
-	for part: String in obs_name(key).split(","):
-		if not part.strip_edges().is_empty():
-			out.append(part.strip_edges())
+	var out := split_obs_name_list(obs_name(key))
 	if out.is_empty():
-		for part: String in str(OBS_NAME_DEFAULTS.get(key, "")).split(","):
-			if not part.strip_edges().is_empty():
-				out.append(part.strip_edges())
+		out = split_obs_name_list(str(OBS_NAME_DEFAULTS.get(key, "")))
+	return out
+
+
+## Splits a comma-separated list of OBS names, each trimmed, blanks dropped.
+## A backslash right before a comma ("\,") makes that comma part of the name
+## (OBS allows commas in source names); a backslash before anything else is
+## kept as it is. A list saved before this existed has no "\," and splits
+## exactly as it used to.
+static func split_obs_name_list(v: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var cur := ""
+	var i := 0
+	while i < v.length():
+		var ch := v[i]
+		if ch == "\\" and i + 1 < v.length() and v[i + 1] == ",":
+			cur += ","
+			i += 2
+			continue
+		if ch == ",":
+			if not cur.strip_edges().is_empty():
+				out.append(cur.strip_edges())
+			cur = ""
+		else:
+			cur += ch
+		i += 1
+	if not cur.strip_edges().is_empty():
+		out.append(cur.strip_edges())
 	return out
 
 # Turn Stream Off: ends the stream through OBS (StopStream) after the 10 s
