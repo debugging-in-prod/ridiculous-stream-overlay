@@ -111,7 +111,7 @@ const RS_SFX_FOLDER = "sfx/"
 # Kevin's own channel behaviour: chat text triggers (kiwi, theyagich "wb!",
 # dawdle), the first-message-of-session handler (needs OBS), the channel-specific
 # channel-point reward titles, Kevin's chat commands and named !b presets, and
-# the actions on his hardcoded OBS names in RSCustom. Off by default so another
+# the actions on his OBS names in RSCustom (obs_* names below). Off by default so another
 # streamer's overlay only runs the generic effects. Turn on with "Kevin channel
 # extras" in the config window (Interactions tab, "Channel Extras"), or
 # `kevin_channel_extras = true` in settings.tres. The "A mullion beanz" and
@@ -209,6 +209,78 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var obs_websocket_port : int
 ## Never logged or shown in clear: the config window's field is secret.
 @export var obs_websocket_password : String
+
+# OBS scene / source / filter names used by Kevin's channel-specific OBS
+# actions (NoOBSWS, RSCustom, the floating-menu OBS buttons). Every action that
+# uses them stays behind kevin_channel_extras; these fields only say which OBS
+# names those actions talk to. Set in the config window (Advanced tab, "OBS
+# scene & source names" drawer) or in settings.tres. Each default is the name
+# that used to be hard-coded, so an existing setup behaves exactly as before:
+# a settings.tres written before these existed has no key for them and loads
+# these defaults; no migration. The saver skips a field while it holds its
+# default, so an untouched install's file gains no new lines. A blank value
+# (hand-edited settings.tres) means the default (obs_name).
+## Property name -> default. Read by obs_name() and the config drawer.
+const OBS_NAME_DEFAULTS := {
+	&"obs_overlay_scene": "Overlay Stream",
+	&"obs_mute_icon_source": "mute_icon",
+	&"obs_brb_source": "BRB_text",
+	&"obs_mic_input": "Mic/Aux",
+	&"obs_browser_input": "Brave",
+	&"obs_music_input": "Mozilla",
+	&"obs_pixelate_source": "main_desk",
+	&"obs_pixelate_filter": "Blur",
+	&"obs_cam_cutout_source": "Cam-cutout",
+	&"obs_cam_composite_source": "Cam-composite",
+	&"obs_colour_filter": "Colour Correction",
+	&"obs_do_it_media": "do_it_1.mp4, do_it_2.mp4, do_it_3.mp4",
+	&"obs_panda_no_media": "Panda_no",
+}
+## Scene holding the mute icon and the cig-break BRB text.
+@export var obs_overlay_scene: String = "Overlay Stream"
+## Source in obs_overlay_scene shown while the mic is muted.
+@export var obs_mute_icon_source: String = "mute_icon"
+## Source in obs_overlay_scene toggled by the cig-break reward / button.
+@export var obs_brb_source: String = "BRB_text"
+## Audio input muted by the "Toggle mute mic on stream" reward / mic button.
+@export var obs_mic_input: String = "Mic/Aux"
+## Audio input muted by the floating-menu Brave button.
+@export var obs_browser_input: String = "Brave"
+## Audio input muted by !toggle_music.
+@export var obs_music_input: String = "Mozilla"
+## Source whose obs_pixelate_filter the floating-menu pixelate button toggles.
+@export var obs_pixelate_source: String = "main_desk"
+@export var obs_pixelate_filter: String = "Blur"
+## Sources whose obs_colour_filter "Change streamer colour" sets (colour on the
+## cutout, opacity on the composite).
+@export var obs_cam_cutout_source: String = "Cam-cutout"
+@export var obs_cam_composite_source: String = "Cam-composite"
+@export var obs_colour_filter: String = "Colour Correction"
+## Media sources restarted by "Do it!" (one picked at random), comma-separated.
+@export var obs_do_it_media: String = "do_it_1.mp4, do_it_2.mp4, do_it_3.mp4"
+## Media source restarted by !pandano.
+@export var obs_panda_no_media: String = "Panda_no"
+
+
+## The OBS name in `key` (an OBS_NAME_DEFAULTS property), trimmed; its default
+## when blank.
+func obs_name(key: StringName) -> String:
+	var v: String = str(get(key)).strip_edges()
+	return v if not v.is_empty() else str(OBS_NAME_DEFAULTS.get(key, ""))
+
+
+## The comma-separated OBS names in `key`, trimmed, blanks dropped (the
+## default list when nothing is left).
+func obs_name_list(key: StringName) -> PackedStringArray:
+	var out := PackedStringArray()
+	for part: String in obs_name(key).split(","):
+		if not part.strip_edges().is_empty():
+			out.append(part.strip_edges())
+	if out.is_empty():
+		for part: String in str(OBS_NAME_DEFAULTS.get(key, "")).split(","):
+			if not part.strip_edges().is_empty():
+				out.append(part.strip_edges())
+	return out
 
 # Turn Stream Off: ends the stream through OBS (StopStream) after the 10 s
 # countdown banner (RSAlertOverlay.initialize_stop_streaming, no cancel). A

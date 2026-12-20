@@ -581,6 +581,7 @@ func _run() -> void:
 	await _test_config_twitch_button()
 	await _test_discord_url_config()
 	await _test_config_obs_drawer()
+	await _test_config_obs_names_drawer()
 	await _test_config_twitch_credentials_drawer()
 	# Zero hand-editing (M3 Task 2): before config_shown_once, so its drawer
 	# toggles and connect results are covered by it too.
@@ -695,6 +696,7 @@ func _run() -> void:
 	# are silent with the extras off and work with them on; generic commands
 	# work with them off ---
 	await _test_kevin_chat_commands_gated()
+	await _test_obs_names_configurable()
 	await _test_kevin_extras_generic_commands()
 	# --- Interactions toggles: each of the six blocks its triggers when off and
 	# allows them when on; the two Power-ups are not Kevin extras ---
@@ -2387,6 +2389,169 @@ func _test_config_obs_drawer() -> void:
 		"shown=%s toggles_default_off=%s tabs(interactions/advanced)=%s collapsed_by_default=%s password_secret=%s opened=%s fits_width=%s closed=%s same_size=%s(%s open %s closed %s natural %d -> %d shown_resizes +%d)" % [
 		shown, defaults_off, tabs_ok, collapsed, secret and secret_open, opened, fits_w, closed, same_size,
 		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
+
+
+## OBS scene & source names drawer (Advanced tab, under the OBS WebSocket
+## drawer), on the shown window before Start: one field per
+## RSSettings.OBS_NAME_DEFAULTS key, each showing the saved name (on the clean
+## smoke data dir: the default, the name that used to be hard-coded, and
+## RSSettings.new() holds the same defaults); the drawer is collapsed by
+## default; opening and closing it never changes the window size or
+## natural_height and records no shown resize; open, the rows fit the width.
+## Enter in a field saves the trimmed name; a blank field stores the default
+## and shows it again; X while running (discard_unsaved) drops an unsaved
+## edit. The settings are put back as they were.
+func _test_config_obs_names_drawer() -> void:
+	_begin()
+	const NAME := "config_obs_names_drawer"
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	await _physics_frames(2)
+	var built: bool = wc.btn_obs_names_drawer != null and wc.gc_obs_names != null \
+		and wc.btn_obs_names_drawer.is_inside_tree() and wc.obs_name_edits.size() == RSSettings.OBS_NAME_DEFAULTS.size()
+	if not built:
+		_report(NAME, false, "OBS names drawer missing from the config window (fields %d of %d)" % [
+			wc.obs_name_edits.size(), RSSettings.OBS_NAME_DEFAULTS.size()])
+		return
+	var fresh := RSSettings.new()
+	var defaults_ok := true
+	var bad: PackedStringArray = []
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		var want: String = RSSettings.OBS_NAME_DEFAULTS[key]
+		var ln: LineEdit = wc.obs_name_edits.get(key)
+		if ln == null or str(fresh.get(key)) != want or s.obs_name(key) != want or ln.text != want \
+				or wc.tab_index_of(ln) != RSWinConfig.TAB_ADVANCED:
+			defaults_ok = false
+			bad.append(String(key))
+	var collapsed: bool = not wc.is_obs_names_drawer_open() and not wc.gc_obs_names.visible \
+		and not wc.btn_obs_names_drawer.button_pressed
+	var tab_ok: bool = wc.tab_index_of(wc.btn_obs_names_drawer) == RSWinConfig.TAB_ADVANCED \
+		and wc.btn_obs_names_drawer.get_index() == wc.gc_obs.get_index() + 1
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+
+	wc.select_tab(RSWinConfig.TAB_ADVANCED)
+	await _physics_frames(2)
+	wc.btn_obs_names_drawer.button_pressed = true
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var opened: bool = wc.is_obs_names_drawer_open() and (wc.obs_name_edits[&"obs_panda_no_media"] as LineEdit).is_visible_in_tree()
+	var size_open: Vector2i = wc.size
+	var fits_w: bool = wc.content_min_width() <= wc.scroll_viewport_width()
+
+	# Enter saves the trimmed name; a blank field goes back to the default.
+	var scene_was: String = s.obs_overlay_scene
+	var music_was: String = s.obs_music_input
+	var ln_scene: LineEdit = wc.obs_name_edits[&"obs_overlay_scene"]
+	var ln_music: LineEdit = wc.obs_name_edits[&"obs_music_input"]
+	ln_scene.text = "  Smoke Scene  "
+	ln_music.text = "   "
+	wc.apply_obs_name_fields()
+	var saved: bool = s.obs_overlay_scene == "Smoke Scene" and ln_scene.text == "Smoke Scene" \
+		and s.obs_music_input == "Mozilla" and ln_music.text == "Mozilla" and s.obs_name(&"obs_overlay_scene") == "Smoke Scene"
+	var on_disk: RSSettings = ResourceLoader.load(RSSettings.get_settings_filepath(), "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	var written: bool = on_disk != null and on_disk.obs_overlay_scene == "Smoke Scene"
+	# An unsaved edit is dropped by X while running.
+	ln_scene.text = "Unsaved Scene"
+	wc.discard_unsaved()
+	var discarded: bool = ln_scene.text == "Smoke Scene" and s.obs_overlay_scene == "Smoke Scene"
+	# Put the names back (the defaults on the smoke data dir) and save.
+	s.obs_overlay_scene = scene_was
+	s.obs_music_input = music_was
+	wc.load_obs_name_fields()
+	RS.save_settings()
+
+	wc.btn_obs_names_drawer.button_pressed = false
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var closed: bool = not wc.is_obs_names_drawer_open() and not wc.gc_obs_names.visible
+	wc.select_tab(RSWinConfig.TAB_START)
+	await _physics_frames(2)
+	var same_size: bool = size_open == size0 and wc.size == size0 and wc.natural_height == natural0 \
+		and _config_resized_shown.size() == resizes0
+	_report(NAME, defaults_ok and collapsed and tab_ok and opened and fits_w and saved and written and discarded and closed and same_size,
+		"defaults_shown=%s(%s) collapsed_by_default=%s tab_ok=%s opened=%s fits_width=%s enter_saves=%s on_disk=%s x_discards=%s closed=%s same_size=%s(%s open %s closed %s natural %d -> %d shown_resizes +%d)" % [
+		defaults_ok, ", ".join(bad), collapsed, tab_ok, opened, fits_w, saved, written, discarded, closed, same_size,
+		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
+
+
+## Kevin's OBS actions use the configured OBS names (RSSettings
+## OBS_NAME_DEFAULTS), still only with kevin_channel_extras on: with custom
+## names set, the cig overlay / suggest-no-ads / colour / !toggle_music /
+## !pandano / Do it! actions reach RSCustom.obs_hook with them (none of the
+## defaults); with the extras off the same calls stay refused and silent; the
+## floating-menu pixelate button reads its names from the settings too (only
+## checked through NoOBSWS.obs_name: OBS is not connected here). A blank name
+## means its default. The settings are put back as they were.
+func _test_obs_names_configurable() -> void:
+	await _settle()
+	_begin()
+	const NAME := "obs_names_configurable"
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var extras_was: bool = s.kevin_channel_extras
+	var was: Dictionary = {}
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		was[key] = s.get(key)
+	s.obs_overlay_scene = "SmokeScene"
+	s.obs_brb_source = "SmokeBrb"
+	s.obs_music_input = "SmokeMusic"
+	s.obs_panda_no_media = "SmokePanda"
+	s.obs_cam_cutout_source = "SmokeCut"
+	s.obs_cam_composite_source = "SmokeComp"
+	s.obs_colour_filter = "SmokeColour"
+	s.obs_do_it_media = " SmokeDoIt.mp4 , "
+	s.obs_pixelate_source = "SmokePix"
+	s.obs_pixelate_filter = ""
+	var obs: Array = []
+	var sent: Array[String] = []
+	c.chat_hook = func(m: String) -> void: sent.append(m)
+	c.obs_hook = func(action: String, args: Array) -> void: obs.append([action, args])
+
+	s.kevin_channel_extras = false
+	var refused0: int = c.kevin_extras_refused
+	c.toggle_cig_overlay()
+	c.toggle_music()
+	c.pandano()
+	c.play_doit()
+	c.change_streamer_colour("#ff0000")
+	var off_silent: bool = obs.is_empty() and c.kevin_extras_refused - refused0 == 5
+
+	s.kevin_channel_extras = true
+	c.toggle_cig_overlay()
+	c.suggest_no_ads()
+	c.toggle_music()
+	c.pandano()
+	c.play_doit()
+	c.change_streamer_colour("#ff0000")
+	await _until(func(): return obs.size() >= 6, 1.0)
+	var actions: PackedStringArray = []
+	for o: Array in obs:
+		actions.append("%s%s" % [o[0], o[1]])
+	var joined := " ".join(actions)
+	var on_custom: bool = obs.size() == 6 \
+		and joined.contains("toggle_item_enabled[\"SmokeScene\", \"SmokeBrb\"]") \
+		and joined.contains("suggest_no_ads[\"SmokeScene\", \"SmokeBrb\"]") \
+		and joined.contains("toggle_input_mute[\"SmokeMusic\"]") \
+		and joined.contains("restart_media[\"SmokePanda\"]") \
+		and joined.contains("restart_media[\"SmokeDoIt.mp4\"]") \
+		and joined.contains("set_item_filter_setting[\"SmokeCut\", \"SmokeComp\"") and joined.contains("\"SmokeColour\"") \
+		and not joined.contains("Overlay Stream") and not joined.contains("BRB_text") and not joined.contains("Mozilla") \
+		and not joined.contains("Panda_no") and not joined.contains("do_it_") and not joined.contains("Cam-")
+	var menu_names: bool = NoOBSWS.obs_name(&"obs_pixelate_source") == "SmokePix" \
+		and NoOBSWS.obs_name(&"obs_pixelate_filter") == "Blur" \
+		and s.obs_name_list(&"obs_do_it_media") == PackedStringArray(["SmokeDoIt.mp4"]) \
+		and RSSettings.new().obs_name_list(&"obs_do_it_media") == PackedStringArray(["do_it_1.mp4", "do_it_2.mp4", "do_it_3.mp4"])
+
+	for key: StringName in was:
+		s.set(key, was[key])
+	s.kevin_channel_extras = extras_was
+	c.chat_hook = Callable()
+	c.obs_hook = Callable()
+	_report(NAME, off_silent and on_custom and menu_names,
+		"extras_off_silent=%s on_uses_custom_names=%s(obs=[%s]) blank_means_default+list=%s" % [
+		off_silent, on_custom, joined, menu_names])
 
 
 ## Dummy Twitch app credentials for config_twitch_credentials_drawer (never
@@ -4378,7 +4543,8 @@ func _test_config_tabs() -> void:
 		RSWinConfig.TAB_INTERACTIONS: [wc.lb_interactions_power_ups, wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note,
 			wc.ck_mullion_beanz_power_up, wc.ck_jumpscare, wc.lb_interactions_effects, wc.ck_beans_effect, wc.ck_grenades_effect,
 			wc.ck_fart_effect, wc.ck_cheer_effect, wc.lb_interactions_channel_extras, wc.ck_kevin_channel_extras],
-		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer, wc.gc_obs, wc.ln_obs_host, wc.ln_obs_port, wc.ln_obs_password, btn_debug,
+		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer, wc.gc_obs, wc.ln_obs_host, wc.ln_obs_port, wc.ln_obs_password,
+			wc.btn_obs_names_drawer, wc.gc_obs_names, wc.obs_name_edits.get(&"obs_overlay_scene"), btn_debug,
 			wc.lb_diagnostics_header, wc.ck_share_diagnostics, wc.lb_diagnostics_note, wc.btn_send_diagnostics,
 			wc.lb_diagnostics_status],
 	}
@@ -5494,7 +5660,7 @@ func _test_kevin_chat_commands_gated() -> void:
 	var on_works: bool = c.kevin_extras_refused == refused0 and obs.size() == 8 \
 		and joined.contains("toggle_input_mute[\"Mozilla\"]") and joined.contains("restart_media[\"Panda_no\"]") \
 		and joined.count("restart_media[\"do_it_") == 2 and joined.contains("set_item_filter_setting[\"Cam-cutout\"") \
-		and joined.contains("toggle_item_enabled[\"%s\", \"BRB_text\"]" % RSCustom.STREAM_OVERLAY_SCENE) \
+		and joined.contains("toggle_item_enabled[\"Overlay Stream\", \"BRB_text\"]") \
 		and joined.contains("suggest_no_ads") and joined.contains("toggle_mic_mute") \
 		and chat_joined.contains("cigarette break") and chat_joined.contains("C'mon gingerc4t!") \
 		and chat_joined.contains("Tricky") and chat_joined.contains("twitch.tv/manadono") and snow_on \

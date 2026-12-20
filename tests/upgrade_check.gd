@@ -31,6 +31,13 @@
 #               (toggle off, Send diagnostics disabled, no report attempted) and
 #               stays off and unwritten on disk after the saves
 #               (share_diagnostics_default / share_diagnostics_saved_off).
+#               The OBS scene / source names (RSSettings.OBS_NAME_DEFAULTS),
+#               absent from the fixture, load as their defaults (the names
+#               that used to be hard-coded), the config drawer shows them, and
+#               the saves write none of them (obs_names_default /
+#               obs_names_not_written); then one name is saved through the
+#               drawer next to every fixture value unchanged
+#               (obs_name_save_preserves; restart loads it).
 #               effects_volume_percent, absent from the fixture, loads as 100
 #               (slider 100 %, Effects bus at 0 dB); the slider is then dragged
 #               to RESTART_EFFECTS_VOLUME (one preview sound on release, none
@@ -67,7 +74,9 @@
 #               runs it right after preserve, nothing restaged): every fixture
 #               value and the values preserve saved are loaded, the Effects
 #               volume is back at RESTART_EFFECTS_VOLUME (slider, readout and
-#               Effects bus applied at boot), the Notifications bus at 0 dB.
+#               Effects bus applied at boot), the OBS overlay scene name is
+#               PRESERVE_OBS_SCENE (the other OBS names defaults), and the
+#               Notifications bus at 0 dB.
 #   corrupt     settings.tres is garbage text,
 #   wrong_type  settings.tres is a valid resource that is not an RSSettings:
 #               the save block is on, a backup copy exists with the same bytes,
@@ -107,6 +116,9 @@ const RESTART_EFFECTS_VOLUME := 37
 ## What preserve writes on top of the fixture (restart checks them).
 const PRESERVE_THANKS_MIN_BITS := 9
 const PRESERVE_DISCORD := "https://discord.gg/fixtureUpgrade"
+## OBS overlay scene name the preserve case saves through the config drawer
+## (the restart case must load it; the other OBS names stay defaults).
+const PRESERVE_OBS_SCENE := "Fixture Upgrade Scene"
 ## Fixture keys whose RSSettings field was removed on purpose. Old settings.tres
 ## files still contain them; they are ignored on load and dropped on save. Every
 ## other fixture key must still round-trip.
@@ -306,6 +318,16 @@ func _check_preserve() -> void:
 		and wc.ln_discord_url.text == RSSettings.DISCORD_URL_DEFAULT
 	_report("discord_url_default", discord_default, "fixture_has_key=%s discord_url='%s' field='%s'" % [
 		expected.has("discord_url"), RS.settings.discord_url, wc.ln_discord_url.text])
+	# The OBS scene / source names are newer than the fixture format: each loads
+	# as its default and its config field shows it.
+	var obs_bad: PackedStringArray = []
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		var want: String = RSSettings.OBS_NAME_DEFAULTS[key]
+		var ln: LineEdit = wc.obs_name_edits.get(key)
+		if expected.has(String(key)) or str(RS.settings.get(key)) != want or ln == null or ln.text != want:
+			obs_bad.append(String(key))
+	_report("obs_names_default", obs_bad.is_empty() and wc.obs_name_edits.size() == RSSettings.OBS_NAME_DEFAULTS.size(),
+		"not default: %s" % ", ".join(obs_bad))
 	# roulette_widget_enabled is newer than the fixture format and not in it: it
 	# loads as the default (on) and the config toggle shows it.
 	var roulette_default: bool = not expected.has("roulette_widget_enabled") \
@@ -482,6 +504,25 @@ func _check_preserve() -> void:
 	var cm_text := FileAccess.get_file_as_string(path)
 	_report("custom_media_not_written", not cm_text.is_empty() and not cm_text.contains("custom_media"),
 		"settings.tres holds a custom_media key after saving defaults")
+	# Same for the OBS names: three saves wrote none of them.
+	var obs_written: PackedStringArray = []
+	for key: StringName in RSSettings.OBS_NAME_DEFAULTS:
+		if cm_text.contains("\n%s = " % key):
+			obs_written.append(String(key))
+	_report("obs_names_not_written", not cm_text.is_empty() and obs_written.is_empty(),
+		"written while default: %s" % ", ".join(obs_written))
+	# One OBS name saved through the drawer (Enter): written next to every
+	# fixture value; the other names stay defaults and unwritten.
+	(wc.obs_name_edits[&"obs_overlay_scene"] as LineEdit).text = PRESERVE_OBS_SCENE
+	wc.apply_obs_name_fields()
+	var after_obs := _reload(path)
+	var bad_obs := _diff(after_obs, expected)
+	var obs_text := FileAccess.get_file_as_string(path)
+	var obs_saved: bool = after_obs != null and after_obs.obs_overlay_scene == PRESERVE_OBS_SCENE \
+		and after_obs.obs_brb_source == RSSettings.OBS_NAME_DEFAULTS[&"obs_brb_source"] \
+		and not obs_text.contains("\nobs_brb_source = ")
+	_report("obs_name_save_preserves", obs_saved and bad_obs.is_empty(),
+		"scene_written=%s differs: %s" % [obs_saved, ", ".join(bad_obs)])
 	if migrate:
 		# The rewritten file holds the new key (true), not the old one. It is
 		# also in `expected`, so _diff above already compared every save. The
@@ -696,6 +737,10 @@ func _check_restart() -> void:
 	var preserve_ok: bool = s.thanks_min_bits == PRESERVE_THANKS_MIN_BITS and s.discord_url == PRESERVE_DISCORD
 	_report("restart_preserve_values", preserve_ok, "thanks_min_bits=%d discord_url_is_preserve_value=%s" % [
 		s.thanks_min_bits, s.discord_url == PRESERVE_DISCORD])
+	var obs_ok: bool = s.obs_overlay_scene == PRESERVE_OBS_SCENE \
+		and s.obs_mic_input == RSSettings.OBS_NAME_DEFAULTS[&"obs_mic_input"]
+	_report("restart_obs_names", obs_ok, "overlay_scene_is_preserve_value=%s mic_input_is_default=%s" % [
+		s.obs_overlay_scene == PRESERVE_OBS_SCENE, s.obs_mic_input == RSSettings.OBS_NAME_DEFAULTS[&"obs_mic_input"]])
 	var fx_ok: bool = s.effects_volume_percent == RESTART_EFFECTS_VOLUME and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
 	_report("restart_effects_volume", fx_ok, "effects_volume_percent=%d %s" % [s.effects_volume_percent, _effects_volume_state()])
 

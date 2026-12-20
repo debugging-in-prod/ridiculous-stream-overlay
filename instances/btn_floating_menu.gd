@@ -146,9 +146,10 @@ func _on_btn_close_pressed() -> void:
 	#RS.twitcher.chat("Person, you have been invited to join the coolest team https://www.twitch.tv/team/indiegamedevs on Twitch. Compile this form to get an invitation link. Remember that when you get the link: you need to go to Creator Dashboard > Settings > Channel > Featured Content > scroll all the way to the bottom. Here is the form link https://forms.gle/bU2WXAYfoZyVpwWW9")
 	#OS.shell_open("https://www.twitch.tv/team/indiegamedevs")
 #region OBS Signals
-# These buttons drive Kevin's own OBS sources by hardcoded name (BRB_text in
-# "Overlay Stream", "Mic/Aux", "Brave", main_desk's "Blur"), so they are
-# kevin_channel_extras only (the cig button is gated inside RSCustom).
+# These buttons drive Kevin's own OBS sources (names configurable in
+# RSSettings.OBS_NAME_DEFAULTS, defaults BRB_text in "Overlay Stream",
+# "Mic/Aux", "Brave", main_desk's "Blur"), so they are kevin_channel_extras
+# only (the cig button is gated inside RSCustom).
 func _on_btn_cig_pressed() -> void:
 	RS.custom.suggest_no_ads()
 	RS.custom.toggle_cig_overlay()
@@ -160,8 +161,8 @@ func _on_btn_brave_sound_pressed() -> void:
 	RS.no_obs_ws.toggle_brave_mute()
 func _on_btn_pixelate_pressed() -> void:
 	if not RSCustom.kevin_extras_on(): return
-	var source_name = "main_desk"
-	var filter_name = "Blur"
+	var source_name: String = NoOBSWS.obs_name(&"obs_pixelate_source")
+	var filter_name: String = NoOBSWS.obs_name(&"obs_pixelate_filter")
 	RS.no_obs_ws.is_pixelate_on = !RS.no_obs_ws.is_pixelate_on
 	RS.no_obs_ws.set_item_filter_enabled(source_name, filter_name, RS.no_obs_ws.is_pixelate_on)
 #endregion

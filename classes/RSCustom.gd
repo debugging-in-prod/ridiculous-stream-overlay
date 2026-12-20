@@ -3,7 +3,9 @@ class_name RSCustom
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSCustom")
 
-const STREAM_OVERLAY_SCENE = "Overlay Stream"
+# Kevin's OBS scene/source/filter names are settings now (RSSettings
+# OBS_NAME_DEFAULTS, read through _obs_name); the actions using them stay
+# behind kevin_channel_extras.
 # const STREAM_OVERLAY_VIDEOS = "Overlay Videos"
 
 # "Jumpscare woman" Bits reward (see jumpscare_woman): a centered image plus a
@@ -136,8 +138,8 @@ const DISCORD_REPLY_PREFIX := "Join Discord: "
 ## channel-specific commands) go here instead of RS.twitcher.chat
 ## (tests/smoke_all.gd: discord_command, kevin_chat_commands_gated).
 var chat_hook: Callable = Callable()
-## Test hook: when valid, the actions on Kevin's hardcoded OBS scene/source
-## names call it with (action, args) instead of talking to RS.no_obs_ws (no
+## Test hook: when valid, the actions on Kevin's (configurable) OBS
+## scene/source names call it with (action, args) instead of talking to RS.no_obs_ws (no
 ## OBS in tests). Only reached once the kevin_channel_extras gate passed.
 var obs_hook: Callable = Callable()
 
@@ -680,7 +682,13 @@ func _chat(msg: String) -> void:
 		RS.twitcher.chat(msg)
 
 
-## Test seam for the OBS actions on Kevin's hardcoded names: true when obs_hook
+## The configured OBS name for `key` (an RSSettings.OBS_NAME_DEFAULTS
+## property, e.g. &"obs_overlay_scene").
+static func _obs_name(key: StringName) -> String:
+	return NoOBSWS.obs_name(key)
+
+
+## Test seam for the OBS actions on Kevin's OBS names: true when obs_hook
 ## took the call (the caller returns), false to talk to OBS as before.
 func _obs_hooked(action: String, args: Array = []) -> bool:
 	if not obs_hook.is_valid():
@@ -782,7 +790,7 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 
 
 func _toggle_mic_mute(user: RSUser) -> void:
-	# Kevin's OBS mic source ("Mic/Aux", hardcoded in NoOBSWS).
+	# Kevin's OBS mic input (RSSettings.obs_mic_input, used by NoOBSWS).
 	if _kevin_refused("Toggle mute mic on stream"): return
 	if user != null and user.username == "trickylady":
 		var messages: Array[String] = [
@@ -1069,15 +1077,18 @@ func parse_tts_command(_info: TwitchCommandInfo = null, args := [], localizazion
 	tts(text, localizazion)
 
 func play_doit():
-	# Kevin's OBS media sources do_it_1..3.mp4.
+	# Kevin's OBS media sources (RSSettings.obs_do_it_media, default
+	# do_it_1..3.mp4), one picked at random.
 	if _kevin_refused("Do it!"): return
-	var media := "do_it_%s.mp4" % randi_range(1,3)
+	var media: String = Array(RS.settings.obs_name_list(&"obs_do_it_media")).pick_random()
 	if _obs_hooked("restart_media", [media]): return
 	RS.no_obs_ws.restart_media(media)
 
 
 func change_streamer_colour(user_input: String) -> void:
-	# Kevin's OBS sources Cam-cutout / Cam-composite and their filters.
+	# Kevin's OBS sources (RSSettings obs_cam_cutout_source /
+	# obs_cam_composite_source, default Cam-cutout / Cam-composite) and their
+	# obs_colour_filter ("Colour Correction").
 	if _kevin_refused("Change streamer colour"): return
 	if not user_input.is_valid_html_color():
 		_log.w("Change streamer colour didn't work. Colour: %s" % user_input)
@@ -1093,9 +1104,12 @@ func change_streamer_colour(user_input: String) -> void:
 	var settings_composite: Dictionary = {
 		"opacity": col.a,
 	}
-	if _obs_hooked("set_item_filter_setting", ["Cam-cutout", "Cam-composite", settings_cutout, settings_composite]): return
-	RS.no_obs_ws.set_item_filter_setting("Cam-cutout", "Colour Correction", settings_cutout)
-	RS.no_obs_ws.set_item_filter_setting("Cam-composite", "Colour Correction", settings_composite)
+	var cutout: String = _obs_name(&"obs_cam_cutout_source")
+	var composite: String = _obs_name(&"obs_cam_composite_source")
+	var filter: String = _obs_name(&"obs_colour_filter")
+	if _obs_hooked("set_item_filter_setting", [cutout, composite, settings_cutout, settings_composite, filter]): return
+	RS.no_obs_ws.set_item_filter_setting(cutout, filter, settings_cutout)
+	RS.no_obs_ws.set_item_filter_setting(composite, filter, settings_composite)
 
 
 func impersonate_iRad(data: RSTwitchEventData) -> void:
@@ -1408,13 +1422,14 @@ func toggle_music(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	# Kevin's OBS audio input "Mozilla".
+	# Kevin's OBS audio input (RSSettings.obs_music_input, default "Mozilla").
 	if _kevin_refused("!toggle_music"): return
 	if _from_username == "gingerc4t":
 		_chat("C'mon gingerc4t!")
-	if _obs_hooked("toggle_input_mute", ["Mozilla"]): return
-	var is_mozilla_input_mute: bool = await RS.no_obs_ws.get_input_mute("Mozilla")
-	RS.no_obs_ws.set_input_mute("Mozilla", !is_mozilla_input_mute)
+	var music_input: String = _obs_name(&"obs_music_input")
+	if _obs_hooked("toggle_input_mute", [music_input]): return
+	var is_music_input_mute: bool = await RS.no_obs_ws.get_input_mute(music_input)
+	RS.no_obs_ws.set_input_mute(music_input, !is_music_input_mute)
 
 
 func play_mika_system_of_a_down(
@@ -1526,10 +1541,11 @@ func pandano(
 			_info: TwitchCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	# Kevin's OBS media source "Panda_no".
+	# Kevin's OBS media source (RSSettings.obs_panda_no_media, default "Panda_no").
 	if _kevin_refused("!pandano"): return
-	if _obs_hooked("restart_media", ["Panda_no"]): return
-	RS.no_obs_ws.restart_media("Panda_no")
+	var media: String = _obs_name(&"obs_panda_no_media")
+	if _obs_hooked("restart_media", [media]): return
+	RS.no_obs_ws.restart_media(media)
 
 func whostream(
 			_from_username: String = "",
@@ -1544,24 +1560,30 @@ func whostream(
 #endregion
 
 
-## Kevin's OBS scene STREAM_OVERLAY_SCENE, source "BRB_text" (reward "remove
-## the cig break overlay", floating-menu cig button). Gated by kevin_channel_extras.
+## Kevin's OBS scene RSSettings.obs_overlay_scene, source obs_brb_source
+## (defaults "Overlay Stream" / "BRB_text"; reward "remove the cig break
+## overlay", floating-menu cig button). Gated by kevin_channel_extras.
 func toggle_cig_overlay():
 	if _kevin_refused("Toggle cig break overlay"): return
-	if _obs_hooked("toggle_item_enabled", [STREAM_OVERLAY_SCENE, "BRB_text"]): return
-	var item_id = await RS.no_obs_ws.get_scene_item_id(STREAM_OVERLAY_SCENE, "BRB_text")
-	var scene_item_enabled = await RS.no_obs_ws.get_item_enabled(STREAM_OVERLAY_SCENE, item_id)
-	RS.no_obs_ws.set_item_enabled(STREAM_OVERLAY_SCENE, item_id, !scene_item_enabled)
+	var scene: String = _obs_name(&"obs_overlay_scene")
+	var source: String = _obs_name(&"obs_brb_source")
+	if _obs_hooked("toggle_item_enabled", [scene, source]): return
+	var item_id = await RS.no_obs_ws.get_scene_item_id(scene, source)
+	var scene_item_enabled = await RS.no_obs_ws.get_item_enabled(scene, item_id)
+	RS.no_obs_ws.set_item_enabled(scene, item_id, !scene_item_enabled)
 
 
-## Floating-menu cig button: reads Kevin's BRB_text source and posts a
-## "watch <live known streamer> instead" line. Gated by kevin_channel_extras.
+## Floating-menu cig button: reads Kevin's BRB source (obs_overlay_scene /
+## obs_brb_source) and posts a "watch <live known streamer> instead" line.
+## Gated by kevin_channel_extras.
 func suggest_no_ads(on_cig_break_activation := true) -> void:
 	if _kevin_refused("Suggest no ads"): return
-	if _obs_hooked("suggest_no_ads", [STREAM_OVERLAY_SCENE, "BRB_text"]): return
+	var scene: String = _obs_name(&"obs_overlay_scene")
+	var source: String = _obs_name(&"obs_brb_source")
+	if _obs_hooked("suggest_no_ads", [scene, source]): return
 	if on_cig_break_activation:
-		var item_id = await RS.no_obs_ws.get_scene_item_id(STREAM_OVERLAY_SCENE, "BRB_text")
-		var scene_item_enabled = await RS.no_obs_ws.get_item_enabled(STREAM_OVERLAY_SCENE, item_id)
+		var item_id = await RS.no_obs_ws.get_scene_item_id(scene, source)
+		var scene_item_enabled = await RS.no_obs_ws.get_item_enabled(scene, item_id)
 		if scene_item_enabled: return
 	var streamers_live_data: Dictionary[int, TwitchStream] = await RS.twitcher.get_live_streamers_data()
 	if streamers_live_data.is_empty():
