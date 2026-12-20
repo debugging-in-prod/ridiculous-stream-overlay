@@ -845,7 +845,14 @@ data.
   either order: C shown once. A backlog sub A 8 s old, Twitcher's copy of a
   same-key sub B before ready (shown), ready (the two pair off), Twitcher's B
   aged 13 s past its arrival but 5 s past ready, the relay's live B: dropped
-  (A's entry put back), then Twitcher's A shown: 2 alerts, 2 counts.
+  (A's entry put back), then Twitcher's A shown: 2 alerts, 2 counts. A
+  backlog sub A 8 s old, Twitcher's A before ready (shown), 3 s pass (A's
+  entry now past 10 s), ready: they still pair off (A was 8 s old when
+  Twitcher's copy came), then a later same-key sub C from both sources in
+  either order: A once and C once, 2 alerts, 2 counts. And the 10 s limit
+  kept: a backlog sub A 8 s old, 3 s pass, Twitcher's copy of a same-key sub
+  B before ready: no pairing at ready, the relay's live B dropped, a later C
+  shown once: 2 alerts, 2 counts.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary

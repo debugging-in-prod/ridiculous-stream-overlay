@@ -307,9 +307,11 @@ still owed, which is then shown. That holds for any relay copy that pairs
 with it: live, or replayed after a reconnect (the later event happened while
 the relay was down again), whether or not the relay owns the kind then. A
 Twitcher copy shown while Twitcher still owns the kind (before ready, after
-the relay's replayed copy of the same key) is paired with that history entry
-when the kind moves to the relay (`RSMain._pair_audience_history_on_handover`),
-as if it had arrived after ready, so neither outlives the other; its 10 s
+the relay's replayed copy of the same key) is linked to that history entry,
+which then stays until the kind moves to the relay, and the two are paired
+then (`RSMain._pair_audience_history_on_handover`) if the event behind the
+entry was at most 10 s old when Twitcher's copy arrived, however late ready
+comes, as if it had arrived after ready, so neither outlives the other; its 10 s
 then count from that pairing, not from its arrival, since the relay's live
 copy of the event it may stand for comes right after ready. If another Twitcher copy
 with the same key is already waiting (dropped while the relay owns the
