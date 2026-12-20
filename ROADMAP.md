@@ -67,8 +67,6 @@ Known issues:
 - X11 click-through: the Linux `rs_clickthrough` build is a no-op stub, so it
   is unknown and likely broken.
 - Rapier prints warnings on Godot 4.6.3. Not investigated.
-- The hardcoded OBS scene/source names in `NoOBSWS` and `RSCustom` are gated
-  behind `kevin_channel_extras`, not configurable (see M2).
 - A few features are Windows-only (Brave history reward, the floating-menu
   "test" button, which shells out to PowerShell).
 - Custom media: on Linux the native file picker needs the XDG desktop
@@ -223,9 +221,6 @@ Remaining work items:
   default, and check how it looks on a real stream.
 - Check the banners on a real stream (font size, colours, stacking). The smoke
   test checks nodes only.
-- Make the hardcoded OBS scene/source names configurable (scene/source
-  fields; they are gated behind `kevin_channel_extras` now) before the OBS
-  module is re-enabled for other streamers.
 
 ### M3: Near-zero setup
 
@@ -343,8 +338,7 @@ Work items, in order:
    and calls listed there.
 2. M1: run the tests and the manual checklist on the Windows laptop,
    including window fit at boot; look into the Rapier warnings on 4.6.3.
-3. M2: decide the chat panel default; make the OBS scene/source names
-   configurable.
+3. M2: decide the chat panel default.
 4. M4: create the Bits products in the developer console and start Hosted
    Test.
 5. M5: replace the flagged built-in assets once Kevin decides (section 8).

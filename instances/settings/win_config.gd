@@ -49,7 +49,8 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ##     ("Turn Stream Off" + note: OBS settings are in Advanced; "A mullion
 ##     beanz" and "Jumpscare" side by side), Effects (Beans, Grenades, Fart,
 ##     Cheer in two columns), Channel Extras (Kevin channel extras).
-##   4 Advanced: OBS WebSocket v5 drawer (host, port, password), Toggle Debug View,
+##   4 Advanced: OBS WebSocket v5 drawer (host, port, password), OBS scene &
+##     source names drawer (RSSettings.OBS_NAME_DEFAULTS), Toggle Debug View,
 ##     Diagnostics (Share diagnostics toggle + note, Send diagnostics + status).
 ## Fixed size: the window gets one height before it is first shown
 ## (fit_to_content: CONFIG_WINDOW_HEIGHT, or more only if the tallest tab with
@@ -419,6 +420,7 @@ func refresh_for_mode() -> void:
 	refresh_relay_status()
 	refresh_twitch_button()
 	load_obs_fields()
+	load_obs_name_fields()
 	load_twitch_credential_fields()
 	refresh_diagnostics_controls()
 	if ck_custom_media_agree != null:
@@ -445,6 +447,8 @@ func save_and_start() -> void:
 	# (RSTwitcher.apply_credentials); nothing reconnects here.
 	_take_twitch_credentials()
 	var obs_changed: bool = _take_obs_fields()
+	# OBS names are read when an action runs: nothing to reconnect.
+	_take_obs_name_fields()
 	var was_active: bool = RS.overlay_active
 	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
 		apply_device_token()
@@ -468,6 +472,7 @@ func discard_unsaved() -> void:
 	ln_device_token.text = RS.settings.nivek_device_token
 	ln_discord_url.text = RS.settings.discord_url
 	load_obs_fields()
+	load_obs_name_fields()
 	load_twitch_credential_fields()
 	if ln_custom_media_name != null:
 		ln_custom_media_name.text = ""
@@ -1751,6 +1756,8 @@ func _build_turn_stream_off_controls() -> void:
 		at += 1
 	# Collapsed again whenever the window is hidden: closed each time it shows.
 	visibility_changed.connect(_on_visibility_changed_obs_drawer)
+	# Right under it: the OBS scene & source names drawer.
+	_build_obs_names_controls(at)
 
 
 func _obs_field(node_name: StringName, placeholder: String, tooltip: String) -> LineEdit:
@@ -1841,6 +1848,139 @@ func _on_ck_turn_stream_off_power_up_toggled(toggled_on: bool) -> void:
 	RS.settings.turn_stream_off_power_up_enabled = toggled_on
 	RS.mark_settings_dirty()
 	RS.no_obs_ws.sync_turn_stream_off_connection()
+#endregion
+
+
+#region OBS scene & source names
+# Advanced tab, right under the OBS WebSocket v5 drawer: a second drawer with
+# one field per OBS scene / source / filter name used by Kevin's
+# channel-specific OBS actions (RSSettings.OBS_NAME_DEFAULTS; those actions
+# stay behind kevin_channel_extras). Same rules as the OBS WebSocket drawer:
+# built before fit_to_content(), collapsed by default and again whenever the
+# window is hidden, opens inside its tab's scroll container (never resizes the
+# window), committed by Enter in a field or the primary button, X while running
+# drops an unsaved edit. A blank field means the default name (the field shows
+# it again). Names are read when an action runs, so nothing reconnects (smoke
+# check config_obs_names_drawer).
+const OBS_NAMES_DRAWER_CLOSED_TEXT := "+ OBS scene & source names"
+const OBS_NAMES_DRAWER_OPEN_TEXT := "- OBS scene & source names"
+## [RSSettings property, caption, tooltip], in drawer order.
+const OBS_NAME_FIELDS: Array = [
+	[&"obs_overlay_scene", "Overlay scene", "Scene holding the mute icon and the BRB text."],
+	[&"obs_mute_icon_source", "Mute icon", "Source in the overlay scene shown while the mic is muted."],
+	[&"obs_brb_source", "BRB text", "Source in the overlay scene toggled by the cig break reward and button."],
+	[&"obs_mic_input", "Mic input", "Audio input muted by \"Toggle mute mic on stream\" and the mic button."],
+	[&"obs_browser_input", "Browser input", "Audio input muted by the floating-menu Brave button."],
+	[&"obs_music_input", "Music input", "Audio input muted by !toggle_music."],
+	[&"obs_pixelate_source", "Pixelate source", "Source whose pixelate filter the floating-menu button toggles."],
+	[&"obs_pixelate_filter", "Pixelate filter", "Filter on the pixelate source."],
+	[&"obs_cam_cutout_source", "Cam cutout", "Source whose colour filter \"Change streamer colour\" tints."],
+	[&"obs_cam_composite_source", "Cam composite", "Source whose colour filter \"Change streamer colour\" sets the opacity of."],
+	[&"obs_colour_filter", "Colour filter", "Colour correction filter on both cam sources."],
+	[&"obs_do_it_media", "Do it! media", "Media sources \"Do it!\" restarts (one at random), comma-separated."],
+	[&"obs_panda_no_media", "Pandano media", "Media source !pandano restarts."],
+]
+var btn_obs_names_drawer: Button
+## The drawer body (hidden = collapsed).
+var gc_obs_names: GridContainer
+## RSSettings property -> its LineEdit.
+var obs_name_edits: Dictionary = {}
+
+
+func _build_obs_names_controls(at: int) -> void:
+	if btn_obs_names_drawer != null:
+		return
+	btn_obs_names_drawer = Button.new()
+	btn_obs_names_drawer.name = &"btn_obs_names_drawer"
+	btn_obs_names_drawer.toggle_mode = true
+	btn_obs_names_drawer.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn_obs_names_drawer.clip_text = true
+	btn_obs_names_drawer.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn_obs_names_drawer.text = OBS_NAMES_DRAWER_CLOSED_TEXT
+	btn_obs_names_drawer.tooltip_text = "Shows or hides the OBS scene, source and filter names used by the Kevin channel extras OBS actions. Blank = default name."
+	btn_obs_names_drawer.toggled.connect(_on_btn_obs_names_drawer_toggled)
+
+	gc_obs_names = GridContainer.new()
+	gc_obs_names.name = &"gc_obs_names"
+	gc_obs_names.columns = 2
+	gc_obs_names.add_theme_constant_override(&"h_separation", 8)
+	gc_obs_names.add_theme_constant_override(&"v_separation", 8)
+	gc_obs_names.visible = false
+	_add_drawer_card(gc_obs_names)
+	for f: Array in OBS_NAME_FIELDS:
+		var key: StringName = f[0]
+		var ln := LineEdit.new()
+		ln.name = StringName("ln_" + String(key))
+		ln.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ln.placeholder_text = str(RSSettings.OBS_NAME_DEFAULTS[key])
+		ln.tooltip_text = "%s Default: %s. Enter or the primary button saves it." % [f[2], RSSettings.OBS_NAME_DEFAULTS[key]]
+		ln.caret_blink = true
+		ln.text_submitted.connect(func(_t: String) -> void: apply_obs_name_fields())
+		obs_name_edits[key] = ln
+		gc_obs_names.add_child(_thanks_caption(f[1]))
+		gc_obs_names.add_child(ln)
+	load_obs_name_fields()
+
+	for n: Control in [btn_obs_names_drawer, gc_obs_names]:
+		vb_advanced.add_child(n)
+		vb_advanced.move_child(n, at)
+		at += 1
+	visibility_changed.connect(_on_visibility_changed_obs_names_drawer)
+
+
+## True while the OBS names drawer is open.
+func is_obs_names_drawer_open() -> bool:
+	return gc_obs_names != null and gc_obs_names.visible
+
+
+## Opens or closes the drawer (same as clicking btn_obs_names_drawer).
+func set_obs_names_drawer_open(open: bool) -> void:
+	if btn_obs_names_drawer == null:
+		return
+	if btn_obs_names_drawer.button_pressed != open:
+		btn_obs_names_drawer.button_pressed = open # emits toggled
+	else:
+		_on_btn_obs_names_drawer_toggled(open)
+
+
+func _on_btn_obs_names_drawer_toggled(toggled_on: bool) -> void:
+	gc_obs_names.visible = toggled_on
+	btn_obs_names_drawer.text = OBS_NAMES_DRAWER_OPEN_TEXT if toggled_on else OBS_NAMES_DRAWER_CLOSED_TEXT
+
+
+func _on_visibility_changed_obs_names_drawer() -> void:
+	if not visible:
+		set_obs_names_drawer_open(false)
+
+
+## Fills the OBS name fields from RS.settings (a blank saved value shows the
+## default it stands for).
+func load_obs_name_fields() -> void:
+	for key: StringName in obs_name_edits:
+		(obs_name_edits[key] as LineEdit).text = RS.settings.obs_name(key)
+
+
+## Enter in an OBS name field: saves the fields now.
+func apply_obs_name_fields() -> void:
+	_take_obs_name_fields()
+	RS.save_settings()
+
+
+## Copies the OBS name fields into RS.settings (no save). Each is trimmed; a
+## blank field stores the default and shows it again. True when one changed.
+func _take_obs_name_fields() -> bool:
+	var changed := false
+	for key: StringName in obs_name_edits:
+		var ln: LineEdit = obs_name_edits[key]
+		var v: String = ln.text.strip_edges()
+		if v.is_empty():
+			v = str(RSSettings.OBS_NAME_DEFAULTS[key])
+		if ln.text != v:
+			ln.text = v
+		if str(RS.settings.get(key)) != v:
+			RS.settings.set(key, v)
+			changed = true
+	return changed
 #endregion
 
 

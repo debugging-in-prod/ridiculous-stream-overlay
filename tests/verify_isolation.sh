@@ -363,7 +363,8 @@ if grep -qE '^SMOKE .* FAIL' "${LOGS[smoke_all]}"; then
 fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
 # kevin_channel_extras off, Kevin's extras gated (M2: his chat commands and
-# hardcoded OBS actions too, generic commands still on), the Interactions tab
+# OBS actions too, generic commands still on; the OBS scene/source names are
+# configurable and have their config drawer), the Interactions tab
 # toggles (sections, defaults, each of the six gating its triggers), the opt-in
 # diagnostics upload (off sends nothing, on sends one sanitized report to a
 # loopback stub, startup once, no device token sends nothing, endpoint
@@ -381,6 +382,8 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE kevin_extras_gated_skus OK' \
 	'^SMOKE kevin_extras_off OK' \
 	'^SMOKE kevin_chat_commands_gated OK' \
+	'^SMOKE obs_names_configurable OK' \
+	'^SMOKE config_obs_names_drawer OK' \
 	'^SMOKE kevin_extras_generic_commands OK' \
 	'^SMOKE config_interactions_sections OK' \
 	'^SMOKE settings_interactions_defaults OK' \
@@ -442,7 +445,8 @@ for s in "${UPGRADE_STEPS[@]}"; do
 				'^UPGRADE effects_volume_release_preview OK' \
 				'^UPGRADE interactions_toggles_default OK' '^UPGRADE interactions_toggles_saved OK' \
 				'^UPGRADE share_diagnostics_default OK' '^UPGRADE share_diagnostics_saved_off OK' \
-			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview, interactions_toggles or share_diagnostics line missing" ;;
+				'^UPGRADE obs_names_default OK' '^UPGRADE obs_names_not_written OK' '^UPGRADE obs_name_save_preserves OK' \
+			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview, interactions_toggles, share_diagnostics or obs_name(s) line missing" ;;
 		upgrade_*) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' \
 			|| fail_step "$s" "UPGRADE_OK missing" ;;
 		stale_cache_dry_run) require_lines "${LOGS[$s]}" "$s" '^RSBOOT missing=\[RSGoalUnlock, RSThanks\] action=' \
@@ -453,8 +457,8 @@ for s in "${UPGRADE_STEPS[@]}"; do
 	# upgrade_preserve also runs the restart boot: the Effects volume chosen
 	# with the slider (released after a drag) is back after the restart.
 	if [ "$s" = upgrade_preserve ]; then
-		require_lines "${LOGS[$s]}" "$s" '^UPGRADE restart_effects_volume OK' \
-			|| fail_step "$s" "restart_effects_volume line missing"
+		require_lines "${LOGS[$s]}" "$s" '^UPGRADE restart_effects_volume OK' '^UPGRADE restart_obs_names OK' \
+			|| fail_step "$s" "restart_effects_volume or restart_obs_names line missing"
 	fi
 	n=$((n + 1))
 done
