@@ -193,7 +193,8 @@ fail_step() {
 #   online    --online with a fake curl first on PATH (no real request): PASS
 #             relay_reachable / twitch_reachable; curl never got a sentinel.
 #   --auth cases, against tests/self_check_fake_server.gd on 127.0.0.1 (a fake
-#   nivek relay: good token -> event + ready, else close 1008; a fake
+#   nivek relay: good token -> event + ready, the no-ready token -> other
+#   frames + close 1000, else close 1008; a fake
 #   /oauth2/validate: good token -> 200, else 401), with auth.conf /
 #   encryption_key.cfg fixtures that script encrypts the way Twitcher does:
 #   auth_ok       good device token, valid saved sign-in, saved relay cursor
@@ -204,10 +205,15 @@ fail_step() {
 #   auth_expired  good device token, expired saved token with a refresh token,
 #                 only a complete cursor .tmp (7): exit 0, PASS relay_auth,
 #                 SKIP twitch_token (the overlay refreshes it).
-#   auth_expired_norefresh  expired saved token, no refresh token: exit 1,
+#   auth_expired_norefresh  expired saved token, no refresh token (the
+#                 refresh_token key is there, holding an encrypted "", as
+#                 Twitcher writes it for an implicit-flow sign-in): exit 1,
 #                 FAIL twitch_token (401, expired, no refresh token).
 #   auth_envfile  the token from an env file: PASS relay_auth, SKIP
 #                 twitch_token (no sign-in).
+#   auth_noready  a device token the fake relay answers with frames that are
+#                 neither "ready" nor "event", then close 1000: exit 1, FAIL
+#                 relay_auth (token not confirmed), SKIP twitch_token.
 #   auth_none     no token, no sign-in: FAIL relay_auth, SKIP twitch_token;
 #   auth_no_godot --no-godot: FAIL both. These two send nothing.
 #   The fake server must have seen exactly the hello frames
@@ -287,9 +293,10 @@ EOF_TRES
 	local S_BAD_DEVICE="rso-sentinel-bad-device-$sfx" S_AUTH_ACCESS="rso-sentinel-auth-access-$sfx"
 	local S_BAD_ACCESS="rso-sentinel-auth-bad-access-$sfx" S_AUTH_REFRESH="rso-sentinel-auth-refresh-$sfx"
 	local S_EXP_ACCESS="rso-sentinel-auth-expired-access-$sfx" S_NOREF_ACCESS="rso-sentinel-auth-noref-access-$sfx"
+	local S_NOREADY_DEVICE="rso-sentinel-noready-device-$sfx"
 	local S_KEY
 	S_KEY="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
-	sentinels+=("$S_BAD_DEVICE" "$S_AUTH_ACCESS" "$S_BAD_ACCESS" "$S_AUTH_REFRESH" "$S_EXP_ACCESS" "$S_NOREF_ACCESS" "$S_KEY")
+	sentinels+=("$S_BAD_DEVICE" "$S_AUTH_ACCESS" "$S_BAD_ACCESS" "$S_AUTH_REFRESH" "$S_EXP_ACCESS" "$S_NOREF_ACCESS" "$S_NOREADY_DEVICE" "$S_KEY")
 	local F UA="$T/user auth_ok" UB="$T/user auth_bad" UE="$T/user auth_expired" UN="$T/user auth_expired_norefresh"
 	F="$(mktemp -d "${TMPDIR:-/tmp}/rso-self-check-fake.XXXXXX")"
 	mkdir -p "$F/proj" "$F/home/data" "$F/home/config" "$F/home/cache" "$UA" "$UB" "$UE" "$UN"
@@ -327,8 +334,14 @@ EOF_TRES
 		[[ -f "$u/auth.conf" && -f "$u/encryption_key.cfg" ]] \
 			|| problems+=("auth fixtures: the fake server script did not write $(basename "$u")/auth.conf / encryption_key.cfg")
 	done
-	grep -q '^refresh_token=' "$UE/auth.conf" 2>/dev/null || problems+=("auth fixtures: auth_expired has no refresh_token")
-	! grep -q '^refresh_token=' "$UN/auth.conf" 2>/dev/null || problems+=("auth fixtures: auth_expired_norefresh has a refresh_token")
+	# auth_expired: a real refresh token (the sentinel encrypts to 2+ blocks).
+	# auth_expired_norefresh: the key is present, as Twitcher always writes it,
+	# holding an encrypted "" (one 16-byte PKCS#7 block = 24 base64 chars), so
+	# the helper has to decrypt it to see there is no refresh token.
+	grep -qE '^refresh_token="[A-Za-z0-9+/=]{44,}"$' "$UE/auth.conf" 2>/dev/null \
+		|| problems+=("auth fixtures: auth_expired has no (multi-block) refresh_token")
+	grep -qE '^refresh_token="[A-Za-z0-9+/]{22}=="$' "$UN/auth.conf" 2>/dev/null \
+		|| problems+=("auth fixtures: auth_expired_norefresh has no refresh_token key holding an encrypted empty value")
 	# Saved relay cursors the helper sends as "since" (read-only; hashed below):
 	# auth_ok the main file, auth_expired only a complete .tmp.
 	printf '42\n' >"$UA/nivek_relay_cursor.txt"
@@ -410,7 +423,8 @@ EOF_TRES
 	local fake_pid="" WS_PORT="" HTTP_PORT="" i
 	# One subshell that execs, so $! is timeout's pid (it forwards the kill).
 	(cd "$F/home" && exec "${FAKE_ENV[@]}" RSO_FAKE_PORT_FILE="$F/ports" RSO_FAKE_LOG="$F/fake.log" RSO_FAKE_SECS=180 \
-		RSO_FAKE_GOOD_DEVICE_TOKEN="$S_TOKEN" RSO_FAKE_GOOD_ACCESS_TOKEN="$S_AUTH_ACCESS" \
+		RSO_FAKE_GOOD_DEVICE_TOKEN="$S_TOKEN" RSO_FAKE_NOREADY_DEVICE_TOKEN="$S_NOREADY_DEVICE" \
+		RSO_FAKE_GOOD_ACCESS_TOKEN="$S_AUTH_ACCESS" \
 		RSO_FAKE_CLIENT_ID="$S_CID" "${FAKE_CMD[@]}") >"$F/server.out" 2>&1 &
 	fake_pid=$!
 	for i in $(seq 1 60); do
@@ -461,6 +475,14 @@ EOF_TRES
 			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$T/user relay" --env-file "$T/good.env"
 		need auth_envfile '^PASS device_token set \(source: nivek_relay.env\)' '^PASS relay_auth .* accepted the device token' \
 			'^SKIP twitch_token no saved sign-in' '^self_check: PASS '
+		# auth_noready: the relay answers the hello with frames that are neither
+		# "ready" nor "event" and closes normally: the token was not confirmed,
+		# FAIL (the only failure: everything else in "user relay" passes).
+		sc auth_noready 1 NIVEK_DEVICE_TOKEN="$S_NOREADY_DEVICE" "${AUTH_ENV[@]}" \
+			RSO_SELF_CHECK_AUTH_LOG_COPY="$F/auth-auth_noready.log" \
+			"$SC" --godot "$GODOT_BIN" --auth --user-dir "$T/user relay" --env-file "$T/none.env"
+		need auth_noready '^FAIL relay_auth 127\.0\.0\.1:[0-9]+ answered with 2 frame\(s\) but no ready or event frame; the token was not confirmed$' \
+			'^SKIP twitch_token no saved sign-in' '^self_check: FAIL \(1 failed'
 		local seen_before
 		seen_before="$(wc -l <"$F/fake.log")"
 		# auth_none: --auth with no device token and no sign-in; nothing is sent.
@@ -483,13 +505,15 @@ EOF_TRES
 			|| problems+=("auth: want 2 good hello frames with since 0 (auth_envfile, auth_expired_norefresh) of the exact shape")
 		[[ "$(fake_lines '^ws hello type=hello since_raw=0 keys=since,token,type token=bad$')" == 1 ]] \
 			|| problems+=("auth: want 1 bad hello frame (auth_bad) of the exact shape")
+		[[ "$(fake_lines '^ws hello type=hello since_raw=0 keys=since,token,type token=noready$')" == 1 ]] \
+			|| problems+=("auth: want 1 no-ready hello frame (auth_noready) of the exact shape")
 		[[ "$(fake_lines '^http GET /oauth2/validate auth=good$')" == 1 ]] || problems+=("auth: want 1 good validate request")
 		[[ "$(fake_lines '^http GET /oauth2/validate auth=bad$')" == 3 ]] \
 			|| problems+=("auth: want 3 bad validate requests (auth_bad, auth_expired, auth_expired_norefresh)")
-		[[ "$(wc -l <"$F/fake.log")" == 9 ]] || problems+=("auth: the fake server got $(wc -l <"$F/fake.log") requests, want 9")
+		[[ "$(wc -l <"$F/fake.log")" == 10 ]] || problems+=("auth: the fake server got $(wc -l <"$F/fake.log") requests, want 10")
 		# The helper's raw Godot log of every case that ran it, for the scan.
 		local c
-		for c in auth_ok auth_bad auth_expired auth_expired_norefresh auth_envfile; do
+		for c in auth_ok auth_bad auth_expired auth_expired_norefresh auth_envfile auth_noready; do
 			[[ -s "$F/auth-$c.log" ]] || problems+=("$c: the helper's Godot log was not kept (RSO_SELF_CHECK_AUTH_LOG_COPY)")
 		done
 	fi

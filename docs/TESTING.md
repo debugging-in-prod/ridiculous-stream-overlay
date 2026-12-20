@@ -367,7 +367,7 @@ PATH; the ps1 also tries `godot_console`), `--online` / `-Online`,
 | `twitch_sign_in` | `user://auth.conf` holds a sign-in (a section with an access token and a non-zero expiry, as `RSTwitcher.cache_has_sign_in` checks) and no `twitch_sign_in_reset.pending` marker | FAIL; SKIP without an application |
 | `relay_reachable`, `twitch_reachable` | `--online` only: the relay host (from the URL `RSNivekRelay` would use, `wss` probed as `https`) and `id.twitch.tv` / `api.twitch.tv` answer any HTTP status. No token is sent, so this is reachability, not a login. | SKIP offline; FAIL when nothing answers |
 | `relay_auth` | `--auth` only: the relay WebSocket (URL as `RSNivekRelay._url()` resolves it) accepts the hello frame `RSNivekRelay._on_open()` sends (`{"type":"hello","token":<device token>,"since":<cursor>}`, `JSON.stringify`; the cursor is the overlay's saved `user://nivek_relay_cursor.txt`, read as `RSNivekRelay.read_cursor_file` does (else a complete `.tmp`; 0 without one), never written): a `ready` frame, or replayed `event` frames (nivek sends nothing before the token is authenticated, so event frames then a close / the 15 s timeout also pass; other frames alone don't). Events are counted and dropped; the socket is closed. | SKIP without `--auth`; FAIL with no device token, without Godot, on close 1008 "handshake failed" (token rejected), another close, no connection, frames without `ready` or an event, or no answer |
-| `twitch_token` | `--auth` only: `GET https://id.twitch.tv/oauth2/validate` with the saved user token (`Authorization: OAuth`) answers 200; prints the login, the time left and the scope count (never the token, client ID or user ID). Never refreshes; no chat or Helix call. | SKIP without `--auth`, with no saved sign-in or a pending sign-in reset, or on 401 when the saved expiry has passed and the section has a refresh token (normal; the overlay refreshes it when it connects; presence only, never decrypted or sent); FAIL on any other 401 (revoked or invalid, or expired with no refresh token), another status, no answer, a token that can't be decrypted, a client ID that differs from `settings.tres` (compared in process), or without Godot |
+| `twitch_token` | `--auth` only: `GET https://id.twitch.tv/oauth2/validate` with the saved user token (`Authorization: OAuth`) answers 200; prints the login, the time left and the scope count (never the token, client ID or user ID). Never refreshes; no chat or Helix call. | SKIP without `--auth`, with no saved sign-in or a pending sign-in reset, or on 401 when the saved expiry has passed and the section's refresh token decrypts (in process, like the access token) to a non-empty value (normal; the overlay refreshes it when it connects; the refresh token is never printed, logged or sent, and cleared after the check). Twitcher always writes the `refresh_token` key, as an encrypted empty string when there is no refresh token (implicit flow, the default when `ridiculous_stream/twitch/publish` is on), so the key alone doesn't count; FAIL on any other 401 (revoked or invalid, or expired with an empty or undecryptable refresh token), another status, no answer, a token that can't be decrypted, a client ID that differs from `settings.tres` (compared in process), or without Godot |
 
 Safety: values are only tested for presence (in awk / PowerShell helpers;
 the bash version never holds a token in a shell variable), so no token,
@@ -417,15 +417,20 @@ the path: exit 0, PASS for every offline check including the real
 `godot_binary` FAIL), `online` (`--online` against a fake `curl`: both
 reachability checks PASS, no real request), and the `--auth` cases against
 `tests/self_check_fake_server.gd` on 127.0.0.1 (a fake relay: the good token
-gets an event and `ready`, anything else close 1008; a fake
+gets an event and `ready`, the no-ready token two other frames and close 1000,
+anything else close 1008; a fake
 `/oauth2/validate`: the good token 200, anything else 401), with `auth.conf` /
 `encryption_key.cfg` fixtures that script encrypts like Twitcher: `auth_ok`
 (exit 0, both PASS, saved relay cursor 42), `auth_bad` (exit 1, relay
 rejected, Twitch 401 for a revoked token that hasn't expired: FAIL),
 `auth_expired` (exit 0, relay PASS from a cursor `.tmp` of 7, Twitch 401 for
 an expired token with a refresh token: SKIP), `auth_expired_norefresh` (exit
-1, Twitch 401 for an expired token with no refresh token: FAIL),
+1, Twitch 401 for an expired token with no refresh token: FAIL; the fixture
+still has the `refresh_token` key, holding an encrypted empty string as
+Twitcher writes it),
 `auth_envfile` (token from an env file, relay PASS, `twitch_token` SKIP),
+`auth_noready` (exit 1, the fake relay answers with frames that are neither
+`ready` nor an event, then closes normally: `relay_auth` FAIL),
 `auth_none` and `auth_no_godot` (FAIL without a token or Godot, nothing
 sent). The fake server must have seen exactly those hello frames (`since` a
 plain int, the fixture's cursor or 0, keys `since` / `token` / `type`) and

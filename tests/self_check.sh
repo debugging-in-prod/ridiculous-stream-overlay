@@ -64,8 +64,10 @@
 #                                PASS on 200 (login, time left, scope count), FAIL
 #                                on 401 or any other answer, SKIP with no saved
 #                                sign-in, or on 401 when the saved expiry has
-#                                passed and a refresh token is saved (normal; the
-#                                overlay refreshes it when it connects). Never
+#                                passed and a non-empty refresh token is saved
+#                                (decrypted in process, never printed or sent;
+#                                normal; the overlay refreshes it when it
+#                                connects). Never
 #                                refreshes the token and calls no chat or Helix
 #                                endpoint.
 #   Both --auth checks run in tests/self_check_auth.gd, a headless Godot helper

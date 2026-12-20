@@ -24,8 +24,9 @@
                  cursor, read-only) and PASSes when nivek answers "ready" or
                  replays events; twitch_token sends the saved Twitch token to
                  https://id.twitch.tv/oauth2/validate (PASS on 200, FAIL on 401,
-                 SKIP on 401 when the saved token has expired and a refresh
-                 token is saved (the overlay refreshes it when it connects),
+                 SKIP on 401 when the saved token has expired and a non-empty
+                 refresh token is saved (decrypted in process, never printed
+                 or sent; the overlay refreshes it when it connects),
                  SKIP with no saved sign-in; never refreshed, no chat or Helix
                  call). Off by default. Run it with the overlay closed: nivek
                  keeps one relay connection per streamer, so a running overlay

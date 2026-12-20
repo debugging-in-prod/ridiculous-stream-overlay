@@ -51,8 +51,12 @@ extends SceneTree
 ##                 GET /oauth2/validate with "Authorization: OAuth <token>".
 ##                 200 = PASS (login, time left and the scope count only),
 ##                 401 = FAIL, except SKIP when the saved expiry has passed and
-##                 the section has a refresh token (normal after a few hours:
-##                 the overlay refreshes it when it connects); no saved sign-in
+##                 the section's refresh token decrypts (in process, the same
+##                 way) to a non-empty value (normal after a few hours: the
+##                 overlay refreshes it when it connects). Twitcher always
+##                 writes the refresh_token key, as an encrypted "" when there
+##                 is none (implicit flow), so presence of the key is not
+##                 enough; an empty or undecryptable one = FAIL. No saved sign-in
 ##                 = SKIP. Never refreshes the token, never calls a chat or
 ##                 Helix endpoint.
 ##
@@ -383,8 +387,17 @@ func _check_twitch() -> void:
 		return
 	if status == 401:
 		var expired := expire_date > 0 and expire_date <= int(Time.get_unix_time_from_system())
-		# Presence only: the refresh token is never decrypted or sent.
-		var has_refresh := str(auth.get_value(section, "refresh_token", "")) != ""
+		# Twitcher always writes refresh_token (OAuthToken._persist_tokens),
+		# also with no refresh token (implicit flow): "" encrypts to one
+		# padded block, so the stored value is never empty. Decrypt it in
+		# process and look only at whether the result is empty; it is never
+		# printed, logged or sent, and cleared right away. A value that can't
+		# be decrypted counts as no refresh token (FAIL).
+		var has_refresh := false
+		if expired:
+			var refresh := _decrypt(str(auth.get_value(section, "refresh_token", "")), str(keys.get_value(KEY_SECTION, KEY_NAME, "")))
+			has_refresh = not refresh.is_empty()
+			refresh = ""
 		if expired and has_refresh:
 			_out("SKIP", NAME, "saved access token expired; the overlay refreshes it when it connects (not checked here, never refreshed)")
 		elif expired:

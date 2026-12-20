@@ -151,7 +151,9 @@ device token to the nivek relay the way the overlay does and passes when the
 relay accepts it; `twitch_token` asks Twitch (`id.twitch.tv/oauth2/validate`)
 whether your saved sign-in is still valid and shows the login, the time left
 and the number of scopes (an expired access token with a saved refresh token is
-a SKIP: normal after a few hours, the overlay refreshes it when it connects).
+a SKIP: normal after a few hours, the overlay refreshes it when it connects;
+an expired one with no refresh token, as an implicit-flow sign-in has, is a
+FAIL).
 The token is never printed, never refreshed, and no chat message is sent.
 **Close the overlay first**: the relay keeps one connection per streamer, so
 the check disconnects a running overlay. It reconnects on its own and gets the
