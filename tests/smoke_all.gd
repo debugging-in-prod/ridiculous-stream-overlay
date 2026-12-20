@@ -737,6 +737,8 @@ func _run() -> void:
 	# Candidates at a late handover: several same-key backlog entries, a link
 	# removed before ready, reconnects (Jelly's hold on a20641e).
 	await _test_relay_audience_history_candidates()
+	# Follows keyed by followed_at: two follows by one user never pair.
+	await _test_relay_audience_follow_key()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
@@ -4139,7 +4141,7 @@ func _test_relay_subscriptions_frame() -> void:
 ##   +1), the relay's late copy dropped as a duplicate; shown once, not lost
 ##   (more in relay_audience_handover).
 ## - keys: Twitcher's and the relay's copies give the same key
-##   (follow:<id>, subscribe:<id>:<tier>:gift/self, raid:<from id>); login /
+##   (follow:<id>:<followed_at>, subscribe:<id>:<tier>:gift/self, raid:<from id>); login /
 ##   name fallback; "" for another kind or nobody named.
 func _test_relay_audience_cross_dedupe() -> void:
 	_begin()
@@ -4271,7 +4273,7 @@ func _test_relay_audience_cross_dedupe() -> void:
 	# --- keys: same for both payload shapes ---
 	var key_bad: Array[String] = []
 	var key_cases := [
-		["follow", "channel.follow", bodies["follow"][1], "follow:%s" % uid],
+		["follow", "channel.follow", bodies["follow"][1], "follow:%s:2026-12-19T11:59:58Z" % uid],
 		["subscribe", "channel.subscribe", gift, "subscribe:%s:1000:gift" % uid],
 		["subscribe", "channel.subscribe", {"user_id": uid, "user_login": SMOKE_USER, "tier": "2000", "is_gift": false},
 			"subscribe:%s:2000:self" % uid],
@@ -5282,6 +5284,135 @@ func _test_relay_audience_history_candidates() -> void:
 	s.event_alerts_enabled = saved_alerts
 	_report("relay_audience_history_candidates", bad.is_empty(),
 		"%d cases bad=[%s]" % [cases.size(), ",".join(bad)])
+
+
+## Follows keyed by followed_at (PR #95; RSMain.audience_dedupe_key): F1 and
+## F2 are two follows by the smoke user (unfollow, follow again) with
+## different followed_at, so their copies never pair; Twitcher's and the
+## relay's copies of one follow carry the same followed_at and do. Same setup
+## as relay_audience_history_restore. Follows aren't counted in the summary,
+## so the count is the events passed on (RS.audience_followed) and the summary
+## must not move. With the old key (follow:<user>) the late Twitcher F1 pairs
+## with the relay's F2 and is dropped, and Twitcher's F2 is shown again:
+## passed on F2, F2 instead of F2, F1.
+## - late_twitch_backlog_after_live_relay: the relay's F1 replayed (history
+##   entry), ready, the relay's live F2 (shown), Twitcher's late F1 (shown
+##   through F1's entry), Twitcher's F2 (dropped against the relay's): 2.
+## - reconnect: as above up to the relay's live F2, then the relay closes and
+##   reconnects (Twitcher owns follows), Twitcher's late F1 (shown as owner),
+##   Twitcher's F2 (dropped against the relay's), ready (Twitcher's F1 pairs
+##   with F1's entry): 2.
+## - same_follow: the relay owns follows, its live F1, then Twitcher's F1
+##   (same followed_at, so the same key): 1, the two copies paired off.
+## - keys: different followed_at -> different keys; empty, blank or missing
+##   followed_at -> follow:<user> (no runtime error on a missing field).
+func _test_relay_audience_follow_key() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var saved_names: bool = s.names_on_screen_enabled
+	var saved_alerts: bool = s.event_alerts_enabled
+	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
+	var saved_relay := _goal_relay_save()
+	s.names_on_screen_enabled = false
+	s.event_alerts_enabled = false
+	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	var uid := str(SMOKE_USER_ID)
+	var f1 := {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "followed_at": "2026-12-19T11:59:50Z"}
+	var f2 := f1.merged({"followed_at": "2026-12-19T11:59:58Z"}, true)
+	var got: Array[RSTwitchEventData] = []
+	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
+	RS.audience_followed.connect(grab)
+	# followed_at of every follow passed on, in order.
+	var passed := func() -> Array:
+		var out := []
+		for d: RSTwitchEventData in got:
+			out.append(d.followed_at)
+		return out
+	var bad: Array[String] = []
+
+	# --- late_twitch_backlog_after_live_relay, then the reconnect variant ---
+	for variant: String in ["late_twitch_backlog_after_live_relay", "reconnect"]:
+		RS.clear_audience_dedupe()
+		relay._reset_connection_state()
+		got.clear()
+		var alerted0: int = c.audience_alerted
+		var skipped0: int = c.audience_skipped
+		var counts0: Array = _audience_counts()
+		_relay_frame("follow", f1, _slots_time(-2), "smoke-fk-%s-f1-replayed" % variant) # F1, backlog
+		_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0))
+		_relay_frame("follow", f2, _slots_time(0), "smoke-fk-%s-f2-live" % variant) # the relay's live F2
+		var f2_shown: bool = passed.call() == [f2.followed_at]
+		if variant == "reconnect":
+			relay._on_closed()
+			relay._reset_connection_state() # reconnected, not ready yet: Twitcher owns follows
+		_eventsub("channel.follow", f1) # Twitcher's late F1
+		_eventsub("channel.follow", f2) # Twitcher's F2
+		if variant == "reconnect":
+			_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0)) # Twitcher's F1 pairs with F1's entry
+		await _physics_frames(2)
+		var two: bool = passed.call() == [f2.followed_at, f1.followed_at] and c.audience_alerted == alerted0 + 2 \
+			and c.audience_skipped == skipped0 and _audience_counts() == counts0
+		# Left: only Twitcher's F1, shown through F1's entry (the relay's F2 and
+		# Twitcher's F2 paired off).
+		var left_ok: bool = RS._audience_recent.size() == 1 and RS._audience_recent[0].has("via_history")
+		if not (f2_shown and two and left_ok):
+			bad.append("%s(f2_shown=%s two=%s left=%s passed=%s alerts=%d)" % [
+				variant, f2_shown, two, left_ok, passed.call(), c.audience_alerted - alerted0])
+
+	# --- same_follow: both copies of one follow -> once ---
+	RS.clear_audience_dedupe()
+	relay._reset_connection_state()
+	_relay_ready(SMOKE_ALL_SUB_TYPES, _slots_time(0))
+	got.clear()
+	var alerted_s0: int = c.audience_alerted
+	var counts_s0: Array = _audience_counts()
+	_relay_frame("follow", f1, _slots_time(0), "smoke-fk-same-live")
+	_eventsub("channel.follow", f1)
+	await _physics_frames(2)
+	var same_key: bool = RSMain.audience_dedupe_key("follow", RSTwitchEventData.create_from_event_body("channel.follow", f1)) \
+		== RSMain.audience_dedupe_key("follow",
+			RSTwitchEventData.create_from_event_body("channel.follow", RSNivekRelay.audience_event_body("follow", f1)))
+	var same_ok: bool = same_key and passed.call() == [f1.followed_at] and c.audience_alerted == alerted_s0 + 1 \
+		and _audience_counts() == counts_s0 and RS._audience_recent.is_empty() # paired off, nothing left
+	if not same_ok:
+		bad.append("same_follow(same_key=%s passed=%s alerts=%d)" % [same_key, passed.call(), c.audience_alerted - alerted_s0])
+
+	# --- keys ---
+	var key_of := func(body: Dictionary) -> String:
+		return RSMain.audience_dedupe_key("follow", RSTwitchEventData.create_from_event_body("channel.follow", body))
+	var no_at := f1.duplicate()
+	no_at.erase("followed_at")
+	var key_cases := [
+		[f1, "follow:%s:2026-12-19T11:59:50Z" % uid],
+		[f2, "follow:%s:2026-12-19T11:59:58Z" % uid],
+		[f1.merged({"followed_at": " 2026-12-19T11:59:50Z "}, true), "follow:%s:2026-12-19T11:59:50Z" % uid],
+		[f1.merged({"followed_at": ""}, true), "follow:%s" % uid],
+		[f1.merged({"followed_at": "   "}, true), "follow:%s" % uid],
+		[no_at, "follow:%s" % uid],
+	]
+	for kc: Array in key_cases:
+		var k: String = key_of.call(kc[0])
+		if k != kc[1]:
+			bad.append("key(%s=%s)" % [kc[1], k])
+	var relay_empty: String = RSMain.audience_dedupe_key("follow",
+		RSTwitchEventData.create_from_event_body("channel.follow", RSNivekRelay.audience_event_body("follow", no_at)))
+	if relay_empty != "follow:%s" % uid:
+		bad.append("key(relay_missing=%s)" % relay_empty)
+
+	RS.audience_followed.disconnect(grab)
+	RS.clear_audience_dedupe()
+	_goal_relay_restore(saved_relay)
+	relay._newest_ts = -1.0
+	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
+	s.names_on_screen_enabled = saved_names
+	s.event_alerts_enabled = saved_alerts
+	_report("relay_audience_follow_key", bad.is_empty(),
+		"late_twitch_backlog_after_live_relay reconnect same_follow keys bad=[%s]" % ",".join(bad))
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).

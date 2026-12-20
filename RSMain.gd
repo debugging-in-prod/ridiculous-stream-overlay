@@ -950,11 +950,16 @@ func _pair_audience_history_on_handover(kind: String) -> void:
 ## The key under which the Twitcher and relay copies of one follow / sub / raid
 ## match (both are built by RSTwitchEventData.create_from_event_body from the
 ## same Twitch fields, audience_event_body on the relay side):
-## follow:<user>, subscribe:<user>:<tier>:<is_gift> (user = the recipient for a
-## gifted sub; channel.subscribe has no gifter), raid:<from broadcaster>. The
-## user is the numeric id when set, else the login, else the display name,
-## lowercased and stripped. "" (never deduped) for another kind or when no
-## user is named. Static for the smoke test.
+## follow:<user>:<followed_at>, subscribe:<user>:<tier>:<is_gift> (user = the
+## recipient for a gifted sub; channel.subscribe has no gifter),
+## raid:<from broadcaster>. followed_at is Twitch's own timestamp of the follow,
+## passed through verbatim as a string by Twitcher and by nivek (live and
+## replayed), so both copies of one follow carry the same value while two
+## follows by the same user (unfollow, follow again) get different keys; a
+## follow without it falls back to follow:<user>. The user is the numeric id
+## when set, else the login, else the display name, lowercased and stripped.
+## "" (never deduped) for another kind or when no user is named. Static for
+## the smoke test.
 static func audience_dedupe_key(kind: String, data: RSTwitchEventData) -> String:
 	if data == null:
 		return ""
@@ -971,6 +976,10 @@ static func audience_dedupe_key(kind: String, data: RSTwitchEventData) -> String
 		return ""
 	if kind == "subscribe":
 		return "subscribe:%s:%d:%s" % [who, data.tier, "gift" if data.is_gift else "self"]
+	if kind == "follow":
+		var followed_at := data.followed_at.strip_edges()
+		if not followed_at.is_empty():
+			return "follow:%s:%s" % [who, followed_at]
 	return "%s:%s" % [kind, who]
 
 

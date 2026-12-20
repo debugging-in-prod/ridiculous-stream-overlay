@@ -113,7 +113,7 @@ static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchE
 	if body.get("created_at") is String: data.created_at = body.created_at
 	match _type:
 		"channel.follow":
-			data.followed_at = body.followed_at
+			if body.get("followed_at") is String: data.followed_at = body.followed_at
 		"channel.channel_points_custom_reward_redemption.add":
 			# The raw Twitch body (RSTwitcher), or the same shape rebuilt from
 			# the nivek relay's flat payload (RSNivekRelay.redemption_event_body).

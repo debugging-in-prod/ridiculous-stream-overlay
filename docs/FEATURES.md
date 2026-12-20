@@ -269,7 +269,9 @@ first, then Twitcher's copy after a revocation). The router's cross-source
 dedupe (`RSMain._route_audience`, `audience_dedupe_key`) catches that: each
 copy pairs with at most one not-yet-paired copy of the same event from the
 **other** source seen in the last 60 s (`AUDIENCE_DEDUPE_WINDOW_MS`, at most
-512 remembered), keyed `follow:<user>`, `subscribe:<user>:<tier>:gift|self`
+512 remembered), keyed `follow:<user>:<followed_at>` (Twitch's timestamp,
+passed through verbatim by both sources; `follow:<user>` without it),
+`subscribe:<user>:<tier>:gift|self`
 (the recipient for a gifted sub) or `raid:<from broadcaster>` (user = id, else
 login, else display name). If the paired copy was delivered, this one is
 dropped before the consumers (`RSMain.audience_cross_dupes`), so neither the
