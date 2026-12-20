@@ -778,11 +778,28 @@ data.
   relay as owner (Twitcher's copies then dropped) and from Twitcher as owner.
   Two Twitcher gifts, then the relay takes over and sends three: two pair off,
   the third fires (3 alerts, 3 subs). Twitcher's follow dropped while the
-  relay owned follows, a revocation, then the relay's late copy: shown once
-  (`audience_cross_rescued`), not lost. `audience_dedupe_key` gives the same key
-  for both payload shapes, with login / name fallback. `_begin()` clears the
-  dedupe memory (`RS.clear_audience_dedupe`) so no check pairs with an
-  earlier one's events.
+  relay owned follows, then a revocation: Twitcher's copy shown at once
+  (`audience_handed_over`), the relay's late copy dropped; shown once, not
+  lost. `audience_dedupe_key` gives the same key for both payload shapes, with
+  login / name fallback. `_begin()` clears the dedupe memory
+  (`RS.clear_audience_dedupe`) so no check pairs with an earlier one's events.
+- `relay_audience_handover`: ownership handover (`RSMain._sync_audience_owners`,
+  `_hand_over_audience`). a) Twitcher's sub dropped while the relay owned subs,
+  then the relay closes: Twitcher's own copy (not replayed, no relay id) is
+  alerted and counted once at once; the relay's replayed copy in the pre-ready
+  backlog after the reconnect is dropped and uses up the entry. With no status
+  signal (reset only) the replayed copy's arrival hands the follow over first:
+  shown once, nothing refused by `RSCustom`. With the handover skipped on
+  purpose, the replayed copy rescues the stored Twitcher copy
+  (`audience_cross_rescued`): alerted, not refused, counted once. b)
+  Twitcher's sub and follow dropped while the relay owned them, then a
+  `subscriptions` frame revokes both and the relay never sends its copies:
+  both shown at once, the sub counted once; enabling and revoking again shows
+  nothing more, and the relay's late live copies are dropped. c) A pre-ready
+  replayed relay sub that pairs with nothing is not remembered; a new live sub
+  with the same key (Twitcher first or relay first while the relay owns, or
+  Twitcher as owner before ready and the relay's copy after) is shown and
+  counted once.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary
