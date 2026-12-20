@@ -3643,13 +3643,15 @@ func _test_relay_audience() -> void:
 	var f_ok: bool = dup_ok and ledger_ok and restart_ok and old_ledger_ok and no_id_ok and summary_saved and summary_old
 
 	# --- g) malformed payloads ---
+	# Every g) frame uses now_t: f) left the relay's newest ts at now_t, and a
+	# fixed older ts would make the typed frames stale (skipped, not alerted).
 	clear_got.call()
 	var invalid0: int = relay.audience_invalid
 	var counts_f: Array = _audience_counts()
 	var alerted_g0: int = c.audience_alerted
 	var bad_frames := [
 		["follow", "text"], ["subscribe", [1, 2]], ["raid", null],
-		["follow", {"user_id": uid, "followed_at": ts}],
+		["follow", {"user_id": uid, "followed_at": now_t}],
 		["subscribe", {"user_login": "", "user_name": "  ", "tier": "1000"}],
 		["resub", {"user_login": null, "user_name": {"a": 1}, "message": "hi"}],
 		["raid", {"from_broadcaster_user_id": uid, "viewers": 5}],
@@ -3660,7 +3662,7 @@ func _test_relay_audience() -> void:
 	for bf: Array in bad_frames:
 		_seq += 1
 		last_g = _seq
-		relay._on_message(JSON.stringify({"type": "event", "event": {"seq": _seq, "kind": bf[0], "data": bf[1], "ts": ts}}).to_utf8_buffer())
+		relay._on_message(JSON.stringify({"type": "event", "event": {"seq": _seq, "kind": bf[0], "data": bf[1], "ts": now_t}}).to_utf8_buffer())
 	var emitted_none := true
 	for sig_name: String in got:
 		if not (got[sig_name] as Array).is_empty():
@@ -3669,10 +3671,10 @@ func _test_relay_audience() -> void:
 		and relay._last_seq == last_g
 	# Wrongly typed fields with a name: safe defaults, still emitted.
 	_relay_frame("subscribe", {"user_id": "not-a-number", "user_login": SMOKE_USER, "user_name": null,
-		"tier": "abc", "is_gift": "true"}, ts)
+		"tier": "abc", "is_gift": "true"}, now_t)
 	_relay_frame("raid", {"from_broadcaster_user_id": 12.5, "from_broadcaster_user_login": "", "from_broadcaster_user_name": "R",
-		"viewers": "12"}, ts)
-	var seq_typed := _relay_frame("follow", {"user_id": SMOKE_USER_ID, "user_login": SMOKE_USER, "followed_at": true}, ts)
+		"viewers": "12"}, now_t)
+	var seq_typed := _relay_frame("follow", {"user_id": SMOKE_USER_ID, "user_login": SMOKE_USER, "followed_at": true}, now_t)
 	await _physics_frames(2)
 	var typed_ok: bool = (got["subscribed"] as Array).size() == 1 and (got["raided"] as Array).size() == 1 \
 		and (got["followed"] as Array).size() == 1
@@ -3688,8 +3690,10 @@ func _test_relay_audience() -> void:
 		and not RSNivekRelay.audience_event_body("sub_gift", {"is_anonymous": true, "total": 1}).has("cumulative_total") \
 		and not RSNivekRelay.audience_event_body("resub", {"user_login": "x", "streak_months": 0}).has("streak_months")
 	# The typed subscribe / raid are counted for user 0 (unknown), not the smoke user.
-	var g_ok: bool = invalid_ok and typed_ok and body_ok and relay._last_seq == seq_typed \
-		and _audience_counts() == counts_f and c.audience_alerted == alerted_g0 + 3
+	var cursor_g: bool = relay._last_seq == seq_typed
+	var counted_g: bool = _audience_counts() == counts_f
+	var alerted_g: bool = c.audience_alerted == alerted_g0 + 3
+	var g_ok: bool = invalid_ok and typed_ok and body_ok and cursor_g and counted_g and alerted_g
 
 	# --- h) relay off again: back on twitcher ---
 	s.nivek_device_token = saved_token
@@ -3702,9 +3706,10 @@ func _test_relay_audience() -> void:
 	_eventsub("channel.raid", raid_p)
 	await _physics_frames(2)
 	var fallback: bool = c.audience_alerted == alerted_h0 + 2 and _audience_counts()[1] == counts_h[1] + 1
-	# A relay frame now reaches nobody (relay not the source).
+	# A relay frame now reaches nobody (relay not the source). Live ts, so
+	# it is not just skipped as stale.
 	var alerted_h1: int = c.audience_alerted
-	_relay_frame("follow", follow_p, ts, "smoke-aud-after-off")
+	_relay_frame("follow", follow_p, _slots_time(0), "smoke-aud-after-off")
 	await _physics_frames(1)
 	fallback = fallback and c.audience_alerted == alerted_h1
 
@@ -3716,11 +3721,11 @@ func _test_relay_audience() -> void:
 	s.event_alerts_enabled = saved_alerts
 	var ok: bool = off_ok and on_ok and b_ok and no_double and d_ok and e_ok and f_ok and g_ok and restored and fallback
 	_report("relay_audience", ok,
-		"source_off=twitcher:%s source_on=relay+rebound:%s parity=%s(%s) fields=%s alerted=%s counted=%s no_double_fire=%s gifts(sub_gift=%s recipients=%s resub=%s counted_once=%s) replay_skipped(cursor=%s skipped=%s counted_once=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id=%s summary_saved=%s summary_old=%s) malformed(invalid=%s typed=%s body=%s) restored=%s twitch_fallback=%s" % [
+		"source_off=twitcher:%s source_on=relay+rebound:%s parity=%s(%s) fields=%s alerted=%s counted=%s no_double_fire=%s gifts(sub_gift=%s recipients=%s resub=%s counted_once=%s) replay_skipped(cursor=%s skipped=%s counted_once=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id=%s summary_saved=%s summary_old=%s) malformed(invalid=%s typed=%s body=%s cursor=%s counted_unknown=%s alerted=%s) restored=%s twitch_fallback=%s" % [
 		off_ok, on_ok, parity_bad.is_empty(), ",".join(parity_bad), b_fields, alerted_b, counted_b, no_double,
 		gift_ok, recipients_ok, resub_ok, gift_counted, cursor_e, skipped_ok, counted_e, reason_ok,
 		dup_ok, ledger_ok, restart_ok, old_ledger_ok, no_id_ok, summary_saved, summary_old,
-		invalid_ok, typed_ok, body_ok, restored, fallback])
+		invalid_ok, typed_ok, body_ok, cursor_g, counted_g, alerted_g, restored, fallback])
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).
