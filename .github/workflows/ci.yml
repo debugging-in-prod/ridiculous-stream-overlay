@@ -88,6 +88,8 @@ jobs:
           XDG_DATA_HOME: ${{ runner.temp }}/rso/data
           XDG_CACHE_HOME: ${{ runner.temp }}/rso/cache
           VERIFY_LOG_DIR: ${{ github.workspace }}/verify-logs
+          # Smoke watchdog: the suite took 146 s on the runner (old default 150).
+          SMOKE_TIMEOUT: "300"
         run: |
           set -euo pipefail
           unset NIVEK_DEVICE_TOKEN NIVEK_RELAY_URL

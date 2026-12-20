@@ -26,16 +26,18 @@ var power_up_id: String
 var power_up_title: String
 var product_sku: String
 # Set by RSNivekRelay for relay events (cheer, redemption, power_up,
-# extension); empty/0 on
+# extension, follow); empty/0 on
 # the direct-Twitch path. relay_event_id is nivek's envelope `id`: for power_up
 # (and cheer) the Twitch EventSub message id, for extension the Bits
 # transaction id. One purchase = one id, so paid handlers dedupe on it
-# (RSCustom.paid_seen; redemptions: RSCustom.redemption_seen). relay_seq is the
+# (RSCustom.paid_seen; redemptions: RSCustom.redemption_seen; follow alerts:
+# RSCustom.follow_seen). relay_seq is the
 # per-broadcaster relay log seq.
 var relay_event_id: String
 var relay_seq: int
 # Also set by RSNivekRelay, for live-only effects (RSCustom.turn_stream_off_stale_reason,
-# RSCustom.redemption_stale_reason for channel-point reward effects):
+# RSCustom.redemption_stale_reason for channel-point reward effects,
+# RSCustom.follow_stale_reason for follow alerts):
 # relay_replay is true when the event came with the replayed backlog (before
 # "ready", e.g. after a reconnect) or nivek flagged it replay/backfill;
 # relay_ts is the unix time of its server timestamp `ts` and relay_newest_ts the
@@ -101,7 +103,7 @@ static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchE
 	if body.get("created_at") is String: data.created_at = body.created_at
 	match _type:
 		"channel.follow":
-			data.followed_at = body.followed_at
+			if body.get("followed_at") is String: data.followed_at = body.followed_at
 		"channel.channel_points_custom_reward_redemption.add":
 			# The raw Twitch body (RSTwitcher), or the same shape rebuilt from
 			# the nivek relay's flat payload (RSNivekRelay.redemption_event_body).

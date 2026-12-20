@@ -330,12 +330,14 @@ func _activate_overlay() -> void:
 
 # Everything that receives events or opens a connection, started once when the
 # user starts the overlay (never at launch). Same order as the old boot path:
-# Twitch, then the relay before the cheer and redemption consumers (custom,
-# summary_mng) bind, so cheer_source() / redemption_source() resolve to it when
-# it is configured.
+# Twitch, then the relay before the cheer, redemption and follow consumers
+# (custom, summary_mng) bind, so cheer_source() / redemption_source() resolve
+# to it when it is configured. Follows go through the follow router (wired
+# here, before RSCustom binds to RS.followed).
 func _start_sources() -> void:
 	twitcher.start()
 	nivek_relay.start()
+	_wire_follow_router()
 	custom.start()
 	slots.start()
 	roulette.start()
@@ -499,6 +501,238 @@ func redemption_source() -> Object:
 	if nivek_relay and nivek_relay.is_enabled():
 		return nivek_relay
 	return twitcher
+
+
+## Follows: the nivek relay when it owns them right now, otherwise Twitcher.
+## The relay owns follows only while it is configured, connected and caught up
+## ("ready"), and nivek's latest enabled_subscription_types (ready frame, or a
+## live `subscriptions` frame that added or revoked types) lists
+## channel.follow (RSNivekRelay.handles_follows). An older nivek without the
+## field, a scope nivek lacks (403 on subscription creation), the relay down,
+## or before ready: Twitcher. Subs, gift subs, resubs and raids always come
+## from Twitcher (RSTwitcher.subscribed / raided; the relay skips its copies).
+func follow_source() -> Object:
+	if nivek_relay != null and nivek_relay.handles_follows():
+		return nivek_relay
+	return twitcher
+
+
+## Follows from whichever source owns them when the event arrives
+## (follow_source()), each follow once. RSCustom binds here, never to
+## RSTwitcher.followed or RSNivekRelay.followed directly. Both sources stay
+## wired (_wire_follow_router) and the other source's copy is dropped
+## (follow_dropped), so the relay coming up or going down mid-stream needs no
+## rebind. Around an ownership switch both sources can deliver the same
+## follow; _route_follow pairs the two copies (follow_dedupe_key) so it is
+## shown once and not lost.
+signal followed(data: RSTwitchEventData)
+
+## Follows passed on, per source of the copy passed on (read by the smoke test).
+var follow_routed := {"twitch": 0, "relay": 0}
+## Follows dropped because the other source owned follows, per source.
+var follow_dropped := {"twitch": 0, "relay": 0}
+## Follows dropped because the other source already passed the same follow on
+## (cross-source dedupe), per source of the copy that was dropped.
+var follow_cross_dupes := {"twitch": 0, "relay": 0}
+## Follows passed on from the non-owner because the other source's copy of the
+## same follow had been dropped and never passed on (the relay's replayed
+## backlog, or ownership moved without a handover), per source of the copy
+## passed on.
+var follow_rescued := {"twitch": 0, "relay": 0}
+## Copies dropped while the other source owned follows, passed on when follows
+## moved to their source (_hand_over_follows), per source.
+var follow_handed_over := {"twitch": 0, "relay": 0}
+
+## How long one source's copy of a follow can pair with the other source's
+## copy. nivek flushes what arrived during the replay right after "ready", and
+## Twitcher's copy of the same follow is seconds apart, so 60 s is ample.
+const FOLLOW_DEDUPE_WINDOW_MS := 60_000
+## Cap on remembered follows (a follow-bot wave): oldest dropped first.
+const FOLLOW_DEDUPE_MAX := 512
+# Recent follows not yet paired with the other source's copy, oldest first:
+# {key: String, src: "twitch" / "relay", t: int (ticks ms, arrival),
+# delivered: bool (passed on, or false: dropped), data: RSTwitchEventData,
+# backlog: bool (a replayed relay copy: never handed over)}.
+var _follow_recent: Array[Dictionary] = []
+# The owner ("twitch" / "relay") of follows as the router last saw it
+# (_sync_follow_owner); "" before the first look. A change hands follows over.
+var _follow_owner_seen := ""
+
+
+# Connects both sources' followed to the router, once (idempotent). Called
+# from _start_sources, never at launch.
+func _wire_follow_router() -> void:
+	if twitcher != null and not twitcher.followed.is_connected(_on_twitch_followed):
+		twitcher.followed.connect(_on_twitch_followed)
+	if nivek_relay != null:
+		if not nivek_relay.followed.is_connected(_on_relay_followed):
+			nivek_relay.followed.connect(_on_relay_followed)
+		# Ownership moves when the relay connects, closes, gets ready or a
+		# `subscriptions` frame changes the set: hand follows over right then
+		# (_route_follow also checks before every follow, for a change that
+		# came without a signal, e.g. the device token cleared in settings).
+		if not nivek_relay.status_changed.is_connected(_sync_follow_owner):
+			nivek_relay.status_changed.connect(_sync_follow_owner)
+		if not nivek_relay.enabled_subscription_types_changed.is_connected(_on_relay_subscription_types_changed):
+			nivek_relay.enabled_subscription_types_changed.connect(_on_relay_subscription_types_changed)
+	_sync_follow_owner()
+
+
+func _on_relay_subscription_types_changed(_types: PackedStringArray) -> void:
+	_sync_follow_owner()
+
+
+func _on_twitch_followed(data: RSTwitchEventData) -> void:
+	_route_follow(data, twitcher)
+
+
+func _on_relay_followed(data: RSTwitchEventData) -> void:
+	_route_follow(data, nivek_relay)
+
+
+# Passes `data` on only when `source` owns follows right now and the other
+# source has not already passed the same follow on. Debug log only (a
+# follow-bot wave would flood info), no names.
+#
+# Cross-source dedupe (Twitcher copies carry no relay_event_id, so the id
+# dedupe in RSCustom can't see them): every copy pairs with the oldest
+# unpaired copy of the same follow (follow_dedupe_key: user and Twitch's
+# followed_at, so two follows never share a key) from the OTHER source seen in
+# the last FOLLOW_DEDUPE_WINDOW_MS, and that entry is used up:
+# - The paired copy was passed on: this one is dropped (follow_cross_dupes).
+# - It was dropped and never passed on (the other source was not the owner,
+#   or it was the relay's replayed backlog, which arrives before "ready" while
+#   Twitcher owns follows): this one is passed on, owner or not, so a follow
+#   both sources saw is never lost. Passed on as non-owner it counts as
+#   follow_rescued (Twitcher's copy after ready pairing with the relay's
+#   backlog copy, or ownership moved without a handover), and a relay copy is
+#   swapped for Twitcher's (a relay copy may be replayed or stale, which
+#   RSCustom refuses to alert on).
+# - No pair: the owner's copy is passed on, the other one dropped
+#   (follow_dropped); either is remembered, and a dropped one is passed on if
+#   follows move to its source inside the window and the other source never
+#   delivered it (_hand_over_follows).
+func _route_follow(data: RSTwitchEventData, source: Object) -> void:
+	_sync_follow_owner()
+	var src := "relay" if source == nivek_relay else "twitch"
+	var owner: bool = follow_source() == source
+	var key := follow_dedupe_key(data)
+	var paired := _take_follow_pair(key, src)
+	if paired.get("delivered", false):
+		follow_cross_dupes[src] += 1
+		_log.d("follow from %s dropped: the other source already passed it on" % src)
+		return
+	if not owner and paired.is_empty():
+		_remember_follow(key, src, data, false)
+		follow_dropped[src] += 1
+		_log.d("follow from %s dropped: follows are handled by the other source" % src)
+		return
+	if not owner:
+		if src == "relay":
+			data = paired["data"] # Twitcher's copy: never replayed or stale
+			src = "twitch"
+		follow_rescued[src] += 1
+		_log.d("follow from %s passed on: the other source's copy was dropped" % src)
+	elif paired.is_empty():
+		_remember_follow(key, src, data, true)
+	follow_routed[src] += 1
+	followed.emit(data)
+
+
+# Records who owns follows now and hands them over when the owner changed
+# since the last call. Cheap; called on the relay's status and
+# subscription-set signals and before every routed follow.
+func _sync_follow_owner() -> void:
+	var now := "relay" if follow_source() == nivek_relay else "twitch"
+	var was := _follow_owner_seen
+	_follow_owner_seen = now
+	if not was.is_empty() and was != now:
+		_hand_over_follows(now)
+
+
+# Follows just moved to `src`: passes on, once, each copy from `src` that was
+# dropped (the other source owned follows) and is still in the window
+# unpaired, i.e. the other source never delivered it. E.g. Twitcher's follow
+# dropped while the relay owned follows, then a revocation or the relay
+# closing before it sent its copy. Each stays remembered as delivered, so the
+# other source's late copy pairs with it and is dropped. The relay's replayed
+# backlog is never passed on.
+func _hand_over_follows(src: String) -> void:
+	_prune_follows()
+	var due: Array[Dictionary] = []
+	for e: Dictionary in _follow_recent:
+		if e["src"] == src and not e["delivered"] and not e["backlog"]:
+			e["delivered"] = true
+			due.append(e)
+	for e: Dictionary in due:
+		follow_handed_over[src] += 1
+		follow_routed[src] += 1
+		_log.d("follow from %s passed on: dropped while the other source owned follows, which it no longer does" % src)
+		followed.emit(e["data"])
+
+
+## The key under which the Twitcher and relay copies of one follow match (both
+## are built by RSTwitchEventData.create_from_event_body from the same Twitch
+## fields, RSNivekRelay.follow_event_body on the relay side):
+## follow:<user>:<followed_at>. followed_at is Twitch's own timestamp of the
+## follow, passed through verbatim by Twitcher and by nivek, so both copies of
+## one follow carry the same value while two follows by the same user
+## (unfollow, follow again) get different keys; a follow without it falls back
+## to follow:<user>. The user is the numeric id when set, else the login, else
+## the display name, lowercased and stripped. "" (never deduped) when no user
+## is named. Static for the smoke test.
+static func follow_dedupe_key(data: RSTwitchEventData) -> String:
+	if data == null:
+		return ""
+	var who := ""
+	if data.user_id > 0:
+		who = str(data.user_id)
+	elif not data.username.strip_edges().is_empty():
+		who = "login:" + data.username.strip_edges().to_lower()
+	elif not data.display_name.strip_edges().is_empty():
+		who = "name:" + data.display_name.strip_edges().to_lower()
+	else:
+		return ""
+	var followed_at := data.followed_at.strip_edges()
+	if followed_at.is_empty():
+		return "follow:%s" % who
+	return "follow:%s:%s" % [who, followed_at]
+
+
+## Forgets every remembered follow (cross-source dedupe). The smoke test calls
+## it between checks, standing in for the window passing.
+func clear_follow_dedupe() -> void:
+	_follow_recent.clear()
+
+
+# Drops expired entries, then removes and returns the oldest unpaired entry
+# for `key` from the source other than `src` ({} when none, or key is "").
+func _take_follow_pair(key: String, src: String) -> Dictionary:
+	_prune_follows()
+	if key.is_empty():
+		return {}
+	for i in _follow_recent.size():
+		var e: Dictionary = _follow_recent[i]
+		if e["key"] == key and e["src"] != src:
+			_follow_recent.remove_at(i)
+			return e
+	return {}
+
+
+# Drops remembered follows older than the window.
+func _prune_follows() -> void:
+	var now := Time.get_ticks_msec()
+	while not _follow_recent.is_empty() and now - int(_follow_recent[0]["t"]) > FOLLOW_DEDUPE_WINDOW_MS:
+		_follow_recent.remove_at(0)
+
+
+func _remember_follow(key: String, src: String, data: RSTwitchEventData, delivered: bool) -> void:
+	if key.is_empty():
+		return
+	_follow_recent.append({"key": key, "src": src, "t": Time.get_ticks_msec(), "delivered": delivered,
+		"data": data, "backlog": src == "relay" and data != null and data.relay_replay})
+	while _follow_recent.size() > FOLLOW_DEDUPE_MAX:
+		_follow_recent.remove_at(0)
 
 
 ## Re-points the cheer consumers at whatever cheer_source() now returns.

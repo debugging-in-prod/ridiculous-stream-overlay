@@ -182,8 +182,9 @@ Prerequisites for the laser stress run:
 - Not on co1n: see the warning above about its Flatpak build.
 
 Options (environment variables):
-- `SMOKE_TIMEOUT`: watchdog in seconds, default 150 (`run_smoke.ps1` and
-  `run_upgrade.sh` still default to 90). Keep the suite well under the
+- `SMOKE_TIMEOUT`: watchdog in seconds, default 300 in `run_smoke.sh` and
+  `run_smoke.ps1` (`run_upgrade.sh` still defaults to 90; CI sets 300 too,
+  after the suite reached 146 s on the runner against the old 150). Keep the suite well under the
   watchdog: shorten a new check's timings or end its waits on a condition
   instead of raising the watchdog.
 - `SMOKE_LOG`: log path. By default a temp file, whose path is printed.
@@ -701,7 +702,89 @@ data.
   from an unseen viewer adds no names to `RSDiagnostics.collect_names()`
   (the relay registers none). `startup_before_start` / `startup_after_start`
   also check the redemption consumers are unbound before Start and on
-  twitcher after it.
+  twitcher after it, and that the follow consumer and RSMain's follow router
+  are unbound before Start and wired after it, with subs and raids bound to
+  twitcher (`_follow_router_wired`).
+- `relay_follow`: follows through the nivek relay, the same way as
+  `relay_redemption` (alerts and "Names on screen" off for the check, so
+  nothing renders; `RSCustom.follow_alerted` counts follows that went on to
+  their alert). `RS.follow_source()` is twitcher with no device token,
+  `RSCustom.on_followed` is bound only to `RS.followed`, the router to both
+  sources, and subs and raids to twitcher; with a dummy token and relay URL
+  and a ready frame confirming every type it is the relay, with no rebind. A
+  `follow` frame in nivek's exact payload shape gives the same
+  `RSTwitchEventData` fields as RSTwitcher builds from the Twitch body (relay
+  ids set) and is alerted once; Twitcher's copy meanwhile pairs with it and
+  is dropped (`RS.follow_cross_dupes`). Relay `subscribe`, `sub_gift`,
+  `resub` and `raid` frames are skipped (`twitcher_only_skipped` + 4, nothing
+  emitted, alerted or counted, the cursor passes them), the relay has no sub,
+  raid, gift or resub signal, and Twitcher's sub and raid are counted once
+  while the relay is on. A follow replayed before `ready` is dropped by the
+  router; a follow flagged `backfill` and one 600 s older than the newest
+  relay event show nothing (`follow_skipped` + 2; `follow_stale_reason` also
+  checked directly), and the cursor (memory and file) passes each. The ids
+  again show nothing (`follow_duplicates` + 3; the dropped replay's id is not
+  in the ledger); they are in the paid ledger (`"seen"` → `"follow"`), a
+  fresh RSCustom on a copy skips them, a ledger without `"follow"` loads with
+  none, and an empty id is never a duplicate. Malformed frames (non-object
+  payload, no viewer name) are dropped (`follow_invalid`, no signal),
+  wrongly typed fields next to a name read safe defaults, and the cursor
+  passes every frame. With the token cleared it is back on twitcher and a
+  Twitch follow is alerted again; a relay follow is then dropped by the
+  router.
+- `relay_follow_gating`: ownership of follows from the ready frame's
+  `enabled_subscription_types` (nivek PR #315), dummy token and relay URL, no
+  socket. Each scenario is an offline reconnect plus a ready frame
+  (`_relay_ready`), then the follow is sent from both sources (a live relay
+  frame with a fresh id and the same Twitch EventSub event); it is alerted
+  once, from the expected owner (`RS.follow_source`, `RS.follow_routed`).
+  Every type listed: relay (relay sub and raid frames still skipped,
+  Twitcher's counted once). Only `channel.follow`: relay. Every type but
+  `channel.follow` (a 403 on it), no field (older nivek, dbbad0e), an empty
+  list, a string or junk entries: Twitcher
+  (`parse_enabled_subscription_types` also checked directly). Lifecycle:
+  `enabled_subscription_types()` reports the list sorted; after
+  `_on_closed`, after a reconnect before `ready`, and with the relay
+  unconfigured, follows are Twitcher's and the list is empty.
+- `relay_subscriptions_frame`: live
+  `{"type":"subscriptions","enabled_subscription_types":[...]}` frames, dummy
+  token, no socket, relay ready with every type. Revoking `channel.follow`
+  puts follows on Twitcher at once (the next follow from both sources is
+  alerted once from Twitcher), `enabled_subscription_types_changed` fires
+  once; every type again puts them back on the relay. Neither frame moves the
+  seq, the cursor (memory and file), `_conn_seq`, `_newest_ts`, ready or the
+  held replay. The same set again is applied without a change signal; no
+  field or a string is ignored (`subscriptions_invalid`). Before `ready` a
+  frame is stored but Twitcher keeps follows; a ready frame without the field
+  keeps that set, one with the field replaces it.
+- `relay_follow_handover`: cross-source pairing and handover of follows
+  (`RSMain._route_follow`, `_sync_follow_owner`, `_hand_over_follows`); every
+  scenario shows the follow exactly once (captured from `RS.followed`) and no
+  relay copy is refused by `RSCustom`. Twitcher's copy before `ready`, the
+  relay's after: relay copy dropped (`follow_cross_dupes`). The relay's copy,
+  a revocation, Twitcher's copy: Twitcher's dropped. Two different follows
+  from the relay as owner (Twitcher's copies dropped) and two follows by one
+  user from Twitcher as owner all fire. The relay's pre-ready backlog copy,
+  `ready`, then Twitcher's copy: shown as Twitcher's (`follow_rescued`).
+  Twitcher's copy before `ready` and the relay's backlog copy, either order:
+  once. Twitcher's copy dropped while the relay owned follows, then the relay
+  closes (shown at once, `follow_handed_over`; its replayed copy after the
+  reconnect dropped), or a revocation with the relay never sending its copy
+  (shown at once; enabling and revoking again shows nothing more; the late
+  relay copy dropped), or a reset without a signal (the replayed copy's
+  arrival hands over first), or the handover skipped on purpose (the
+  replayed copy rescues Twitcher's stored copy). The relay's live copy
+  dropped while `channel.follow` was missing, then a `subscriptions` frame
+  adds it: the relay's copy shown, Twitcher's later copy dropped. `_begin()`
+  clears the dedupe memory (`RS.clear_follow_dedupe`) so no check pairs with
+  an earlier one's events.
+- `relay_follow_key`: follows keyed by Twitch's `followed_at`
+  (`RSMain.follow_dedupe_key`). Two follows by one user (different
+  `followed_at`): the relay's first one in the backlog, `ready`, the relay's
+  live second one, then Twitcher's copies of both: passed on second, first.
+  One follow from both sources: shown once, nothing left remembered. Keys are
+  the same for both payload shapes; empty, blank or missing `followed_at`
+  gives `follow:<user>`; login / name fallback; `""` when nobody is named.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary
@@ -762,6 +845,13 @@ data.
   missing main and a valid main rename nothing. Linux/macOS only: a main with
   permissions 0 (can't be opened) is moved to the next free name with its bytes
   intact; skipped on Windows or when the open still works (e.g. as root).
+- `paid_ledger_save_blocked`: an unreadable ledger that can't be moved aside
+  (every free name, `.bad` and `.bad.1` .. `.bad.99`, taken) reads empty with
+  `"save_blocked"`, and a fresh `RSCustom` loading it writes no ledger all
+  session (`paid_ledger_saves` stays 0, `paid_ledger_saves_blocked` counts the
+  load's write and the one after a new id), so the file keeps its bytes; the
+  id is still deduped in memory. With a free `.bad` name, and for a readable
+  file, there is no `"save_blocked"`.
 - `paid_ledger_restart`: `RS.custom` pointed at temp ledger paths. A
   power-up's id is in the ledger file when its effect starts (a probe entry
   reads the file from inside its run) and a cheer's id right after

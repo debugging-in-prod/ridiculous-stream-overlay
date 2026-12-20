@@ -4,8 +4,9 @@ extends RefCounted
 ## runs exactly once (RSCustom owns it, see RSCustom._save_paid_ledger /
 ## _load_paid_ledger):
 ## - seen: the paid relay event ids already handled (RSCustom.paid_seen and
-##   cheer_seen), and the relay channel-point redemption ids
-##   (RSCustom.redemption_seen). They are written BEFORE the effect runs, so an event nivek
+##   cheer_seen), the relay channel-point redemption ids
+##   (RSCustom.redemption_seen) and the relay follow ids
+##   (RSCustom.follow_seen). They are written BEFORE the effect runs, so an event nivek
 ##   re-delivers after a crash (the relay cursor is persisted after the event is
 ##   handled) is skipped as a duplicate instead of running a second time.
 ## - pending: paid triggers waiting in RSCustom.jumpscare_queue (or sitting out
@@ -21,17 +22,22 @@ extends RefCounted
 ## corrupt main file (it exists but can't be opened or parsed, and no complete
 ## tmp was used) is first renamed to a free name, paid_effects.json.bad (or
 ## .bad.1, .bad.2, ... if that exists), so the next save doesn't write over the
-## saved seen ids and waiting scares (preserve_bad_file).
+## saved seen ids and waiting scares (preserve_bad_file). If it can't be moved
+## (no free name, or the rename fails), read_file adds "save_blocked": true to
+## what it returns and RSCustom writes no ledger for the rest of the session,
+## so the file (and the ids in it) stays as it is.
 ##
 ## Format (version 1):
 ##   {"version": 1,
 ##    "seen": {"paid": ["power_up:<id>", ...], "cheer": ["cheer:<id>", ...],
-##             "redemption": ["redemption:<id>", ...]},
+##             "redemption": ["redemption:<id>", ...],
+##             "follow": ["follow:<id>", ...]},
 ##    "pending": [{"table": "power_up" | "extension", "key": "<entry key>",
 ##                 "event": RSTwitchEventData.to_persist_dict()}, ...]}
 ## Unknown keys are ignored, so a later version can add fields. "redemption"
-## was added later without a version change: an older file without it reads as
-## none, and an older build reading a newer file ignores it.
+## and "follow" were added later without a version change: an older file
+## without them reads as none, and an older build reading a newer file ignores
+## them.
 
 static var _log: TwitchLogger = TwitchLogger.new(&"RSPaidLedger")
 
@@ -47,14 +53,16 @@ const BAD_MAX_INDEX := 99
 
 ## An empty ledger in the normalised shape read_file returns.
 static func empty() -> Dictionary:
-	return {"version": VERSION, "seen": {"paid": [], "cheer": [], "redemption": []}, "pending": []}
+	return {"version": VERSION, "seen": {"paid": [], "cheer": [], "redemption": [], "follow": []}, "pending": []}
 
 
 ## The ledger stored in `path`, normalised (see empty()). A complete tmp file
 ## (it parses as a JSON object) wins over the main file: it is the newest write
 ## whose rename never happened (crash, or a failed rename on Windows). Missing,
 ## unreadable or corrupt files read as empty; an unreadable or corrupt main file
-## is moved aside first (preserve_bad_file), a missing one is not. Static and
+## is moved aside first (preserve_bad_file), a missing one is not. If it could
+## not be moved aside, the empty ledger returned also has "save_blocked": true
+## (never written to disk): the caller must not save over the file. Static and
 ## path-driven so the smoke test can use temp paths.
 static func read_file(path: String, tmp_path: String) -> Dictionary:
 	var tmp: Variant = _parse(tmp_path)
@@ -67,11 +75,14 @@ static func read_file(path: String, tmp_path: String) -> Dictionary:
 	if main == null:
 		var kept := preserve_bad_file(path)
 		var where := ("kept it as %s" % kept) if not kept.is_empty() \
-			else "could not move it aside, the next save will replace it"
+			else "could not move it aside, so it is not saved over this session"
 		var msg := "paid ledger: %s is unreadable or corrupt, starting empty; %s" % [path, where]
 		_log.w(msg)
 		push_warning("RSPaidLedger: " + msg)
-		return empty()
+		var out := empty()
+		if kept.is_empty():
+			out["save_blocked"] = true
+		return out
 	return normalise(main)
 
 
@@ -113,7 +124,7 @@ static func normalise(d: Dictionary) -> Dictionary:
 	var out := empty()
 	var seen_v: Variant = d.get("seen")
 	if seen_v is Dictionary:
-		for set_name: String in ["paid", "cheer", "redemption"]:
+		for set_name: String in ["paid", "cheer", "redemption", "follow"]:
 			var ids_v: Variant = (seen_v as Dictionary).get(set_name)
 			if ids_v is Array:
 				var ids: Array = []

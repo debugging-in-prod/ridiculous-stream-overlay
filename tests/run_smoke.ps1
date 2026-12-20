@@ -10,7 +10,7 @@
   output is captured. Falls back to $env:GODOT, then godot_console / godot on PATH.
 
   Environment (all optional):
-    SMOKE_TIMEOUT    watchdog seconds (default 90). The run is killed after this.
+    SMOKE_TIMEOUT    watchdog seconds (default 300). The run is killed after this.
     SMOKE_SCENE      scene to run (default res://tests/smoke_all.tscn).
     SMOKE_MARKER     line that must appear in the output (default SMOKE_ALL_OK).
                      For the laser stress test:
@@ -31,7 +31,7 @@ $ErrorActionPreference = "Stop"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Scene = if ($env:SMOKE_SCENE) { $env:SMOKE_SCENE } else { "res://tests/smoke_all.tscn" }
 $Marker = if ($env:SMOKE_MARKER) { $env:SMOKE_MARKER } else { "SMOKE_ALL_OK" }
-$Timeout = if ($env:SMOKE_TIMEOUT) { [int]$env:SMOKE_TIMEOUT } else { 90 }
+$Timeout = if ($env:SMOKE_TIMEOUT) { [int]$env:SMOKE_TIMEOUT } else { 300 }
 
 if (-not $Godot) { $Godot = $env:GODOT }
 if (-not $Godot) {

@@ -109,6 +109,8 @@ const TURN_STREAM_OFF_MAX_FUTURE_S := 300.0
 ## the newest relay event of the connection (both nivek server times) runs no
 ## effect (redemption_stale_reason).
 const REDEMPTION_MAX_AGE_S := 60.0
+## The same cut-off for relay follow alerts (follow_stale_reason).
+const FOLLOW_MAX_AGE_S := 60.0
 
 # Follow / raid / sub alerts, the "Cheer!" reward and the slot machine widget
 # live in RSEventAlerts, RSCheer and RSSlots (RS.event_alerts, RS.cheer,
@@ -285,6 +287,13 @@ var cheer_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## after the event was handled) is still a duplicate. An empty id (the
 ## direct-Twitch path, which drops repeated message ids itself) is never one.
 var redemption_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
+## Relay follows already alerted, keyed "follow:<relay_event_id>" (the
+## envelope id is the EventSub message id). Checked first in on_followed
+## (_follow_refused). Own set (same cap) so a follow-bot wave can't evict
+## paid or redemption ids. Saved to the paid ledger ("seen"/"follow") as
+## soon as an id is recorded, like redemption_seen. An empty id (the
+## direct-Twitch path) is never a duplicate.
+var follow_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Where the paid ledger lives (RSPaidLedger: seen ids + waiting paid scares).
 ## Vars so the smoke test can point a fresh RSCustom at temp paths.
 var paid_ledger_path: String = RSPaidLedger.PATH
@@ -294,6 +303,13 @@ var paid_ledger_tmp_path: String = RSPaidLedger.TMP_PATH
 var _paid_ledger_loaded: bool = false
 ## Ledger writes (read by the smoke test).
 var paid_ledger_saves: int = 0
+## True when the ledger file was unreadable at load and could not be moved
+## aside (RSPaidLedger.read_file "save_blocked"): nothing is written for the
+## rest of the session, so the saved ids in it are never replaced by the
+## near-empty in-memory set. Dedupe still works in memory.
+var _paid_ledger_save_blocked: bool = false
+## Ledger writes skipped because of _paid_ledger_save_blocked (smoke test).
+var paid_ledger_saves_blocked: int = 0
 ## Waiting paid triggers put back into their queue from the ledger at start,
 ## and saved ones that could not be (unknown table / key, not a queued paid
 ## entry; logged).
@@ -307,6 +323,15 @@ var redemption_duplicates: int = 0
 ## Relay channel-point redemptions that ran no effect because they were
 ## replayed or stale (redemption_stale_reason).
 var redemptions_skipped: int = 0
+## Relay follows not alerted again because their id was in follow_seen
+## (_follow_refused).
+var follow_duplicates: int = 0
+## Relay follows not alerted because they were replayed or stale
+## (follow_stale_reason).
+var follow_skipped: int = 0
+## Follows (either source) that passed _follow_refused and went on to their
+## alert (read by the smoke test).
+var follow_alerted: int = 0
 ## Paid relay events that did not play (RSEffects.run not accepted; paid
 ## entries are never dropped or cooled down today) and whose id was forgotten
 ## again (_paid_run).
@@ -345,7 +370,11 @@ func start():
 	# Channel-point redemptions, like cheers: the nivek relay when configured,
 	# else direct from Twitch (RS.rebind_redemption_source re-points it).
 	RS.redemption_source().channel_points_redeemed.connect(on_channel_points_redeemed)
-	RS.twitcher.followed.connect(on_followed)
+	# Follows: RSMain's router passes each one on from the source that owns
+	# follows (RS.follow_source(): the relay once nivek confirmed
+	# channel.follow, else Twitcher), so each follow arrives once.
+	RS.followed.connect(on_followed)
+	# Subs and raids come from Twitch only (the relay's copies are skipped).
 	RS.twitcher.raided.connect(on_raided)
 	RS.twitcher.subscribed.connect(on_subscribed)
 	# Cheers come from the nivek relay when configured, else direct from Twitch.
@@ -374,12 +403,19 @@ func start():
 # while it was on. A saved trigger whose entry no longer exists (or is no longer
 # a queued paid entry) is logged and left out; the next save drops it. An
 # unreadable or corrupt ledger file is renamed to paid_effects.json.bad (a free
-# name) by RSPaidLedger.read_file before the save below writes a new one.
+# name) by RSPaidLedger.read_file before the save below writes a new one; if it
+# could not be renamed, no save happens this session (_paid_ledger_save_blocked).
 func _load_paid_ledger() -> void:
 	var ledger: Dictionary = RSPaidLedger.read_file(paid_ledger_path, paid_ledger_tmp_path)
 	paid_seen.restore(ledger["seen"]["paid"])
 	cheer_seen.restore(ledger["seen"]["cheer"])
 	redemption_seen.restore(ledger["seen"]["redemption"])
+	follow_seen.restore(ledger["seen"]["follow"])
+	_paid_ledger_save_blocked = ledger.get("save_blocked", false) == true
+	if _paid_ledger_save_blocked:
+		var blocked_msg := "Paid ledger %s could not be moved aside: it is not written this session, so its saved ids are kept" % paid_ledger_path
+		_log.w(blocked_msg)
+		push_warning("RSCustom: " + blocked_msg)
 	if not jumpscare_queue.waiting_changed.is_connected(_save_paid_ledger):
 		jumpscare_queue.waiting_changed.connect(_save_paid_ledger)
 	var pending: Array = ledger["pending"]
@@ -408,7 +444,7 @@ func _load_paid_ledger() -> void:
 	_save_paid_ledger()
 
 
-# Writes the paid ledger: paid_seen, cheer_seen, redemption_seen and the paid triggers in
+# Writes the paid ledger: paid_seen, cheer_seen, redemption_seen, follow_seen and the paid triggers in
 # jumpscare_queue that haven't started (RSEffects.Queue.pending_snapshot).
 # Called right after a new paid id is recorded (before its effect runs), after
 # one is released, and on every jumpscare_queue change. Nothing before
@@ -416,13 +452,17 @@ func _load_paid_ledger() -> void:
 func _save_paid_ledger() -> void:
 	if not _paid_ledger_loaded:
 		return
+	if _paid_ledger_save_blocked:
+		paid_ledger_saves_blocked += 1
+		return
 	var pending: Array = []
 	for p: RSEffects.Pending in jumpscare_queue.pending_snapshot():
 		if p.entry.paid and not p.entry.table.is_empty() and p.data != null:
 			pending.append({"table": p.entry.table, "key": p.entry.key, "event": p.data.to_persist_dict()})
 	var ledger := {
 		"version": RSPaidLedger.VERSION,
-		"seen": {"paid": paid_seen.ids(), "cheer": cheer_seen.ids(), "redemption": redemption_seen.ids()},
+		"seen": {"paid": paid_seen.ids(), "cheer": cheer_seen.ids(), "redemption": redemption_seen.ids(),
+			"follow": follow_seen.ids()},
 		"pending": pending,
 	}
 	paid_ledger_saves += 1
@@ -755,6 +795,8 @@ func _toggle_mic_mute(user: RSUser) -> void:
 
 
 func on_followed(data: RSTwitchEventData):
+	if _follow_refused(data):
+		return
 	# Follow-alert chain trace (username only); RSEventAlerts.show_event_alert logs the alert steps.
 	_log.i("on_followed: user=%s" % data.username)
 	show_event_alert(&"follow", "%s just followed!" % _event_name(data.display_name, data.username), EVENT_ALERT_COLOR_FOLLOW)
@@ -833,6 +875,41 @@ func _redemption_duplicate(data: RSTwitchEventData) -> bool:
 	return true
 
 
+# Relay follows, like redemptions (the direct-Twitch path has no id and no
+# replay, so it is never refused): a repeated envelope id
+# ("follow:<relay_event_id>" in follow_seen, saved to the paid ledger before
+# the alert) shows nothing (follow_duplicates), then a replayed or stale one
+# shows nothing (follow_skipped). One info line each, username only. The relay
+# advances its cursor either way. The relay's pre-ready backlog never gets
+# here: RSMain's router drops it (Twitcher owned follows until ready,
+# RSMain._route_follow).
+func _follow_refused(data: RSTwitchEventData) -> bool:
+	if not data.relay_event_id.is_empty():
+		if follow_seen.check_and_record("follow:%s" % data.relay_event_id):
+			follow_duplicates += 1
+			_log.i("Relay follow from %s: duplicate id %s (seq %d), skipped" % [data.username, data.relay_event_id, data.relay_seq])
+			return true
+		_save_paid_ledger()
+	var stale := follow_stale_reason(data)
+	if not stale.is_empty():
+		follow_skipped += 1
+		_log.i("Relay follow from %s %s (seq %d): no alert" % [data.username, stale, data.relay_seq])
+		return true
+	follow_alerted += 1
+	return false
+
+
+## Why a relay follow must show no alert (and drop no name), or "" to show it.
+## Same rule as redemption_stale_reason, with FOLLOW_MAX_AGE_S: replayed
+## (reconnect backlog before "ready", or flagged replay/backfill by nivek) is
+## refused whatever its age, so a long gap never ends in a wall of old follow
+## alerts at Start; live but more than FOLLOW_MAX_AGE_S older than the newest
+## relay event of the connection (server times only) is refused. A
+## direct-Twitch event, or a live one without a ts, is always "".
+static func follow_stale_reason(data: RSTwitchEventData) -> String:
+	return _relay_stale_reason(data, FOLLOW_MAX_AGE_S)
+
+
 ## Why a channel-point redemption must run no effect, or "" to run it. Only
 ## relay events can be refused; a direct-Twitch one (relay_replay false, no
 ## relay_ts) is always "".
@@ -846,12 +923,17 @@ func _redemption_duplicate(data: RSTwitchEventData) -> bool:
 ## the local clock is not used (as for live slots spins): a PC clock running
 ## fast or slow must not drop ordinary live redemptions.
 static func redemption_stale_reason(data: RSTwitchEventData) -> String:
+	return _relay_stale_reason(data, REDEMPTION_MAX_AGE_S)
+
+
+# The shared rule behind redemption_stale_reason and follow_stale_reason.
+static func _relay_stale_reason(data: RSTwitchEventData, max_age_s: float) -> String:
 	if data == null:
 		return "has no data"
 	if data.relay_replay:
 		return "was replayed (reconnect backlog, or flagged replay/backfill)"
 	if data.relay_ts >= 0.0 and data.relay_newest_ts >= 0.0 \
-			and data.relay_newest_ts - data.relay_ts > REDEMPTION_MAX_AGE_S:
+			and data.relay_newest_ts - data.relay_ts > max_age_s:
 		return "is %.0f s older than the newest relay event" % (data.relay_newest_ts - data.relay_ts)
 	return ""
 
