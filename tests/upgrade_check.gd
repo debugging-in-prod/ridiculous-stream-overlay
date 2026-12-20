@@ -52,7 +52,8 @@
 #               fixture's missing redirect_url loads blank, means
 #               RSSettings.TWITCH_REDIRECT_URL_DEFAULT and is never written; the
 #               fixture's Twitch setup is complete with it; a sign-in never
-#               replaces the fixture's broadcaster_id/name; every client ID
+#               replaces the fixture's broadcaster_id/name, and neither does
+#               nivek's ready-frame identity (relay_identity_keeps_saved); every client ID
 #               change (drawer check, "Forget saved") cleared the saved sign-in
 #               (the fixture's auth.conf holds no section the token uses, so the
 #               wrapper's byte check proves nothing else in it was touched) and
@@ -351,6 +352,18 @@ func _check_preserve() -> void:
 	_check_retired_loaded(retired)
 	var mem_bad := _diff(RS.settings, expected)
 	_report("loaded_in_memory", mem_bad.is_empty(), "differs: %s" % ", ".join(mem_bad))
+	# The streamer's identity from nivek's ready frame (RSMain.apply_relay_identity,
+	# what the relay's broadcaster_identity_received calls) never replaces the
+	# fixture's saved broadcaster_id / broadcaster_name, from another account
+	# or the same one, and changes no other value.
+	var saves_id0: int = loader.settings_saves_ok
+	var filled_other: bool = RS.apply_relay_identity("999000999", "rso_upgrade_other")
+	var filled_same: bool = RS.apply_relay_identity(str(expected.get("broadcaster_id", "")), "rso_upgrade_other")
+	var id_bad := _diff(RS.settings, expected)
+	_report("relay_identity_keeps_saved", not filled_other and not filled_same and id_bad.is_empty() \
+		and loader.settings_saves_ok == saves_id0,
+		"filled_other=%s filled_same=%s saved=%s differs: %s" % [filled_other, filled_same,
+		loader.settings_saves_ok != saves_id0, ", ".join(id_bad)])
 
 	# The #48 symptom: the config window showed an empty token field.
 	var wc: RSWinConfig = RS.win_config

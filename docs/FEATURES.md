@@ -248,9 +248,10 @@ redeemer lookup; the direct-Twitch path is never refused):
 | Event | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
 | `channel.follow` (unless the relay owns follows, see "Source" below) | `RSCustom.on_followed` → `show_event_alert(&"follow")` + `destructibles_names(username)` | Green "<name> just followed!" banner at the top with the discord sfx, gone after ~3.6 s (see the follow/raid/sub alert in §4). It shows even with "Names on screen" off and is gated by the "Follow / raid / sub alerts" toggle. The follower's name also drops as physics text when names are on. Each step (received, `on_followed`, `show_event_alert`, any skip or slot eviction, banner added, sfx play call with the `event_alert` player's `playing` state or the sfx skip, `destructibles_names` call) logs one info line naming the user (never ids) via the `RSTwitcher`, `RSCustom` and `RSEventAlerts` loggers (on in `project.godot`). | alert: yes, `event_alerts`; trace: `follow_alert_logging`. Names: partial, `eventsub_follow_raid_cheer_sub` checks dispatch with names disabled; text rendering isn't headless-testable (see names). | same |
-| `channel.raid` | `RSCustom.on_raided` → `show_event_alert(&"raid")` + `destructibles_names(raider, viewers)` | Orange "<raider> is raiding with N viewers!" banner + discord sfx (as for follow). One name per raiding viewer when names are on. | alert: yes, `event_alerts`. Names: partial (as above) | same |
+| `channel.raid` (unless the relay owns raids, see "Source" below) | `RSCustom.on_raided` → `show_event_alert(&"raid")` + `destructibles_names(raider, viewers)` | Orange "<raider> is raiding with N viewers!" banner + discord sfx (as for follow). One name per raiding viewer when names are on. | alert: yes, `event_alerts`. Names: partial (as above) | same |
 | `channel.cheer` (only when the relay is **not** configured, see `RSMain.cheer_source`) | `RSCustom.on_cheered` | Cheerer's name, `clamp(bits/100, 1, 20)` copies. Anonymous cheers do nothing. | partial (as above) | same |
-| `channel.subscribe` | `RSCustom.on_subscribed` → `show_event_alert(&"sub")`, and `RSSummaryMng._on_subscribed` | Purple "<name> subscribed at Tier N!" (or "<name> got a gifted Tier N sub!") banner + discord sfx (as for follow). A gift-sub bomb shows at most 4 banners at once (newest replace oldest) and plays the sfx once. No falling names. Recorded in the summary. | yes, `event_alerts` and `event_alerts_gift_bomb` (alert) and `eventsub_follow_raid_cheer_sub` (summary tracks the user) | same |
+| `channel.subscribe` (unless the relay owns subs, see "Source" below) | `RSCustom.on_subscribed` → `show_event_alert(&"sub")`, and `RSSummaryMng._on_subscribed` | Purple "<name> subscribed at Tier N!" (or "<name> got a gifted Tier N sub!") banner + discord sfx (as for follow). A gift-sub bomb shows at most 4 banners at once (newest replace oldest) and plays the sfx once. No falling names. Recorded in the summary. | yes, `event_alerts` and `event_alerts_gift_bomb` (alert) and `eventsub_follow_raid_cheer_sub` (summary tracks the user) | same |
+| `channel.subscription.gift` (gift batch), `channel.subscription.message` (resub) | `RSTwitcher.sub_gifted` / `resubscribed` → `RSMain._route_sub_raid` → `RS.sub_gifted` / `RS.resubscribed` | Routed and deduped like subs, but **no alert and no summary count**, as before (a gifted sub's alert comes from each recipient's `channel.subscribe`). | yes, `relay_sub_raid` (`gift_resub_no_alert`) | same |
 | First chat message of the session **[extras]** | `RSCustom.on_first_session_message` | Only if OBS reports the stream is live: refresh the user's colour, drop their name, queue an auto shoutout | no: needs OBS and Twitch | same |
 | EventSub payload parsing | `classes/RSTwitchEventData.gd:create_from_event_body` | Fields map correctly for every type | yes, `event_payload_parse` | same |
 
@@ -261,12 +262,58 @@ owns follows at that moment and drops the other source's copy
 (`RSMain.follow_routed` / `follow_dropped`, debug log only).
 `RSCustom.on_followed` binds only to the router's `RS.followed`, so nothing
 needs re-pointing when the relay comes up, drops or the device token changes.
-**Subs (gifted recipients included) and raids always come from Twitcher**
-(`RSCustom` and `RSSummaryMng` bind to `RSTwitcher.subscribed` / `raided`, as
-before the relay knew them); the relay's `subscribe`, `sub_gift`, `resub` and
-`raid` events are skipped (see the relay table). Moving them to the relay is
-open in `ROADMAP.md`: it needs a reliable way to tell repeated same-key events
-apart across the two sources.
+Subs (gifted recipients included), gift batches, resubs and raids are routed
+the same way, per kind (`RSMain.sub_raid_source(kind)`, `_route_sub_raid`):
+the relay owns a kind while it is connected, `ready` and nivek's latest
+`enabled_subscription_types` lists that kind's type (`channel.subscribe`,
+`channel.subscription.gift`, `channel.subscription.message`, `channel.raid`;
+`RSNivekRelay.handles_subscription`), else Twitcher. `RSCustom` and
+`RSSummaryMng` bind only to `RS.subscribed` / `RS.raided`; nothing listens to
+`RS.sub_gifted` / `RS.resubscribed` for an alert. With only a device token
+(no Twitch application) nivek confirms the types it subscribed, so all seven
+kinds (cheer, redemption, follow, sub, gift batch, resub, raid) come from the
+relay. Cheers and channel-point redemptions bind to one source only
+(`cheer_source` / `redemption_source`), so Twitcher's copy is never seen
+while the relay is configured.
+
+Repeated events and the switch between sources (`RSMain._route_sub_raid`):
+- A relay copy whose envelope id (the EventSub message id) was seen before is
+  dropped (`sub_raid_id_dupes`); two real events have two ids, so two gifted
+  subs to one viewer or one raider twice both show.
+- Twitcher and nivek get different message ids for one event (separate
+  EventSub subscriptions), so their copies are paired on content only:
+  `RSMain.sub_raid_dedupe_key` (kind, viewer or raider (id, else login,
+  else name; "anonymous" for an anonymous gift), plus tier and `is_gift`
+  (sub), tier and `total` (gift batch), tier and `cumulative_months`
+  (resub), `viewers` (raid)). A copy pairs only with the oldest unpaired copy
+  of the same key from the **other** source in the last 60 s
+  (`SUB_RAID_DEDUPE_WINDOW_MS`, at most 512), never with copies from its own
+  source. Paired with a copy that was passed on: dropped
+  (`sub_raid_cross_dupes`). Paired with one that was dropped: passed on
+  (`sub_raid_rescued` when not the owner), Twitcher's copy if the relay's is
+  replayed or stale. No pair: the owner's live copy is passed on, anything
+  else is dropped and remembered (`sub_raid_dropped`), and passed on once if
+  the kind moves to its source and the other source never delivered it
+  (`sub_raid_handed_over`).
+- Relay copies are live-only: replayed (pre-`ready` backlog, or flagged
+  replay/backfill) or more than 60 s older than the newest relay event
+  (`RSCustom.sub_raid_stale_reason`) are never passed on (`sub_raid_refused`),
+  so Start never shows a wall of old alerts (Twitcher never showed what
+  happened while the overlay was closed either).
+- Left over: if Twitcher misses its copy of an event the relay delivered, and
+  within 60 s the kind moves to Twitcher and Twitcher sends a real event with
+  the same key, that one is dropped.
+
+Streamer identity: newer nivek names the streamer in its ready frame
+(`broadcaster_user_id`, `broadcaster_user_login`;
+`RSNivekRelay.parse_broadcaster_identity`, `broadcaster_identity_received`).
+`RSMain.apply_relay_identity` fills a blank `broadcaster_id` (and a blank
+`broadcaster_name` with it) and saves, like the Twitcher sign-in
+(`RSTwitcher.ensure_broadcaster_id`); a saved value is never replaced, and
+the name is never filled next to a different saved id
+(`RSMain.fill_blank_broadcaster`). Missing, empty or invalid fields (older
+nivek, failed lookup) change nothing and leave the connection alone. Logs the
+login only. Smoke: `relay_identity`.
 
 The relay owns follows only while it is configured (device token and relay
 URL), connected and caught up (`ready`), and nivek's latest set on that
@@ -405,7 +452,7 @@ Websocket to `NIVEK_RELAY_URL` (default
 | `roulette` | `_handle_event` → `roulette_spun` → `RSRoulette.on_roulette_spun` → `roulette_spin` | Roulette wheel widget on the right edge showing a spin nivek has already decided and paid. Payload `{spin_id, user, bet_type, bet_value, pocket, color, result, bet, payout, new_balance, unit_name, created_at}`. See "Roulette wheel widget" in §4. Invalid (no `spin_id`, pocket not a whole number 0..36, result not `win`/`loss`), duplicate (`spin_id`), stale (> 30 s, same rules as slots; replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged; other fields are clamped (colour from the pocket, unknown `bet_type` blank, negative amounts 0). A non-object payload is ignored. The cursor always advances. | yes, `roulette_lands`, `roulette_dedupe`, `roulette_queue`, `roulette_stale`, `roulette_disabled`, `roulette_malformed` | same |
 | `redemption` | `_handle_event` → `channel_points_redeemed` → `RSCustom.on_channel_points_redeemed` and `RSSummaryMng._on_channel_points_redeemed` (only when the relay is enabled, via `RSMain.redemption_source`) | Same as the EventSub channel-point reward (2a), but live-only for effects: a replayed (made while the overlay was closed, or flagged replay/backfill) or stale (> 60 s older than the newest relay event) redemption runs nothing and a repeated id runs nothing (persisted in the paid ledger); the redeem counts still count a replayed one once (see 2a). No live redemptions while the relay is configured but disconnected or rejected (see 2a, "Outage"). nivek's flat payload (`user_id`, `user_login`, `user_name`, `reward_id`, `reward_title`, `reward_cost`, `user_input`, `status`) is rebuilt into the Twitch body shape (`RSNivekRelay.redemption_event_body`), so the event matches the Twitch one; there is no reward prompt and the envelope `ts` stands in for `redeemed_at`. Missing, null or wrongly typed fields read `""` / 0; a non-object payload is ignored with a warning. The cursor always advances, also past a skipped one. | yes, `relay_redemption` (source selection and rebind, exact nivek shape, same fields as the Twitch path, run and counted once, no double firing, missing fields, replayed / flagged / stale skipped but counted once, id dedupe across a restart, Twitch fallback) | same |
 | `follow` | `_handle_event` → `follow_event_body` (nivek's flat payload rebuilt as the Twitch body) → `followed` → `RSMain._route_follow` → `RSCustom.on_followed` (only while the relay owns follows: `enabled_subscription_types` from the ready frame or a later `subscriptions` frame lists `channel.follow`, `RSMain.follow_source()`; otherwise Twitcher's copy is used and this one dropped; the two copies of one follow are paired, 2b) | Same as the EventSub follow (2b), but live-only for alerts: the pre-ready backlog is dropped by the router; duplicate ids, flagged replay and stale (> 60 s) ones show nothing (2b). A payload that is not an object or names nobody (no `user_login` / `user_name`) is dropped with a warning (`follow_invalid`); other missing or wrongly typed fields read `""`. | yes, `relay_follow`, `relay_follow_gating` (all types / only `channel.follow` / without it / field absent / close and reconnect), `relay_subscriptions_frame`, `relay_follow_handover`, `relay_follow_key` | same |
-| `subscribe`, `sub_gift`, `resub`, `raid` | `_handle_event` | Skipped (`twitcher_only_skipped`, debug log): subs, gift subs, resubs and raids come from Twitcher only, as before the relay knew these kinds (Twitcher routes `channel.subscribe`, gifted recipients included, and `channel.raid`; it routes no gift batch or resub). No signal, no alert, no count. The cursor still advances. | yes, `relay_follow`, `relay_follow_gating` | same |
+| `subscribe`, `sub_gift`, `resub`, `raid` | `_handle_event` → `sub_raid_event_body` (nivek's flat payload rebuilt as the Twitch body) → `subscribed` / `sub_gifted` / `resubscribed` / `raided` → `RSMain._route_sub_raid` → `RS.subscribed` / `RS.raided` (`RSCustom.on_subscribed` / `on_raided`, `RSSummaryMng`) and `RS.sub_gifted` / `RS.resubscribed` (no consumer) | Same as the EventSub sub and raid (2b): sub and raid alerts and summary counts; gift batch and resub routed with no alert, as on the Twitcher path. Only while the relay owns the kind (2b, "Source"), live-only, deduped on the envelope id and paired with Twitcher's copy. A payload that is not an object or names nobody (raid: no raider name; gift batch: no gifter name unless anonymous) is dropped with a warning (`sub_raid_invalid`); other missing or wrongly typed fields read `""` / 0. The cursor still advances. | yes, `relay_sub_raid`, `relay_follow`, `relay_follow_gating` | same |
 | legacy `command`, any unknown kind | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor`, `relay_unknown_kinds` (several unknown kinds and data shapes, live and replayed: no signal, no widget, no error) | same |
 | Paid-event dedupe (`power_up`, `extension`, `cheer`) | `_handle_event` puts the envelope `id`/`seq` on `RSTwitchEventData.relay_event_id`/`relay_seq` → `RSCustom.on_power_up` / `on_extension_interaction` / `on_cheered` check `RSCustom.paid_seen` (power-ups, SKUs) or `RSCustom.cheer_seen` (cheers) first | A second event with the same kind and `id` (EventSub message id for power-ups and cheers, Bits transaction id for SKUs) logs one "duplicate id … skipped" line and doesn't run (`RSCustom.paid_duplicates`, all three kinds). An empty id (e.g. the direct-Twitch cheer path) is never deduped. The last 256 ids are remembered per set (`RSEffects.PAID_SEEN_CAP`): cheers have their own set, so a busy cheer stream can't evict power-up or SKU ids. A new paid id is saved to the paid ledger (`user://paid_effects.json`) before its effect runs, so an event nivek re-delivers after a crash (the relay cursor is saved after the event is handled) is skipped as a duplicate instead of running twice. Relay channel-point redemptions are deduped the same way in their own set (`RSCustom.redemption_seen`, `redemption_duplicates`, see 2a); the direct-Twitch path isn't (twitcher drops repeated EventSub ids). `RSSummaryMng._on_cheered` counts a relay cheer's bits once per envelope id (`cheer_duplicates`); the counted ids are saved with the summary. | yes, `paid_dedupe`, `paid_dedupe_cheer`, `paid_ledger_restart`, `summary_cheer_dedupe` | same |
 | Paid ledger file | `RSCustom._load_paid_ledger` / `_save_paid_ledger` (`RSPaidLedger.read_file` / `write_file`) | `user://paid_effects.json` (JSON, next to the relay cursor, never in `settings.tres`) holds the seen paid, cheer, relay redemption and relay follow ids (`"seen"`: `"paid"`, `"cheer"`, `"redemption"`, `"follow"`; a file from before `"redemption"` or `"follow"` loads with none of them, still version 1) and the paid scares still waiting in `jumpscare_queue`. Read once at Start, before the relay connects; written when a paid, redemption or follow id is recorded (before its effect runs), when one is released, and on every `jumpscare_queue` change. Written to `….json.tmp` and renamed over it (same Windows remove-then-rename fallback as the cursor); a complete tmp (parses as a JSON object) wins over the main file. A missing file reads as empty. A main file that exists but can't be opened or parsed (and no complete tmp was used) reads as empty and is first renamed to `paid_effects.json.bad` (or `.bad.1`, `.bad.2`, ... if that exists; an existing `.bad` is never overwritten), with a warning naming the new file, so the next save doesn't write over the saved ids and waiting scares. If it can't be moved (no free name, or the rename fails, e.g. the file is locked on Windows) that is logged and no ledger is written for the rest of the session (`RSCustom._paid_ledger_save_blocked`; dedupe still works in memory), so its saved ids are never replaced. | yes, `paid_ledger_file`, `paid_ledger_bad_preserved`, `paid_ledger_save_blocked`, `paid_ledger_restart` | Windows: the remove-then-rename fallback isn't exercised on Linux; the unopenable-file case is tested on Linux/macOS only. |

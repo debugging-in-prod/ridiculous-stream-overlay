@@ -113,6 +113,9 @@ const TURN_STREAM_OFF_MAX_FUTURE_S := 300.0
 const REDEMPTION_MAX_AGE_S := 60.0
 ## The same cut-off for relay follow alerts (follow_stale_reason).
 const FOLLOW_MAX_AGE_S := 60.0
+## The same cut-off for relay subs, gift batches, resubs and raids
+## (sub_raid_stale_reason; applied by RSMain's router).
+const SUB_RAID_MAX_AGE_S := 60.0
 
 # Follow / raid / sub alerts, the "Cheer!" reward and the slot machine widget
 # live in RSEventAlerts, RSCheer and RSSlots (RS.event_alerts, RS.cheer,
@@ -334,6 +337,9 @@ var follow_skipped: int = 0
 ## Follows (either source) that passed _follow_refused and went on to their
 ## alert (read by the smoke test).
 var follow_alerted: int = 0
+## Sub and raid alerts shown (on_subscribed / on_raided; read by the smoke test).
+var sub_alerted: int = 0
+var raid_alerted: int = 0
 ## Paid relay events that did not play (RSEffects.run not accepted; paid
 ## entries are never dropped or cooled down today) and whose id was forgotten
 ## again (_paid_run).
@@ -376,9 +382,13 @@ func start():
 	# follows (RS.follow_source(): the relay once nivek confirmed
 	# channel.follow, else Twitcher), so each follow arrives once.
 	RS.followed.connect(on_followed)
-	# Subs and raids come from Twitch only (the relay's copies are skipped).
-	RS.twitcher.raided.connect(on_raided)
-	RS.twitcher.subscribed.connect(on_subscribed)
+	# Subs and raids: RSMain's router passes each one on once from the source
+	# that owns the kind (RS.sub_raid_source(): the relay once nivek confirmed
+	# its EventSub type, else Twitcher). Gift batches (RS.sub_gifted) and resubs
+	# (RS.resubscribed) show no alert, as before: a gifted sub's alert comes
+	# from each recipient's subscribe event.
+	RS.raided.connect(on_raided)
+	RS.subscribed.connect(on_subscribed)
 	# Cheers come from the nivek relay when configured, else direct from Twitch.
 	RS.cheer_source().cheered.connect(on_cheered)
 	# Custom Power-ups exist only on the relay -- twitcher has no equivalent event.
@@ -811,12 +821,14 @@ func on_followed(data: RSTwitchEventData):
 	_log.i("on_followed: destructibles_names(%s) called (names_on_screen_enabled=%s)" % [data.username, RS.settings.names_on_screen_enabled])
 	destructibles_names(data.username)
 func on_raided(data: RSTwitchEventData):
+	raid_alerted += 1
 	var raider_username = data.from_broadcaster_username
 	var raider := _event_name(data.from_broadcaster_display_name, raider_username)
 	var viewers_txt := "1 viewer" if data.viewers == 1 else "%d viewers" % data.viewers
 	show_event_alert(&"raid", "%s is raiding with %s!" % [raider, viewers_txt], EVENT_ALERT_COLOR_RAID)
 	destructibles_names(raider_username, data.viewers)
 func on_subscribed(data: RSTwitchEventData):
+	sub_alerted += 1
 	var who := _event_name(data.display_name, data.username)
 	var tier: int = maxi(data.tier / 1000, 1) # EventSub sends "1000"/"2000"/"3000"
 	var text: String = "%s got a gifted Tier %d sub!" % [who, tier] if data.is_gift \
@@ -934,7 +946,16 @@ static func redemption_stale_reason(data: RSTwitchEventData) -> String:
 	return _relay_stale_reason(data, REDEMPTION_MAX_AGE_S)
 
 
-# The shared rule behind redemption_stale_reason and follow_stale_reason.
+## Why a relay sub, gift batch, resub or raid must not be passed on, or "" to
+## pass it on. Same rule as follow_stale_reason, with SUB_RAID_MAX_AGE_S. A
+## direct-Twitch event is always "". RSMain._route_sub_raid applies it, so a
+## Twitcher copy of the same event can still be shown.
+static func sub_raid_stale_reason(data: RSTwitchEventData) -> String:
+	return _relay_stale_reason(data, SUB_RAID_MAX_AGE_S)
+
+
+# The shared rule behind redemption_stale_reason, follow_stale_reason and
+# sub_raid_stale_reason.
 static func _relay_stale_reason(data: RSTwitchEventData, max_age_s: float) -> String:
 	if data == null:
 		return "has no data"

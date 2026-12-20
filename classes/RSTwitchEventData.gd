@@ -22,11 +22,20 @@ var message: String
 var bits: int
 var tier: int
 var is_gift: bool
+# Gift batch (channel.subscription.gift / relay kind sub_gift): how many subs
+# this gift gave, and the gifter's all-time total (0 when unknown or anonymous).
+var total: int
+var cumulative_total: int
+# Resub (channel.subscription.message / relay kind resub). streak_months is 0
+# when the viewer doesn't share it.
+var cumulative_months: int
+var streak_months: int
+var duration_months: int
 var power_up_id: String
 var power_up_title: String
 var product_sku: String
 # Set by RSNivekRelay for relay events (cheer, redemption, power_up,
-# extension, follow); empty/0 on
+# extension, follow, subscribe, sub_gift, resub, raid); empty/0 on
 # the direct-Twitch path. relay_event_id is nivek's envelope `id`: for power_up
 # (and cheer) the Twitch EventSub message id, for extension the Bits
 # transaction id. One purchase = one id, so paid handlers dedupe on it
@@ -136,4 +145,34 @@ static func create_from_event_body(_type: String, body: Dictionary) -> RSTwitchE
 		"channel.subscribe":
 			data.tier = body.tier as int
 			data.is_gift = body.is_gift
+		"channel.subscription.gift":
+			# A gift batch. Every field optional: missing or wrongly typed reads
+			# 0 / false (an anonymous gift has no user).
+			data.tier = _int_of(body.get("tier"))
+			data.is_anonymous = body.get("is_anonymous") == true
+			data.total = _int_of(body.get("total"))
+			data.cumulative_total = _int_of(body.get("cumulative_total"))
+		"channel.subscription.message":
+			# A resub. Twitch sends message as {text, emotes}; the relay sends
+			# the text. Every field optional, like the gift batch.
+			data.tier = _int_of(body.get("tier"))
+			var msg: Variant = body.get("message")
+			if msg is Dictionary:
+				msg = (msg as Dictionary).get("text")
+			if msg is String:
+				data.message = msg
+			data.cumulative_months = _int_of(body.get("cumulative_months"))
+			data.streak_months = _int_of(body.get("streak_months"))
+			data.duration_months = _int_of(body.get("duration_months"))
 	return data
+
+
+# A number (truncated) or an integer string as an int, anything else 0.
+static func _int_of(v: Variant) -> int:
+	if v is int:
+		return v
+	if v is float and is_finite(v):
+		return int(v)
+	if v is String and (v as String).strip_edges().is_valid_int():
+		return int((v as String).strip_edges())
+	return 0
