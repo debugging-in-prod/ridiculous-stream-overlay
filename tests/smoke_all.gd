@@ -3279,7 +3279,7 @@ func _test_relay_redemption() -> void:
 ## [redeem count, channel points spent] for `title` in the smoke user's
 ## RSSummaryMng interactions ([0, 0] before any).
 func _redeem_counts(title: String) -> Array:
-	var summary: RSSummary = RS.summary_mng.summary
+	var summary: RSSummaryMng.RSSummary = RS.summary_mng.summary
 	if summary == null or not summary.user_interactions.has(SMOKE_USER_ID):
 		return [0, 0]
 	var inter: RSUser.Interactions = summary.user_interactions[SMOKE_USER_ID]
