@@ -366,8 +366,8 @@ PATH; the ps1 also tries `godot_console`), `--online` / `-Online`,
 | `twitch_ready` | `RSSettings.is_twitcher_setup()`: also a `broadcaster_id` | FAIL (press Connect with Twitcher once); SKIP without an application |
 | `twitch_sign_in` | `user://auth.conf` holds a sign-in (a section with an access token and a non-zero expiry, as `RSTwitcher.cache_has_sign_in` checks) and no `twitch_sign_in_reset.pending` marker | FAIL; SKIP without an application |
 | `relay_reachable`, `twitch_reachable` | `--online` only: the relay host (from the URL `RSNivekRelay` would use, `wss` probed as `https`) and `id.twitch.tv` / `api.twitch.tv` answer any HTTP status. No token is sent, so this is reachability, not a login. | SKIP offline; FAIL when nothing answers |
-| `relay_auth` | `--auth` only: the relay WebSocket (URL as `RSNivekRelay._url()` resolves it) accepts the hello frame `RSNivekRelay._on_open()` sends (`{"type":"hello","token":<device token>,"since":0}`, `JSON.stringify`): a `ready` frame, or replayed `event` frames (nivek sends nothing before the token is authenticated, so frames then a close / the 15 s timeout also pass). Events are counted and dropped; the socket is closed. | SKIP without `--auth`; FAIL with no device token, without Godot, on close 1008 "handshake failed" (token rejected), another close, no connection or no answer |
-| `twitch_token` | `--auth` only: `GET https://id.twitch.tv/oauth2/validate` with the saved user token (`Authorization: OAuth`) answers 200; prints the login, the time left and the scope count (never the token, client ID or user ID). Never refreshes; no chat or Helix call. | SKIP without `--auth`, with no saved sign-in or a pending sign-in reset; FAIL on 401 (says whether the saved expiry has passed), another status, no answer, a token that can't be decrypted, a client ID that differs from `settings.tres` (compared in process), or without Godot |
+| `relay_auth` | `--auth` only: the relay WebSocket (URL as `RSNivekRelay._url()` resolves it) accepts the hello frame `RSNivekRelay._on_open()` sends (`{"type":"hello","token":<device token>,"since":<cursor>}`, `JSON.stringify`; the cursor is the overlay's saved `user://nivek_relay_cursor.txt`, read as `RSNivekRelay.read_cursor_file` does (else a complete `.tmp`; 0 without one), never written): a `ready` frame, or replayed `event` frames (nivek sends nothing before the token is authenticated, so event frames then a close / the 15 s timeout also pass; other frames alone don't). Events are counted and dropped; the socket is closed. | SKIP without `--auth`; FAIL with no device token, without Godot, on close 1008 "handshake failed" (token rejected), another close, no connection, frames without `ready` or an event, or no answer |
+| `twitch_token` | `--auth` only: `GET https://id.twitch.tv/oauth2/validate` with the saved user token (`Authorization: OAuth`) answers 200; prints the login, the time left and the scope count (never the token, client ID or user ID). Never refreshes; no chat or Helix call. | SKIP without `--auth`, with no saved sign-in or a pending sign-in reset, or on 401 when the saved expiry has passed and the section has a refresh token (normal; the overlay refreshes it when it connects; presence only, never decrypted or sent); FAIL on any other 401 (revoked or invalid, or expired with no refresh token), another status, no answer, a token that can't be decrypted, a client ID that differs from `settings.tres` (compared in process), or without Godot |
 
 Safety: values are only tested for presence (in awk / PowerShell helpers;
 the bash version never holds a token in a shell variable), so no token,
@@ -388,9 +388,11 @@ Twitcher stores the tokens in `auth.conf` AES-ECB-encrypted with the key in
 helper decrypts in process (section `Auth-4293`, the `OAuthToken._identifier`
 in `rs_main.tscn`, else the newest `User Access Token` section) without
 `CryptoKeyProvider`, which would create a missing key file. It reads
-`auth.conf`, `encryption_key.cfg`, `settings.tres` and `nivek_relay.env`
-read-only and prints only `RSO_SC <status> <check> <detail>` lines, which the
-script forwards (the rest of Godot's output is dropped). Its input is env
+`auth.conf`, `encryption_key.cfg`, `settings.tres`, `nivek_relay.env` and the
+relay cursor read-only and prints only `RSO_SC <status> <check> <detail>`
+lines, which the script forwards (the rest of Godot's output is dropped;
+`RSO_SELF_CHECK_AUTH_LOG_COPY=<file>`, tests only, keeps a copy of it for the
+leak scan below). Its input is env
 vars only (`RSO_SC_CHECKS`, `RSO_SC_USER_DIR`, `RSO_SC_SETTINGS`,
 `RSO_SC_ENV_FILE`, and your own `NIVEK_DEVICE_TOKEN` / `NIVEK_RELAY_URL`,
 kept for this run only), so no value is on a command line.
@@ -399,8 +401,11 @@ with a loopback `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...`
 one and is ignored otherwise. nivek keeps one relay connection per streamer
 (`overlayrelay.Registry.Add` closes the previous one), so running `--auth`
 while the overlay is running disconnects it; it reconnects and replays, but a
-live channel-point redeem made in that gap is replayed as stale and runs no
-effect.
+live channel-point redeem or Turn Stream Off Power-up made in that gap is
+replayed and runs no effect (redemptions and Turn Stream Off are live-only).
+The gap is the time the helper is connected (it sends the overlay's saved
+cursor, so only the unhandled backlog is replayed before `ready`; at most
+`TIMEOUT_S`, 15 s) plus the overlay's reconnect delay.
 
 Step 11 of `tests/verify_isolation.sh` (`run_self_check_step`, so CI runs it)
 tests the bash version offline on throwaway user dirs holding fake sentinel
@@ -415,18 +420,24 @@ reachability checks PASS, no real request), and the `--auth` cases against
 gets an event and `ready`, anything else close 1008; a fake
 `/oauth2/validate`: the good token 200, anything else 401), with `auth.conf` /
 `encryption_key.cfg` fixtures that script encrypts like Twitcher: `auth_ok`
-(exit 0, both PASS), `auth_bad` (exit 1, relay rejected, Twitch 401 for an
-expired token), `auth_envfile` (token from an env file, relay PASS,
-`twitch_token` SKIP), `auth_none` and `auth_no_godot` (FAIL without a token or
-Godot, nothing sent). The fake server must have seen exactly those hello
-frames (`since` an int 0, keys `since` / `token` / `type`) and validate
-requests; it logs only whether a token matched. Without `--auth` both checks
+(exit 0, both PASS, saved relay cursor 42), `auth_bad` (exit 1, relay
+rejected, Twitch 401 for a revoked token that hasn't expired: FAIL),
+`auth_expired` (exit 0, relay PASS from a cursor `.tmp` of 7, Twitch 401 for
+an expired token with a refresh token: SKIP), `auth_expired_norefresh` (exit
+1, Twitch 401 for an expired token with no refresh token: FAIL),
+`auth_envfile` (token from an env file, relay PASS, `twitch_token` SKIP),
+`auth_none` and `auth_no_godot` (FAIL without a token or Godot, nothing
+sent). The fake server must have seen exactly those hello frames (`since` a
+plain int, the fixture's cursor or 0, keys `since` / `token` / `type`) and
+validate requests; it logs only whether a token matched. Each case that runs
+the helper must have kept its raw Godot log (`RSO_SELF_CHECK_AUTH_LOG_COPY`). Without `--auth` both checks
 SKIP (`ready`, `fresh`). Offline proof: fake `curl` /
 `wget` / `nc` first on PATH must not be called outside `online`, the proxy
 variables point at a closed port, and where unprivileged network namespaces
 work (`unshare -rn`) the `fresh` case also runs with no network. Every line
-must be in the PASS/FAIL/SKIP format, no sentinel may appear in any output or
-in what the fake tools and the fake server were given, and the user dirs and env files must be
+must be in the PASS/FAIL/SKIP format, no sentinel may appear in any output,
+in the helper's raw Godot logs or in what the fake tools and the fake server
+were given, and the user dirs and env files (relay cursors included) must be
 unchanged. `self_check.ps1` has no automated run (no Windows CI) and was
 written without PowerShell available; please report its first Windows run.
 On a Godot run past its watchdog it kills the process tree with `taskkill.exe`

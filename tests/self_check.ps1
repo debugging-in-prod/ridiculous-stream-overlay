@@ -20,13 +20,19 @@
                  HTTPS. Sends no credentials. Off by default: without it (and
                  without -Auth) nothing here uses the network.
   -Auth          Also log in (needs Godot): relay_auth sends the device token
-                 in the relay's hello frame and PASSes when nivek accepts it;
-                 twitch_token sends the saved Twitch token to
+                 in the relay's hello frame (since = the overlay's saved relay
+                 cursor, read-only) and PASSes when nivek answers "ready" or
+                 replays events; twitch_token sends the saved Twitch token to
                  https://id.twitch.tv/oauth2/validate (PASS on 200, FAIL on 401,
+                 SKIP on 401 when the saved token has expired and a refresh
+                 token is saved (the overlay refreshes it when it connects),
                  SKIP with no saved sign-in; never refreshed, no chat or Helix
                  call). Off by default. Run it with the overlay closed: nivek
                  keeps one relay connection per streamer, so a running overlay
-                 is disconnected and has to reconnect. Both run in
+                 is disconnected and has to reconnect; live events in that gap
+                 (the check stays connected up to ~15 s, plus the overlay's
+                 reconnect delay) are replayed to it, and replayed channel-point
+                 redeems and Turn Stream Off run nothing. Both run in
                  tests\self_check_auth.gd, a headless Godot helper copied into a
                  throwaway project (no autoloads, APPDATA pointed at a throwaway
                  folder), because Twitcher stores the tokens AES-encrypted in
@@ -296,6 +302,10 @@ function Invoke-AuthHelper([string[]]$Checks, [string]$UserDirPath, [string]$Set
         RSO_SC_ENV_FILE = $EnvFile
     }
     $r = Invoke-Godot @("--headless", "--path", $proj, "--script", "res://self_check_auth.gd") 90 $extra -KeepRelayEnv
+    # Tests only: keep a copy of Godot's output for a leak scan (as self_check.sh).
+    if ($env:RSO_SELF_CHECK_AUTH_LOG_COPY) {
+        [System.IO.File]::WriteAllText($env:RSO_SELF_CHECK_AUTH_LOG_COPY, "$($r.Output)")
+    }
     $seen = @{}
     foreach ($l in ($r.Output -split "`r?`n")) {
         if ($l -notmatch '^RSO_SC (PASS|FAIL|SKIP) (relay_auth|twitch_token)(?: (.*))?$') { continue }

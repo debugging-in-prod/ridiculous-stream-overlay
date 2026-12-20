@@ -9,8 +9,9 @@ extends SceneTree
 ## Input comes only from the environment (never argv, which other processes can
 ## read):
 ##   RSO_SC_CHECKS      space-separated: "relay" and/or "twitch".
-##   RSO_SC_USER_DIR    the app's real user:// folder (auth.conf and
-##                      encryption_key.cfg are read from it, read-only).
+##   RSO_SC_USER_DIR    the app's real user:// folder (auth.conf,
+##                      encryption_key.cfg and nivek_relay_cursor.txt are read
+##                      from it, read-only).
 ##   RSO_SC_SETTINGS    path of settings.tres (device token, relay URL, client
 ##                      ID; read-only).
 ##   RSO_SC_ENV_FILE    path of nivek_relay.env (read-only).
@@ -27,14 +28,20 @@ extends SceneTree
 ##   relay_auth    opens the relay WebSocket (URL as RSNivekRelay._url()
 ##                 resolves it), sends the hello frame exactly as
 ##                 RSNivekRelay._on_open() does ({"type":"hello","token":...,
-##                 "since":0}, JSON.stringify) and waits for nivek's answer.
+##                 "since":<cursor>}, JSON.stringify) and waits for nivek's
+##                 answer. The cursor is the overlay's saved one, read as
+##                 RSNivekRelay.read_cursor_file does (nivek_relay_cursor.txt,
+##                 else a complete .tmp; 0 without one) and never written, so
+##                 only the backlog the overlay hasn't handled yet is replayed
+##                 and the check ends sooner.
 ##                 nivek (cmd/core-api/endpoints/overlay/connect.go) sends
 ##                 nothing before the hello is authenticated; on success it
 ##                 replays the backlog as "event" frames, then sends "ready";
 ##                 a bad token gets close code 1008 ("handshake failed") with no
 ##                 frame. So: "ready" = PASS; an event frame and then a close or
 ##                 the timeout = PASS too (authenticated, the replay was cut
-##                 short); a close or timeout before any frame = FAIL. Event
+##                 short); a close or timeout before "ready" or any event frame
+##                 = FAIL (other frames alone don't count). Event
 ##                 frames are counted and dropped, never acted on or printed.
 ##                 The socket is closed afterwards.
 ##   twitch_token  decrypts the saved Twitch user token from auth.conf in
@@ -43,12 +50,16 @@ extends SceneTree
 ##                 from encryption_key.cfg, PKCS#7 padding) and sends
 ##                 GET /oauth2/validate with "Authorization: OAuth <token>".
 ##                 200 = PASS (login, time left and the scope count only),
-##                 401 = FAIL, no saved sign-in = SKIP. Never refreshes the
-##                 token, never calls a chat or Helix endpoint.
+##                 401 = FAIL, except SKIP when the saved expiry has passed and
+##                 the section has a refresh token (normal after a few hours:
+##                 the overlay refreshes it when it connects); no saved sign-in
+##                 = SKIP. Never refreshes the token, never calls a chat or
+##                 Helix endpoint.
 ##
 ## Safety: no token, secret or client ID is printed, logged or put on argv.
-## Nothing is written: ConfigFile.load / FileAccess.READ only, and no
-## CryptoKeyProvider (which would create encryption_key.cfg when it is missing).
+## Nothing is written: ConfigFile.load / FileAccess.READ only, no
+## CryptoKeyProvider (which would create encryption_key.cfg when it is missing),
+## and the relay cursor is never written or folded back from its .tmp.
 
 const RELAY_URL_DEFAULT := "wss://peanutbudderbot.com/api/overlay/connect" # RSSettings.nivek_relay_url
 const VALIDATE_URL := "https://id.twitch.tv/oauth2/validate"
@@ -61,6 +72,8 @@ const KEY_NAME := "encryption" # CryptoKeyProvider._CONFIG_SECRET_KEY
 const AES_BLOCK := 16
 const TIMEOUT_S := 15.0
 const CLOSE_POLICY_VIOLATION := 1008
+const CURSOR_FILE := "nivek_relay_cursor.txt" # RSNivekRelay._CURSOR_PATH
+const CURSOR_TMP_FILE := "nivek_relay_cursor.txt.tmp" # RSNivekRelay._CURSOR_TMP_PATH
 
 
 func _initialize() -> void:
@@ -156,6 +169,37 @@ func _relay_url() -> String:
 	return RELAY_URL_DEFAULT
 
 
+## The overlay's saved relay cursor, as RSNivekRelay.read_cursor_file reads it
+## (the main file, or a complete .tmp ending in "\n", the larger when both are
+## valid; 0 when neither). Read-only: the .tmp is never folded back.
+func _saved_cursor() -> int:
+	var dir := OS.get_environment("RSO_SC_USER_DIR")
+	if dir.is_empty():
+		return 0
+	var main_text := _read_text(dir.path_join(CURSOR_FILE))
+	var tmp_text := _read_text(dir.path_join(CURSOR_TMP_FILE))
+	var main_ok := _cursor_valid(main_text.strip_edges())
+	var tmp_ok := tmp_text.ends_with("\n") and _cursor_valid(tmp_text.strip_edges())
+	var main_seq: int = int(main_text.strip_edges()) if main_ok else 0
+	var tmp_seq: int = int(tmp_text.strip_edges()) if tmp_ok else 0
+	return maxi(main_seq, tmp_seq)
+
+
+static func _read_text(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var text := f.get_as_text()
+	f.close()
+	return text
+
+
+static func _cursor_valid(s: String) -> bool:
+	return s.is_valid_int() and int(s) >= 0
+
+
 static func _url_host(url: String) -> String:
 	var h := url
 	var scheme := h.find("://")
@@ -183,8 +227,9 @@ func _check_relay() -> void:
 		_out("FAIL", NAME, "no relay URL set (NIVEK_RELAY_URL / nivek_relay_url is blank: relay disabled)")
 		return
 	var host := _url_host(url)
+	var since := _saved_cursor()
 	var ws := WebSocketPeer.new()
-	# A since=0 hello replays everything after the device's start: room for it.
+	# Without a saved cursor (since 0) the whole backlog is replayed: room for it.
 	ws.inbound_buffer_size = 1 << 22
 	ws.max_queued_packets = 1 << 15
 	var err := ws.connect_to_url(url)
@@ -206,11 +251,11 @@ func _check_relay() -> void:
 			opened = true
 			if not sent:
 				# Exactly as RSNivekRelay._on_open() builds and sends it, with
-				# since 0 (no cursor: this is not the app).
+				# the overlay's saved cursor (read, never advanced).
 				var hello := {
 					"type": "hello",
 					"token": _device_token(),
-					"since": 0,
+					"since": since,
 				}
 				var send_err := ws.send_text(JSON.stringify(hello))
 				hello.clear()
@@ -249,10 +294,12 @@ func _check_relay() -> void:
 
 	if ready:
 		_out("PASS", NAME, "%s accepted the device token (ready; %d replayed event(s) ignored%s)" % [host, events, subs_note])
-	elif frames > 0:
+	elif events > 0:
 		# nivek sends nothing before the hello is authenticated.
 		var why := "closed during the replay (code %d)" % code if state_end == WebSocketPeer.STATE_CLOSED else "still replaying after %d s" % int(TIMEOUT_S)
 		_out("PASS", NAME, "%s accepted the device token (%d replayed event(s) ignored; %s)" % [host, events, why])
+	elif frames > 0:
+		_out("FAIL", NAME, "%s answered with %d frame(s) but no ready or event frame; the token was not confirmed" % [host, frames])
 	elif not opened:
 		_out("FAIL", NAME, "%s: could not connect (network, DNS, TLS or a wrong relay URL)" % host)
 	elif state_end == WebSocketPeer.STATE_CLOSED and code == CLOSE_POLICY_VIOLATION:
@@ -335,8 +382,13 @@ func _check_twitch() -> void:
 		_out("FAIL", NAME, "%s did not answer (network, DNS or firewall; HTTPRequest result %d)" % [_url_host(url), result])
 		return
 	if status == 401:
-		if expire_date > 0 and expire_date <= int(Time.get_unix_time_from_system()):
-			_out("FAIL", NAME, "Twitch answered 401: the saved access token has expired (not refreshed here; the overlay refreshes it when it connects, or press Reconnect with Twitcher)")
+		var expired := expire_date > 0 and expire_date <= int(Time.get_unix_time_from_system())
+		# Presence only: the refresh token is never decrypted or sent.
+		var has_refresh := str(auth.get_value(section, "refresh_token", "")) != ""
+		if expired and has_refresh:
+			_out("SKIP", NAME, "saved access token expired; the overlay refreshes it when it connects (not checked here, never refreshed)")
+		elif expired:
+			_out("FAIL", NAME, "Twitch answered 401: the saved access token has expired and there is no refresh token; press Reconnect with Twitcher")
 		else:
 			_out("FAIL", NAME, "Twitch answered 401: the saved sign-in was revoked or is invalid; press Reconnect with Twitcher")
 		return

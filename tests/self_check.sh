@@ -19,7 +19,11 @@
 #                   saved Twitch token to id.twitch.tv/oauth2/validate (needs
 #                   Godot). Off by default. Run it with the overlay closed:
 #                   nivek keeps one relay connection per streamer, so a running
-#                   overlay is disconnected and has to reconnect.
+#                   overlay is disconnected and has to reconnect; live events
+#                   in that gap (the check stays connected up to ~15 s, plus
+#                   the overlay's reconnect delay) are replayed to it, and
+#                   replayed channel-point redeems and Turn Stream Off run
+#                   nothing.
 #   --no-godot      Skip the checks that run Godot (version, class cache).
 #   --user-dir DIR  The app's Godot user data dir (user://). Default: Godot's
 #                   app_userdata/Ridiculous Stream for this OS.
@@ -45,11 +49,13 @@
 #   relay_auth                   only with --auth: opens the relay WebSocket (the
 #                                URL RSNivekRelay._url() resolves), sends the hello
 #                                frame as RSNivekRelay._on_open() does
-#                                ({"type":"hello","token":...,"since":0}) and
-#                                PASSes when nivek accepts it ("ready", or replayed
-#                                event frames, which nivek only sends after a good
-#                                token). FAIL when it closes first (1008 "handshake
-#                                failed" = token rejected), does not answer, or no
+#                                ({"type":"hello","token":...,"since":<cursor>},
+#                                the overlay's saved user://nivek_relay_cursor.txt,
+#                                read-only, 0 without one) and PASSes when nivek
+#                                accepts it ("ready", or replayed event frames,
+#                                which nivek only sends after a good token). FAIL
+#                                when it closes or times out before either (1008
+#                                "handshake failed" = token rejected), or no
 #                                device token is set. Events are counted and
 #                                dropped, never acted on; the socket is closed.
 #   twitch_token                 only with --auth: GET
@@ -57,15 +63,19 @@
 #                                saved Twitch user token (Authorization: OAuth).
 #                                PASS on 200 (login, time left, scope count), FAIL
 #                                on 401 or any other answer, SKIP with no saved
-#                                sign-in. Never refreshes the token and calls no
-#                                chat or Helix endpoint.
+#                                sign-in, or on 401 when the saved expiry has
+#                                passed and a refresh token is saved (normal; the
+#                                overlay refreshes it when it connects). Never
+#                                refreshes the token and calls no chat or Helix
+#                                endpoint.
 #   Both --auth checks run in tests/self_check_auth.gd, a headless Godot helper
 #   copied into a throwaway project (no autoloads, empty user://, throwaway HOME
 #   / XDG dirs). Twitcher keeps the tokens in auth.conf AES-encrypted with the
 #   key in encryption_key.cfg, so only Godot code can read them: the helper
-#   decrypts in process, reads auth.conf, encryption_key.cfg, settings.tres and
-#   nivek_relay.env read-only, and prints only its RSO_SC status lines (the rest
-#   of Godot's output is dropped). Paths reach it in env vars; the device token
+#   decrypts in process, reads auth.conf, encryption_key.cfg, settings.tres,
+#   nivek_relay.env and the relay cursor read-only, and prints only its RSO_SC
+#   status lines (the rest of Godot's output is dropped; tests only:
+#   RSO_SELF_CHECK_AUTH_LOG_COPY=FILE keeps a copy of it for a leak scan). Paths reach it in env vars; the device token
 #   only as NIVEK_DEVICE_TOKEN from your own environment. No value is on argv.
 #
 # Safety:
@@ -94,7 +104,7 @@ RELAY_URL_DEFAULT="wss://peanutbudderbot.com/api/overlay/connect" # RSSettings.n
 SIGN_IN_RESET_MARKER="twitch_sign_in_reset.pending" # RSTwitcher.SIGN_IN_RESET_MARKER
 
 usage() {
-	sed -n '9,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+	sed -n '9,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 }
 
@@ -466,6 +476,8 @@ run_auth_helper() {
 	KEEP_RELAY_ENV=1 RSO_SC_CHECKS="$want" RSO_SC_USER_DIR="$USER_DIR" RSO_SC_SETTINGS="$SETTINGS" \
 		RSO_SC_ENV_FILE="$ENV_FILE" run_godot "$log" 90 --headless --path "$proj" --script res://self_check_auth.gd
 	local rc=$? line rest st nm det seen=" "
+	# Tests only (tests/verify_isolation.sh scans it for leaked values).
+	[[ -n "${RSO_SELF_CHECK_AUTH_LOG_COPY:-}" ]] && cp "$log" "$RSO_SELF_CHECK_AUTH_LOG_COPY"
 	while IFS= read -r line; do
 		line="${line%$'\r'}"
 		[[ "$line" == "RSO_SC "* ]] || continue

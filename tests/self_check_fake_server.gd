@@ -10,7 +10,7 @@ extends SceneTree
 ##    CryptoKeyProvider: AES-ECB, PKCS#7, base64) and quit (exit 0, 1 on error).
 ##      RSO_FAKE_KEY            the 32-hex-char encryption key
 ##      RSO_FAKE_ACCESS_TOKEN   access token to store
-##      RSO_FAKE_REFRESH_TOKEN  refresh token to store
+##      RSO_FAKE_REFRESH_TOKEN  refresh token to store (empty: no refresh_token key)
 ##      RSO_FAKE_EXPIRED=1      expire_date in the past (else one hour ahead)
 ##
 ## 2. Otherwise serve on 127.0.0.1 (random ports) until RSO_FAKE_SECS (default
@@ -25,6 +25,7 @@ extends SceneTree
 ##    Writes "ws=<port> http=<port>" to RSO_FAKE_PORT_FILE once listening, and
 ##    appends one line per request to RSO_FAKE_LOG, e.g.
 ##      ws hello type=hello since_raw=0 keys=since,token,type token=good
+##    (since_raw: the digits of a plain JSON integer "since", else "other")
 ##      http GET /oauth2/validate auth=good
 ##    (whether a token matched, never a value).
 
@@ -107,7 +108,8 @@ func _poll_ws() -> void:
 			for k in d.keys():
 				keys.append(str(k))
 			keys.sort()
-			var since_raw := "0" if (text.contains("\"since\":0,") or text.contains("\"since\":0}")) else "other"
+			var m := RegEx.create_from_string("\"since\":(0|[1-9][0-9]*)[,}]").search(text)
+			var since_raw: String = m.get_string(1) if m != null else "other"
 			var good := not _good_device.is_empty() and str(d.get("token", "")) == _good_device
 			_log("ws hello type=%s since_raw=%s keys=%s token=%s" % [str(d.get("type", "")), since_raw, ",".join(keys), "good" if good else "bad"])
 			if good:
@@ -183,7 +185,9 @@ func _make_auth(dir: String) -> int:
 	cfg.set_value(section, "expire_date", expire)
 	cfg.set_value(section, "type", &"User Access Token")
 	cfg.set_value(section, "access_token", _encrypt(OS.get_environment("RSO_FAKE_ACCESS_TOKEN"), key))
-	cfg.set_value(section, "refresh_token", _encrypt(OS.get_environment("RSO_FAKE_REFRESH_TOKEN"), key))
+	var refresh := OS.get_environment("RSO_FAKE_REFRESH_TOKEN")
+	if not refresh.is_empty():
+		cfg.set_value(section, "refresh_token", _encrypt(refresh, key))
 	cfg.set_value(section, "scopes", "bits:read,channel:read:redemptions")
 	return 0 if cfg.save(dir.path_join("auth.conf")) == OK else 1
 

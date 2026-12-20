@@ -150,11 +150,15 @@ client ID or broadcaster ID, and writes nothing in your data folder. Exit code
 device token to the nivek relay the way the overlay does and passes when the
 relay accepts it; `twitch_token` asks Twitch (`id.twitch.tv/oauth2/validate`)
 whether your saved sign-in is still valid and shows the login, the time left
-and the number of scopes. The token is never printed, never refreshed, and no
-chat message is sent. **Close the overlay first**: the relay keeps one
-connection per streamer, so the check disconnects a running overlay (it
-reconnects on its own, but a channel-point redeem made in that moment runs no
-effect).
+and the number of scopes (an expired access token with a saved refresh token is
+a SKIP: normal after a few hours, the overlay refreshes it when it connects).
+The token is never printed, never refreshed, and no chat message is sent.
+**Close the overlay first**: the relay keeps one connection per streamer, so
+the check disconnects a running overlay. It reconnects on its own and gets the
+missed events replayed, but a replayed channel-point redeem or Turn Stream Off
+Power-up runs no effect. The gap lasts while the check is connected (it starts
+from the overlay's saved relay position, so usually a moment, at most about
+15 s) plus the overlay's reconnect delay.
 
 A finished setup looks like:
 
@@ -192,7 +196,7 @@ What a FAIL means:
 | `twitch_ready`, `twitch_sign_in` | Step 3.4: **Connect with Twitcher** once. |
 | `relay_reachable`, `twitch_reachable` | Network, DNS or firewall. These only test that the hosts answer; no token is sent. |
 | `relay_auth` (`--auth`) | "rejected": the device token is wrong or revoked; pair again and set the new token (step 4). "no device token": step 4. "could not connect" / "no answer": network, or a wrong `NIVEK_RELAY_URL`. |
-| `twitch_token` (`--auth`) | 401 "expired": normal after a few hours; the overlay refreshes it when it connects, or press **Reconnect with Twitcher**. 401 "revoked or invalid", "can't be decrypted" or "different Twitch application": press **Reconnect with Twitcher** (step 3.4). |
+| `twitch_token` (`--auth`) | 401 "revoked or invalid", 401 "expired and there is no refresh token", "can't be decrypted" or "different Twitch application": press **Reconnect with Twitcher** (step 3.4). (An expired access token with a saved refresh token is not a FAIL: it prints `SKIP twitch_token saved access token expired; ...`, which is normal after a few hours; the overlay refreshes it when it connects.) |
 
 All options and the exact rules: [docs/TESTING.md → Setup
 self-check](docs/TESTING.md#setup-self-check).
