@@ -32,6 +32,10 @@ signal channel_points_redeemed(RSTwitchEventData)
 signal followed(RSTwitchEventData)
 signal raided(RSTwitchEventData)
 signal subscribed(RSTwitchEventData)
+## Gift batches and resubs: routed by RSMain with the relay's copies
+## (RSMain.sub_raid_source) but shown as no alert, as before.
+signal sub_gifted(RSTwitchEventData)
+signal resubscribed(RSTwitchEventData)
 signal cheered(RSTwitchEventData)
 
 signal connected_to_twitch
@@ -671,6 +675,8 @@ func on_event(type: String, _data: Dictionary) -> void:
 		"channel.raid": raided.emit(data)
 		"channel.cheer": cheered.emit(data)
 		"channel.subscribe": subscribed.emit(data)
+		"channel.subscription.gift": sub_gifted.emit(data)
+		"channel.subscription.message": resubscribed.emit(data)
 
 
 func gather_user_info_from_username(username: String) -> RSUser:

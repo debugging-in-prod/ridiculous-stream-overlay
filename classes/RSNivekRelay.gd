@@ -11,9 +11,14 @@ class_name RSNivekRelay
 ## (RSMain routes both sources, RSMain.follow_source(): the relay's copy only
 ## while it owns follows, handles_follows, else Twitcher's), and slot machine
 ## spins (kind "slots") and roulette spins (kind "roulette") as raw payload
-## Dictionaries (slots_spun, roulette_spun). Subs, gift subs, resubs and raids
-## (kinds subscribe, sub_gift, resub, raid) stay on Twitcher: the relay's
-## copies are skipped. Unknown kinds are logged and skipped. Every event
+## Dictionaries (slots_spun, roulette_spun). Subs, gift batches, resubs and
+## raids (kinds subscribe, sub_gift, resub, raid) as the same RSTwitchEventData
+## signals as RSTwitcher (subscribed, sub_gifted, resubscribed, raided); RSMain
+## routes both sources per kind (RSMain.sub_raid_source: the relay's copy only
+## while handles_subscription confirms the kind's EventSub type). The ready
+## frame's broadcaster_user_id / broadcaster_user_login are passed on
+## (broadcaster_identity_received) so RSMain can fill a blank saved
+## broadcaster. Unknown kinds are logged and skipped. Every event
 ## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
 ## envelope id and seq (relay_event_id, relay_seq) so paid handlers can dedupe
 ## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers), plus how
@@ -74,6 +79,23 @@ signal channel_points_redeemed(data: RSTwitchEventData)
 ## has the type "channel.follow" and the same fields RSTwitcher fills, rebuilt
 ## from nivek's FollowPayload (follow_event_body).
 signal followed(data: RSTwitchEventData)
+
+## Mirror RSTwitcher.subscribed / sub_gifted / resubscribed / raided. RSMain
+## listens to both sources and passes each event on once
+## (RSMain.sub_raid_source, handles_subscription). `data` has the Twitch type
+## (channel.subscribe, channel.subscription.gift, channel.subscription.message,
+## channel.raid), rebuilt from nivek's flat payload (sub_event_body,
+## sub_gift_event_body, resub_event_body, raid_event_body).
+signal subscribed(data: RSTwitchEventData)
+signal sub_gifted(data: RSTwitchEventData)
+signal resubscribed(data: RSTwitchEventData)
+signal raided(data: RSTwitchEventData)
+
+## The ready frame named the streamer: `user_id` (digits) and `user_login`
+## (lowercase), either "" when nivek left it out, sent junk or couldn't look it
+## up. Emitted only when at least one is usable. RSMain fills a blank saved
+## broadcaster_id / broadcaster_name from it (RSMain.apply_relay_identity).
+signal broadcaster_identity_received(user_id: String, user_login: String)
 
 ## Custom Power-up redemptions (paid with Bits). These have no twitcher
 ## equivalent -- the addon predates the event -- so they only come via nivek.
@@ -157,6 +179,26 @@ const _KIND_FOLLOW := "follow"
 ## follows (handles_follows); otherwise Twitcher delivers them
 ## (RSMain.follow_source).
 const FOLLOW_SUBSCRIPTION := "channel.follow"
+const _KIND_SUBSCRIBE := "subscribe"
+const _KIND_SUB_GIFT := "sub_gift"
+const _KIND_RESUB := "resub"
+const _KIND_RAID := "raid"
+## Relay kind -> the EventSub type nivek must have confirmed before the relay
+## owns that kind (handles_subscription; RSMain.sub_raid_source), which is
+## also the RSTwitchEventData type both sources build.
+const SUB_RAID_SUBSCRIPTIONS := {
+	"subscribe": "channel.subscribe",
+	"sub_gift": "channel.subscription.gift",
+	"resub": "channel.subscription.message",
+	"raid": "channel.raid",
+}
+## Relay kind -> the signal it is emitted on (same name on RSTwitcher and RSMain).
+const SUB_RAID_SIGNALS := {
+	"subscribe": &"subscribed",
+	"sub_gift": &"sub_gifted",
+	"resub": &"resubscribed",
+	"raid": &"raided",
+}
 const _KIND_SLOTS := "slots"
 const _KIND_ROULETTE := "roulette"
 const _KIND_GOAL := "goal"
@@ -215,9 +257,14 @@ var goal_frames_invalid: int = 0
 ## follow frames dropped because the payload was unusable (follow_event_body
 ## returned {}; read by the smoke test). The cursor still advances past them.
 var follow_invalid: int = 0
-## subscribe / sub_gift / resub / raid frames skipped: Twitcher delivers those
-## (read by the smoke test). The cursor still advances past them.
-var twitcher_only_skipped: int = 0
+## subscribe / sub_gift / resub / raid frames dropped because the payload was
+## unusable (the *_event_body builders returned {}; read by the smoke test).
+## The cursor still advances past them.
+var sub_raid_invalid: int = 0
+## The streamer named by the latest ready frame ("" when not sent or unusable;
+## kept across reconnects until a ready frame names one again).
+var broadcaster_user_id: String = ""
+var broadcaster_user_login: String = ""
 ## Event frames dropped as already handled (rules 1 and 2 in the class doc). See
 ## _handle_event; read by the smoke test.
 var events_skipped: int = 0
@@ -244,7 +291,7 @@ var started: bool = false
 func start() -> void:
 	started = true
 	if not is_enabled():
-		_log.i("nivek relay disabled (relay url or device token not set); cheers, channel-point redemptions and follows stay on the Twitch path")
+		_log.i("nivek relay disabled (relay url or device token not set); cheers, channel-point redemptions, follows, subs and raids stay on the Twitch path")
 		return
 
 	_last_seq = _load_cursor()
@@ -301,7 +348,41 @@ func enabled_subscription_types() -> PackedStringArray:
 ## frame that added or revoked types). When false, RSMain takes follows from
 ## Twitcher instead and drops the relay's copy.
 func handles_follows() -> bool:
-	return _ready_seen and is_enabled() and _enabled_subscription_types.has(FOLLOW_SUBSCRIPTION)
+	return handles_subscription(FOLLOW_SUBSCRIPTION)
+
+
+## True when the relay owns events of EventSub type `type` right now (same
+## rule as handles_follows): configured, caught up ("ready") on an open
+## connection, and `type` is in nivek's latest enabled_subscription_types.
+## RSMain.sub_raid_source asks this per kind (SUB_RAID_SUBSCRIPTIONS).
+func handles_subscription(type: String) -> bool:
+	return _ready_seen and is_enabled() and _enabled_subscription_types.has(type)
+
+
+## The ready frame's broadcaster_user_id and broadcaster_user_login as
+## {"id": String, "login": String}. The id is kept only when it is all digits
+## (a JSON number is accepted too); the login must be a string and is
+## stripped, lowercased and kept only when it is a valid Twitch login
+## (letters, digits, underscore, 1-25).
+## Missing, null or junk reads "". Static for the smoke test.
+static func parse_broadcaster_identity(frame: Dictionary) -> Dictionary:
+	var id := _payload_str(frame, "broadcaster_user_id").strip_edges()
+	if not (id.is_valid_int() and not id.begins_with("-") and not id.begins_with("+")):
+		id = ""
+	var login_v: Variant = frame.get("broadcaster_user_login")
+	var login := (login_v as String).strip_edges().to_lower() if login_v is String else ""
+	if not _is_twitch_login(login):
+		login = ""
+	return {"id": id, "login": login}
+
+
+static func _is_twitch_login(login: String) -> bool:
+	if login.is_empty() or login.length() > 25:
+		return false
+	for ch: String in login:
+		if not ((ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") or ch == "_"):
+			return false
+	return true
 
 
 ## A ready or `subscriptions` frame's `enabled_subscription_types` as a set (type ->
@@ -437,7 +518,10 @@ func _on_open() -> void:
 func _log_follow_owner(field_sent: bool) -> void:
 	var owner := "relay" if handles_follows() else "twitch (%s not confirmed)" % FOLLOW_SUBSCRIPTION
 	var note := "" if field_sent else " (no enabled_subscription_types yet: nivek doesn't know them yet, or an older nivek)"
-	_log.i("nivek relay: follows from %s%s; subs and raids from twitch" % [owner, note])
+	var subs := PackedStringArray()
+	for kind: String in SUB_RAID_SUBSCRIPTIONS:
+		subs.append("%s from %s" % [kind, "relay" if handles_subscription(SUB_RAID_SUBSCRIPTIONS[kind]) else "twitch"])
+	_log.i("nivek relay: follows from %s%s; %s" % [owner, note, ", ".join(subs)])
 
 
 ## Per-connection state, cleared when a connection opens (and on restart): not
@@ -484,6 +568,7 @@ func _on_message(bytes: PackedByteArray) -> void:
 			# (empty otherwise); a later `subscriptions` frame fills it in.
 			if frame.has("enabled_subscription_types"):
 				_set_enabled_subscription_types(parse_enabled_subscription_types(frame))
+			_handle_ready_identity(frame)
 			_log.i("nivek relay caught up (ready) at seq %d" % _last_seq)
 			_log_follow_owner(_enabled_subscription_types_known)
 			_flush_replayed_slots()
@@ -497,6 +582,24 @@ func _on_message(bytes: PackedByteArray) -> void:
 		_:
 			# pong or anything else: nothing to do (WebSocketPeer auto-pongs pings).
 			pass
+
+
+# The streamer named by a ready frame (newer nivek): stored and passed on to
+# RSMain, which fills only a blank saved broadcaster. Missing or unusable
+# fields (older nivek, or nivek's lookup failed) change nothing and never
+# touch the connection. Logs the login only, never the id.
+func _handle_ready_identity(frame: Dictionary) -> void:
+	var who := parse_broadcaster_identity(frame)
+	var id: String = who["id"]
+	var login: String = who["login"]
+	if id.is_empty() and login.is_empty():
+		if frame.has("broadcaster_user_id") or frame.has("broadcaster_user_login"):
+			_log.w("nivek relay: ready frame names no usable broadcaster, ignored")
+		return
+	broadcaster_user_id = id
+	broadcaster_user_login = login
+	_log.i("nivek relay: ready names broadcaster %s" % (login if not login.is_empty() else "(no login)"))
+	broadcaster_identity_received.emit(id, login)
 
 
 # A live `subscriptions` frame: nivek's complete, authoritative set of enabled
@@ -625,14 +728,23 @@ func _handle_event(event: Variant) -> void:
 				var data := _with_relay_ids(RSTwitchEventData.create_from_event_body("channel.follow", body), event_id, seq, paid_ctx)
 				_log.i("nivek relay: follow (%s, seq %d) user=%s" % ["replayed" if data.relay_replay else "live", seq, data.username])
 				followed.emit(data)
-		"subscribe", "sub_gift", "resub", "raid":
-			# Subs, gift subs, resubs and raids come from Twitcher only (as
-			# before the relay knew these kinds): the relay's copy is skipped,
-			# the cursor below still advances. Moving them to the relay needs a
-			# reliable way to tell repeated same-key events apart across the
-			# two sources (ROADMAP.md).
-			twitcher_only_skipped += 1
-			_log.d("nivek relay: %s event (seq %d) skipped, Twitcher delivers it" % [kind, seq])
+		_KIND_SUBSCRIBE, _KIND_SUB_GIFT, _KIND_RESUB, _KIND_RAID:
+			# Rebuilt into the Twitch body shape RSTwitcher hands the parser, so
+			# consumers get an identical event whichever source delivered it.
+			# Emitted whether or not the relay owns the kind: RSMain's router
+			# drops it unless handles_subscription confirms the kind, and pairs
+			# it with Twitcher's copy (RSMain._route_sub_raid). Envelope-id
+			# dedupe and the replayed / stale rule are applied there too. Only
+			# usernames are logged, never ids.
+			var body := sub_raid_event_body(kind, payload)
+			if body.is_empty():
+				sub_raid_invalid += 1
+				_log.w("nivek relay: %s event (seq %d) with a missing or unusable payload, ignored" % [kind, seq])
+			else:
+				var data := _with_relay_ids(RSTwitchEventData.create_from_event_body(SUB_RAID_SUBSCRIPTIONS[kind], body), event_id, seq, paid_ctx)
+				var who := data.from_broadcaster_username if kind == _KIND_RAID else data.username
+				_log.i("nivek relay: %s (%s, seq %d) user=%s" % [kind, "replayed" if data.relay_replay else "live", seq, who])
+				emit_signal(SUB_RAID_SIGNALS[kind], data)
 		_KIND_SLOTS:
 			# Passed on as-is with how it arrived (see slots_spun):
 			# RSCustom.on_slots_spun validates the fields, drops duplicates
@@ -726,6 +838,124 @@ static func follow_event_body(payload: Variant) -> Dictionary:
 	if user_id.is_valid_int():
 		body["user_id"] = user_id
 	return body
+
+
+## The Twitch EventSub body for relay kind `kind` (subscribe, sub_gift, resub,
+## raid) built from nivek's flat payload, or {} when unusable. Static for the
+## smoke test.
+static func sub_raid_event_body(kind: String, payload: Variant) -> Dictionary:
+	match kind:
+		_KIND_SUBSCRIBE: return sub_event_body(payload)
+		_KIND_SUB_GIFT: return sub_gift_event_body(payload)
+		_KIND_RESUB: return resub_event_body(payload)
+		_KIND_RAID: return raid_event_body(payload)
+	return {}
+
+
+# user_login / user_name (and user_id when it is a whole number) from a flat
+# payload, or {} when neither name is usable.
+static func _user_fields(p: Dictionary) -> Dictionary:
+	var login := _payload_str(p, "user_login")
+	var display := _payload_str(p, "user_name")
+	if login.strip_edges().is_empty() and display.strip_edges().is_empty():
+		return {}
+	var out := {"user_login": login, "user_name": display}
+	var user_id := _payload_str(p, "user_id")
+	if user_id.is_valid_int():
+		out["user_id"] = user_id
+	return out
+
+
+# Tier as Twitch's string ("1000" / "2000" / "3000"); a number is accepted.
+# Missing or junk: "0" (the parser reads tier 0; the alert shows Tier 1).
+static func _tier_str(p: Dictionary) -> String:
+	return str(maxi(_payload_int(p, "tier"), 0))
+
+
+## nivek's subscribe payload (user_id, user_login, user_name, tier, is_gift) as
+## the "channel.subscribe" body, or {} when not an object or no viewer name.
+## is_gift reads true only for true / "true".
+static func sub_event_body(payload: Variant) -> Dictionary:
+	if typeof(payload) != TYPE_DICTIONARY:
+		return {}
+	var p: Dictionary = payload
+	var body := _user_fields(p)
+	if body.is_empty():
+		return {}
+	body["tier"] = _tier_str(p)
+	body["is_gift"] = _payload_bool(p, "is_gift")
+	return body
+
+
+## nivek's sub_gift payload (user_*, is_anonymous, tier, total,
+## cumulative_total) as the "channel.subscription.gift" body, or {} when not
+## an object, or a named gift without a gifter name (an anonymous gift needs
+## none).
+static func sub_gift_event_body(payload: Variant) -> Dictionary:
+	if typeof(payload) != TYPE_DICTIONARY:
+		return {}
+	var p: Dictionary = payload
+	var anon := _payload_bool(p, "is_anonymous")
+	var body := _user_fields(p)
+	if body.is_empty():
+		if not anon:
+			return {}
+		body = {"user_login": "", "user_name": ""}
+	body["is_anonymous"] = anon
+	body["tier"] = _tier_str(p)
+	body["total"] = _payload_int(p, "total")
+	body["cumulative_total"] = _payload_int(p, "cumulative_total")
+	return body
+
+
+## nivek's resub payload (user_*, tier, message, cumulative_months,
+## streak_months, duration_months) as the "channel.subscription.message" body
+## (message as Twitch's {text}), or {} when not an object or no viewer name.
+static func resub_event_body(payload: Variant) -> Dictionary:
+	if typeof(payload) != TYPE_DICTIONARY:
+		return {}
+	var p: Dictionary = payload
+	var body := _user_fields(p)
+	if body.is_empty():
+		return {}
+	var msg: Variant = p.get("message")
+	if msg is Dictionary:
+		msg = (msg as Dictionary).get("text")
+	body["message"] = {"text": msg if msg is String else ""}
+	body["tier"] = _tier_str(p)
+	body["cumulative_months"] = _payload_int(p, "cumulative_months")
+	body["streak_months"] = _payload_int(p, "streak_months")
+	body["duration_months"] = _payload_int(p, "duration_months")
+	return body
+
+
+## nivek's raid payload (from_broadcaster_user_id, from_broadcaster_user_login,
+## from_broadcaster_user_name, viewers) as the "channel.raid" body, or {} when
+## not an object or no raider name. from_broadcaster_user_id is "0" unless a
+## whole number (the parser needs the key).
+static func raid_event_body(payload: Variant) -> Dictionary:
+	if typeof(payload) != TYPE_DICTIONARY:
+		return {}
+	var p: Dictionary = payload
+	var login := _payload_str(p, "from_broadcaster_user_login")
+	var display := _payload_str(p, "from_broadcaster_user_name")
+	if login.strip_edges().is_empty() and display.strip_edges().is_empty():
+		return {}
+	var raider_id := _payload_str(p, "from_broadcaster_user_id")
+	return {
+		"from_broadcaster_user_id": raider_id if raider_id.is_valid_int() else "0",
+		"from_broadcaster_user_login": login,
+		"from_broadcaster_user_name": display,
+		"viewers": maxi(_payload_int(p, "viewers"), 0),
+	}
+
+
+# payload[key] as a bool: true or "true" (any case), else false.
+static func _payload_bool(payload: Dictionary, key: String) -> bool:
+	var v: Variant = payload.get(key)
+	if v is bool:
+		return v
+	return v is String and (v as String).strip_edges().to_lower() == "true"
 
 
 ## nivek's flat redemption payload (overlayrelay.RedemptionPayload: user_id,

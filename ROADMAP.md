@@ -132,38 +132,30 @@ that removes the need for users to bring their own Twitch client ID/secret.
   unchanged and passes `tests/run_upgrade.sh` plus a new upgrade fixture;
   renamed keys go in `RSSettings.LEGACY_RENAMED_KEYS`; credential values are
   never printed or logged.
-- Current state: cheers and channel-point redemptions use the nivek relay
-  when it is configured (device token and relay URL), and fall back to
-  Twitcher otherwise (`RS.cheer_source()` / `RS.redemption_source()`).
-  Follows use the relay only while nivek's latest `enabled_subscription_types`
-  lists `channel.follow` (nivek PR #315; the broadcaster must grant nivek
-  `moderator:read:followers`), else Twitcher (`RS.follow_source()`; see
-  `docs/FEATURES.md` 2b). A relay event gives the same `RSTwitchEventData` as
-  the Twitch one. Power-ups were relay-only already. Subs, gift subs, resubs
-  and raids stay on Twitcher (the relay's copies are skipped), as does
-  everything else.
-- Open: move subs (with gift subs and resubs) and raids to the relay. Needs a
-  reliable way to tell repeated same-key events apart across Twitcher and
-  nivek (two gifted subs to one viewer, one raider twice), so a source
-  switch can't lose or double one.
+- Current state: all seven Twitch event kinds (cheer, channel-point
+  redemption, follow, sub, gift batch, resub, raid) come from the nivek relay
+  with only a device token. Cheers and redemptions use the relay whenever it
+  is configured (`RS.cheer_source()` / `RS.redemption_source()`); follows,
+  subs, gift batches, resubs and raids use it per kind while nivek's latest
+  `enabled_subscription_types` lists the kind's type, else Twitcher
+  (`RS.follow_source()`, `RS.sub_raid_source()`; see `docs/FEATURES.md` 2b).
+  The streamer's identity comes from nivek's ready frame and fills a blank
+  `broadcaster_id` / `broadcaster_name`. Everything else stays on Twitcher.
 - Open (overlay side, not blocked): whether to show a gift-batch alert from
   `sub_gift` (instead of, or collapsing, the per-recipient gifted-sub alerts)
-  and a resub alert from `resub`; the Twitcher path has neither today. Live
+  and a resub alert from `resub`; neither path shows one today. Live
   follow-bot waves are not throttled or collapsed (replayed ones are skipped).
-- Blocked on nivek before Twitcher can be removed (the overlay takes `cheer`,
-  `redemption`, `power_up` and `follow` from the relay today; don't guess the
-  wire format of the rest, wait for nivek to define it):
+- Blocked on nivek before Twitcher can be removed (don't guess the wire
+  format of the rest, wait for nivek to define it):
   - live chat: messages, chat commands, the first-session message, chat
     colours, sending chat and announcements;
   - the broadcaster API calls the overlay makes (user lookups for the
     redeemer and for follower names, custom rewards, stream title, raids,
     shoutouts and the rest `RSTwitcher` wraps);
-  - the streamer's identity (broadcaster id and name) from nivek instead of
-    the saved settings;
   - one-click pairing in the browser, replacing the pasted device token.
-- Open questions: the relay event shape and ordering for each remaining
-  Twitch event and for chat; how the streamer signs
-  in through nivek (browser consent stays with the streamer); what replaces
+- Open questions: the relay event shape and ordering for chat; how the
+  streamer signs in through nivek (browser consent stays with the streamer);
+  what replaces
   "Connect with Twitcher" in the config window; what `RS.cheer_source()`,
   `RS.redemption_source()` and `RS.follow_source()` fall back to without a
   relay token once Twitcher is gone; whether cheers and redemptions should
@@ -333,8 +325,8 @@ Work items, in order:
 ## 7. Next five steps
 
 1. Keep replacing Twitcher with nivek for Twitch auth and events (Near-term,
-   section 4; issue #80): the next steps wait on nivek relaying the events
-   and calls listed there.
+   section 4; issue #80): the next steps wait on nivek relaying chat and the
+   API calls listed there.
 2. M1: run the tests and the manual checklist on the Windows laptop,
    including window fit at boot; look into the Rapier warnings on 4.6.3.
 3. M2: decide the chat panel default.

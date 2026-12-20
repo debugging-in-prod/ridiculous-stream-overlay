@@ -41,8 +41,10 @@ func connect_twitcher_events() -> void:
 	# Cheers come from the nivek relay when configured, else direct from Twitch,
 	# so bit totals track whichever source is actually delivering cheers.
 	RS.cheer_source().cheered.connect(_on_cheered)
-	RS.twitcher.raided.connect(_on_raided)
-	RS.twitcher.subscribed.connect(_on_subscribed)
+	# Subs and raids from RSMain's router: each one once, from the source that
+	# owns the kind (RS.sub_raid_source()).
+	RS.raided.connect(_on_raided)
+	RS.subscribed.connect(_on_subscribed)
 #endregion
 
 
