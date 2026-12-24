@@ -462,6 +462,15 @@ func _check_preserve() -> void:
 		expected.has("thanks_position"), RS.settings.thanks_position, opt.selected if opt else -1,
 		opt.get_item_text(opt.selected) if opt and opt.selected >= 0 else ""])
 
+	# The thanks banner's slots / rewards toggles are newer than the fixture
+	# format and not in it: both load on and the config toggles show it.
+	var credits_default: bool = not expected.has("thanks_slots_enabled") and not expected.has("thanks_redemptions_enabled") \
+		and RS.settings.thanks_slots_enabled and RS.settings.thanks_redemptions_enabled \
+		and wc.ck_thanks_slots.button_pressed and wc.ck_thanks_redemptions.button_pressed
+	_report("thanks_credits_default", credits_default, "slots=%s/%s redemptions=%s/%s (setting/toggle)" % [
+		RS.settings.thanks_slots_enabled, wc.ck_thanks_slots.button_pressed,
+		RS.settings.thanks_redemptions_enabled, wc.ck_thanks_redemptions.button_pressed])
+
 	# The fixture's OBS WebSocket values show in the config window's drawer
 	# (collapsed, password field secret), and OBS is not connected (the overlay
 	# was not started). Booleans only in the details: no values are printed.
@@ -574,6 +583,7 @@ func _check_preserve() -> void:
 	# Close-request save (window X / Alt+F4 path), invoked on RS directly so
 	# the test keeps running.
 	wc._on_sp_thanks_min_bits_changed(PRESERVE_THANKS_MIN_BITS)
+	wc.ck_thanks_redemptions.button_pressed = false # the restart case loads it back
 	RS.notification(NOTIFICATION_WM_CLOSE_REQUEST)
 	var flushed2: bool = not RS._settings_dirty
 	var after_close := _reload(path)
@@ -581,6 +591,9 @@ func _check_preserve() -> void:
 	var new_field2: bool = after_close != null and after_close.thanks_min_bits == PRESERVE_THANKS_MIN_BITS
 	_report("close_request_save_preserves", flushed2 and new_field2 and bad2.is_empty(),
 		"flushed=%s new_field_written=%s differs: %s" % [flushed2, new_field2, ", ".join(bad2)])
+	_report("thanks_credits_saved", after_close != null and after_close.thanks_slots_enabled \
+		and not after_close.thanks_redemptions_enabled and bad2.is_empty(),
+		"slots on and redemptions off not on disk, or other values differ: %s" % ", ".join(bad2))
 	_report("retired_keys_dropped_close", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 	# The Discord invite field (Enter): written next to every fixture value.
 	wc.ln_discord_url.text = PRESERVE_DISCORD
@@ -964,6 +977,9 @@ func _check_restart() -> void:
 	var preserve_ok: bool = s.thanks_min_bits == PRESERVE_THANKS_MIN_BITS and s.discord_url == PRESERVE_DISCORD
 	_report("restart_preserve_values", preserve_ok, "thanks_min_bits=%d discord_url_is_preserve_value=%s" % [
 		s.thanks_min_bits, s.discord_url == PRESERVE_DISCORD])
+	_report("restart_thanks_credits", s.thanks_slots_enabled and not s.thanks_redemptions_enabled \
+		and RS.win_config.ck_thanks_slots.button_pressed and not RS.win_config.ck_thanks_redemptions.button_pressed,
+		"slots=%s redemptions=%s" % [s.thanks_slots_enabled, s.thanks_redemptions_enabled])
 	var obs_ok: bool = s.obs_overlay_scene == PRESERVE_OBS_SCENE \
 		and s.obs_mic_input == RSSettings.OBS_NAME_DEFAULTS[&"obs_mic_input"]
 	_report("restart_obs_names", obs_ok, "overlay_scene_is_preserve_value=%s mic_input_is_default=%s" % [

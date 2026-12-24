@@ -1,6 +1,6 @@
 extends Node
 class_name RSThanks
-## Viewer credit for paid triggers (Feature A): a short banner naming who did
+## Viewer credit (Feature A): a short banner naming who did
 ## what ("viewer123 unleashed Beans!") plus a thank-you line. Created in code
 ## under Modules by RSMain.start_everything (RS.thanks), like RSEventAlerts,
 ## RSCheer and RSSlots.
@@ -8,8 +8,17 @@ class_name RSThanks
 ## Credited (from RSCustom, after the relay-id dedupe, so a duplicate id never
 ## makes a second banner): cheers (on_cheered, relay or direct Twitch path) and
 ## power-ups / extension SKUs whose effect was accepted (RSEffects.run returned
-## STARTED or QUEUED). Not channel-point redemptions, not slots. Replays after a
+## STARTED or QUEUED). Replays after a
 ## restart are credited like live events, same as the effects they credit.
+## Free triggers (FREE_KINDS), each with its own toggle on top of thanks_enabled:
+## slots spins ("viewer123 spun the slots!", thanks_slots_enabled), credited by
+## RSSlots when the spin starts on screen and never giving away the result; and
+## channel-point redemptions ("viewer123 redeemed <reward>!",
+## thanks_redemptions_enabled), credited by RSCustom when the reward does
+## something on the overlay (a vetted one: once it is accepted). They can come
+## fast, so the same viewer and trigger gets one banner per free_repeat_s, and a
+## free credit is skipped while FREE_WAITING_MAX banners already wait: a burst
+## never fills the queue ahead of paid credits.
 ## Never shows the Bits amount, plays no sound. One exception (Feature B5,
 ## credit_goal): the group goal banner names nivek's top contributor with their
 ## Bits total, or thanks chat when there is none; RSGoalUnlock calls it once per
@@ -30,6 +39,10 @@ signal banner_shown(text: String)
 const KIND_CHEER := &"cheer"
 const KIND_POWER_UP := &"power_up"
 const KIND_EXTENSION := &"extension"
+## Slots spin shown by RSSlots, and a channel-point redemption that ran.
+const KIND_SLOTS := &"slots"
+const KIND_REDEMPTION := &"redemption"
+const FREE_KINDS: Array[StringName] = [KIND_SLOTS, KIND_REDEMPTION]
 ## Group goal unlocked (credit_goal).
 const KIND_GOAL := &"goal"
 
@@ -52,10 +65,10 @@ const PREVIEW_LABEL := "Beans"
 ## second line when there is no top contributor to name.
 const GOAL_ANONYMOUS := "An anonymous cheerer"
 const GOAL_CHAT_LINE := "Thanks, chat!"
-## Goal banner main line: up to this many characters at THANKS_FONT_SIZE;
-## longer text shrinks the font (not below GOAL_FONT_MIN) before the ellipsis.
-const GOAL_FIT_CHARS := 36
-const GOAL_FONT_MIN := 28
+## Main line: up to this many characters at THANKS_FONT_SIZE; longer text
+## shrinks the font (not below FONT_MIN) before the ellipsis.
+const FIT_CHARS := 36
+const FONT_MIN := 28
 
 const THANKS_GROUP := &"rs_thanks"
 # Above the event alerts (100), the cheerleaders (101) and slots (102), below
@@ -72,6 +85,12 @@ const THANKS_LINE_COLOR := Color.WHITE
 const THANKS_POP_S := 0.25
 const THANKS_POP_SCALE := 0.6
 const THANKS_FADE_OUT_S := 0.3
+## Sparkle burst as the banner pops in: one shot, drawn behind the text and gone
+## in under a second. Few CPU particles and one small shared texture, so it costs
+## next to nothing per frame on any platform.
+const BURST_AMOUNT := 28
+const BURST_LIFETIME_S := 0.9
+const BURST_TEXTURE_PX := 16
 
 const DURATION_MIN_S := 2.0
 const DURATION_MAX_S := 8.0
@@ -82,20 +101,32 @@ const DURATION_MAX_S := 8.0
 ## (9 x (3.5 + 0.2)), so a banner is never very late.
 const QUEUE_CAP := 8
 const QUEUE_GAP_S := 0.2
+## Free credits (FREE_KINDS) only: skipped while this many banners already wait,
+## and default seconds before the same viewer + trigger is credited again.
+const FREE_WAITING_MAX := 2
+const FREE_REPEAT_S := 30.0
 
 var queue := RSEffects.Queue.new("thanks", QUEUE_CAP, QUEUE_GAP_S)
 ## Banners shown, credits accepted into the queue, and credits refused because
-## the banner is off (thanks_enabled) or the cheer was below thanks_min_bits.
+## the banner (thanks_enabled) or the kind's own toggle is off, or the cheer was
+## below thanks_min_bits. throttled: free credits skipped as a repeat or because
+## the queue was busy.
 ## Dropped credits (full queue): dropped (= queue.dropped).
 var shown := 0
 var credited := 0
 var suppressed := 0
+var throttled := 0
 var dropped: int:
 	get:
 		return queue.dropped
 ## Tests only: > 0 shows each banner this many seconds instead of
 ## RSSettings.thanks_duration_s (no clamp).
 var seconds_override := 0.0
+## Seconds before the same viewer + free trigger is credited again (0 = always
+## credited). A var so tests can turn it off.
+var free_repeat_s := FREE_REPEAT_S
+var _free_last_ms: Dictionary = {} # "<kind>|<who>|<label>" -> ticks msec of its last credit
+var _burst_texture: GradientTexture2D
 var _layer: CanvasLayer
 var _root: Control
 var _text := ""
@@ -110,17 +141,21 @@ func _init() -> void:
 
 
 func start() -> void:
-	_log.i("Started (enabled=%s position=%s duration=%.1f s min_bits=%d)" % [
-		RS.settings.thanks_enabled, preset_or_default(RS.settings.thanks_position),
+	_log.i("Started (enabled=%s slots=%s redemptions=%s position=%s duration=%.1f s min_bits=%d)" % [
+		RS.settings.thanks_enabled, RS.settings.thanks_slots_enabled,
+		RS.settings.thanks_redemptions_enabled, preset_or_default(RS.settings.thanks_position),
 		duration_s(), RS.settings.thanks_min_bits])
 
 
 #region Public API
-## Credits one paid trigger: kind KIND_CHEER / KIND_POWER_UP / KIND_EXTENSION,
+## Credits one trigger: kind KIND_CHEER / KIND_POWER_UP / KIND_EXTENSION /
+## KIND_SLOTS / KIND_REDEMPTION,
 ## who = the viewer's name (sanitised; "" -> NO_NAME; ignored for extensions),
-## label = the effect's RSEffects Entry.label (ignored for cheers), bits = the
+## label = the effect's RSEffects Entry.label, or the reward title for a
+## redemption (ignored for cheers and slots), bits = the
 ## cheer amount (compared with thanks_min_bits, never shown). True if the
-## banner was queued; false if off, below min bits, or dropped (full queue).
+## banner was queued; false if off, below min bits, throttled (free kinds) or
+## dropped (full queue).
 func credit(kind: StringName, who: String, label: String = "", bits: int = 0) -> bool:
 	if not RS.settings.thanks_enabled:
 		suppressed += 1
@@ -130,7 +165,41 @@ func credit(kind: StringName, who: String, label: String = "", bits: int = 0) ->
 		suppressed += 1
 		_log.i("Thanks (cheer) not shown: below thanks_min_bits (%d)" % RS.settings.thanks_min_bits)
 		return false
-	return _enqueue(kind, banner_text(kind, who, label))
+	if not FREE_KINDS.has(kind):
+		return _enqueue(kind, banner_text(kind, who, label))
+	if not _free_kind_enabled(kind):
+		suppressed += 1
+		_log.i("Thanks (%s) not shown: turned off" % kind)
+		return false
+	return _credit_free(kind, who, label)
+
+
+static func _free_kind_enabled(kind: StringName) -> bool:
+	return RS.settings.thanks_slots_enabled if kind == KIND_SLOTS else RS.settings.thanks_redemptions_enabled
+
+
+# Spam guard for the free kinds (see FREE_WAITING_MAX, free_repeat_s). Only a
+# credit that was queued starts the repeat window.
+func _credit_free(kind: StringName, who: String, label: String) -> bool:
+	var now := Time.get_ticks_msec()
+	# Forget expired windows, so the dictionary only holds recent viewers.
+	for k: String in _free_last_ms.keys():
+		if now - int(_free_last_ms[k]) >= int(free_repeat_s * 1000.0):
+			_free_last_ms.erase(k)
+	var key := "%s|%s|%s" % [kind, who.to_lower(), label]
+	var why := ""
+	if _free_last_ms.has(key):
+		why = "same viewer and trigger less than %.0f s ago" % free_repeat_s
+	elif queue.waiting_count() >= FREE_WAITING_MAX:
+		why = "%d banners already waiting" % queue.waiting_count()
+	if not why.is_empty():
+		throttled += 1
+		_log.i("Thanks (%s) skipped: %s" % [kind, why])
+		return false
+	if not _enqueue(kind, banner_text(kind, who, label)):
+		return false
+	_free_last_ms[key] = now
+	return true
 
 
 ## Thanks for an unlocked group goal (RSGoalUnlock): names the top contributor
@@ -205,13 +274,21 @@ static func clean_name(who: String) -> String:
 	return NO_NAME if n.is_empty() else n
 
 
-## "<name> cheered!" for a cheer, "<name> unleashed <label>!" otherwise.
+## "<name> cheered!" for a cheer, "<name> spun the slots!" for a slots spin,
+## "<name> redeemed <label>!" for a channel-point reward (no second mark when the
+## title already ends in "!" or "?"), "<name> unleashed <label>!" otherwise.
 ## Extension purchases always read NO_NAME. Never includes a Bits amount.
 static func banner_text(kind: StringName, who: String, label: String) -> String:
 	var n := NO_NAME if kind == KIND_EXTENSION else clean_name(who)
 	if kind == KIND_CHEER:
 		return "%s cheered!" % n
+	if kind == KIND_SLOTS:
+		return "%s spun the slots!" % n
 	var l := RSSlots.slots_clean_text(label, LABEL_MAX)
+	if kind == KIND_REDEMPTION:
+		if l.is_empty():
+			l = "a reward"
+		return "%s redeemed %s%s" % [n, l, "" if l.ends_with("!") or l.ends_with("?") else "!"]
 	if l.is_empty():
 		l = "something"
 	return "%s unleashed %s!" % [n, l]
@@ -233,12 +310,12 @@ static func goal_banner(title: String, top: Dictionary) -> PackedStringArray:
 	return PackedStringArray(["%s topped the %s goal with %d Bits!" % [n, g, maxi(int(top.get("bits", 0)), 0)], THANKS_LINE])
 
 
-## Main line font size for a goal banner: THANKS_FONT_SIZE up to GOAL_FIT_CHARS
-## characters, then shrunk in proportion, not below GOAL_FONT_MIN.
-static func goal_font_size(text: String) -> int:
-	if text.length() <= GOAL_FIT_CHARS:
+## Main line font size: THANKS_FONT_SIZE up to FIT_CHARS characters, then shrunk
+## in proportion, not below FONT_MIN.
+static func fit_font_size(text: String) -> int:
+	if text.length() <= FIT_CHARS:
 		return THANKS_FONT_SIZE
-	return maxi(GOAL_FONT_MIN, floori(float(THANKS_FONT_SIZE * GOAL_FIT_CHARS) / float(text.length())))
+	return maxi(FONT_MIN, floori(float(THANKS_FONT_SIZE * FIT_CHARS) / float(text.length())))
 
 
 static func preset_or_default(preset: String) -> String:
@@ -265,8 +342,7 @@ static func region(preset: String, vp: Vector2) -> Rect2:
 # One Entry per credit (the text is baked into its callable). The event data
 # only names the banner in the queue's drop warning (RSEffects.describe).
 func _enqueue(kind: StringName, text: String, line: String = THANKS_LINE) -> bool:
-	var font_size := goal_font_size(text) if kind == KIND_GOAL else THANKS_FONT_SIZE
-	var e := RSEffects.Entry.new("thanks_%s" % kind, func(_u, _d): await _show(text, line, font_size))
+	var e := RSEffects.Entry.new("thanks_%s" % kind, func(_u, _d): await _show(text, line))
 	e.queue = queue
 	e.abort = hide_now
 	var d := RSTwitchEventData.new()
@@ -278,7 +354,7 @@ func _enqueue(kind: StringName, text: String, line: String = THANKS_LINE) -> boo
 
 
 # Awaited by the queue: shows one banner and returns when it is gone.
-func _show(text: String, line: String = THANKS_LINE, font_size: int = THANKS_FONT_SIZE) -> void:
+func _show(text: String, line: String = THANKS_LINE) -> void:
 	hide_now()
 	var dur := duration_s()
 	var r := current_region()
@@ -294,8 +370,12 @@ func _show(text: String, line: String = THANKS_LINE, font_size: int = THANKS_FON
 	root.size = r.size
 	root.pivot_offset = r.size / 2.0
 
+	# First child, so it draws behind both text lines.
+	var burst := _make_burst(r.size)
+	root.add_child(burst)
+
 	var main_h := r.size.y * 0.6
-	var lb := RSOnScreen.make_outlined_label("lb_thanks", text, font_size,
+	var lb := RSOnScreen.make_outlined_label("lb_thanks", text, fit_font_size(text),
 		THANKS_COLOR, Color.BLACK, 14, HORIZONTAL_ALIGNMENT_CENTER, TextServer.OVERRUN_TRIM_ELLIPSIS)
 	lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	lb.clip_text = true
@@ -310,6 +390,7 @@ func _show(text: String, line: String = THANKS_LINE, font_size: int = THANKS_FON
 	root.add_child(lb_line)
 	layer.add_child(root)
 	add_child(layer)
+	burst.emitting = true
 	_layer = layer
 	_root = root
 	_text = text
@@ -341,4 +422,46 @@ func _show(text: String, line: String = THANKS_LINE, font_size: int = THANKS_FON
 		_layer = null
 		_root = null
 		_text = ""
+
+
+# The pop's one-shot sparkle burst for a banner box of `size`: gold and white
+# dots flying out from behind the text. Local coordinates, so it follows the
+# banner's position, pop and fade; freed with the layer. Normal blending, not
+# additive, so it looks the same over light and dark scenes.
+func _make_burst(size: Vector2) -> CPUParticles2D:
+	if _burst_texture == null:
+		_burst_texture = RSSlots._slots_radial(BURST_TEXTURE_PX,
+			PackedFloat32Array([0.0, 0.4, 1.0]),
+			PackedColorArray([Color.WHITE, Color(1.0, 1.0, 1.0, 0.8), Color(1.0, 1.0, 1.0, 0.0)]))
+	var p := CPUParticles2D.new()
+	p.name = "thanks_burst"
+	p.emitting = false # started once it is in the tree
+	p.one_shot = true
+	p.explosiveness = 0.9
+	p.amount = BURST_AMOUNT
+	p.lifetime = BURST_LIFETIME_S
+	p.lifetime_randomness = 0.3
+	p.local_coords = true
+	p.texture = _burst_texture
+	p.position = size / 2.0
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	p.emission_rect_extents = Vector2(size.x * 0.35, size.y * 0.25)
+	p.direction = Vector2.UP
+	p.spread = 180.0
+	p.gravity = Vector2(0.0, 120.0)
+	p.initial_velocity_min = 120.0
+	p.initial_velocity_max = 260.0
+	p.damping_min = 80.0
+	p.damping_max = 160.0
+	p.scale_amount_min = 0.5
+	p.scale_amount_max = 1.1
+	var tint := Gradient.new()
+	tint.offsets = PackedFloat32Array([0.0, 1.0])
+	tint.colors = PackedColorArray([THANKS_COLOR, Color.WHITE])
+	p.color_initial_ramp = tint
+	var fade := Gradient.new()
+	fade.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	fade.colors = PackedColorArray([Color.WHITE, Color.WHITE, Color(1.0, 1.0, 1.0, 0.0)])
+	p.color_ramp = fade
+	return p
 #endregion
