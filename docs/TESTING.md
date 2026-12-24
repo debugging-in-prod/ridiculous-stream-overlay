@@ -193,7 +193,8 @@ What it adds on top of the wrapper:
   `relay_commands_cursor`, `relay_commands_counted`),
   the relay event lines (`relay_only_start`, `relay_redemption`,
   `relay_follow`, `relay_subscriptions_frame`, `relay_sub_raid`,
-  `relay_identity`), the `twitch_api_*` lines,
+  `relay_identity`), the `twitch_api_*` and
+  `failed_lookups_*` lines,
   `settings_old_twitch_keys_kept`,
   the OBS names lines (`obs_names_configurable`, `config_obs_names_drawer`,
   `obs_custom_names_fake_obs`),
@@ -1728,6 +1729,17 @@ the event consumers are not bound there yet.
     same with every call answering `twitch_reauth_required`: no error.
   - `twitch_api_panels`: the same for the live, promo, user search, user entry
     and rewards panels, including a refused reward change put back.
+- `failed_lookups_*` (right after them): no device token, nivek unreachable, 401,
+  403 (signed out) and 404 (no such account) in turn, with a viewer who is no
+  longer in the user list:
+  - `failed_lookups_summary_panel`: the summary panel leaves that viewer out and
+    still lists the known one; with a working lookup both are listed.
+  - `failed_lookups_summary_start`: a new summary updates the known viewer's
+    totals and keeps the other's counts in the stored summary file.
+  - `failed_lookups_callers`: the `RSUserMng` lookups return null and store
+    nobody; names on screen, the raid reward and `!add_me` do nothing;
+    `!whostream` and the "don't watch the ads" line cope with a live streamer
+    who left the user list during the lookup.
 
 ### Custom media store (M5 Task 1)
 

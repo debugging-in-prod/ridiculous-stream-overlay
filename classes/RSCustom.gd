@@ -1539,10 +1539,12 @@ func whostream(
 			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	var streamers_live_data = await RS.twitch_api.get_live_streamers_data()
+	var streamers_live_data: Dictionary[int, RSTwitchStream] = await RS.twitch_api.get_live_streamers_data()
 	var msg: String = "Currently streaming:"
-	for key in streamers_live_data.keys():
-		msg += " %s" % (RS.user_mng.get_known_user_from_user_id(key).display_name)
+	for key: int in streamers_live_data:
+		# Null when removed from the user list during the lookup.
+		var streamer: RSUser = RS.user_mng.get_known_user_from_user_id(key)
+		msg += " %s" % (streamer.display_name if streamer != null else streamers_live_data[key].user_name)
 	_chat(msg)
 #endregion
 
@@ -1577,9 +1579,13 @@ func suggest_no_ads(on_cig_break_activation := true) -> void:
 		return
 	var suggested_streamer_id: int = streamers_live_data.keys().pick_random()
 	var streamer: RSUser = RS.user_mng.get_known_user_from_user_id(suggested_streamer_id)
+	# Null when removed from the user list during the lookup.
+	var streamer_login: String = streamer.username if streamer != null else streamers_live_data[suggested_streamer_id].user_login
+	if streamer_login.is_empty():
+		return
 	var msg := """Do not watch the ADS.
 	 Excessive ad exposure manipulates behavior, fuels anxiety, and undermines mental well-being by promoting
-	unrealistic standards and decision fatigue. Watch twitch.tv/%s instead, they are live NOW!""" % streamer.username
+	unrealistic standards and decision fatigue. Watch twitch.tv/%s instead, they are live NOW!""" % streamer_login
 	_chat(msg)
 
 

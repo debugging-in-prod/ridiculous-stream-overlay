@@ -208,6 +208,11 @@ func update_user_interactions() -> void:
 	_log.i("Updating users with summary interactions")
 	for user_id: int in summary.user_interactions:
 		var user: RSUser = RS.user_mng.get_known_user_from_user_id(user_id)
+		# Removed from the user list since: no all-time totals to add to. The
+		# counts stay in the stored summary file.
+		if user == null:
+			_log.i("User id %d is not in the user list, totals not updated" % user_id)
+			continue
 		if not user.global_interactions:
 			user.global_interactions = RSUser.Interactions.new()
 		

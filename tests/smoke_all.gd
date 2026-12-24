@@ -731,6 +731,8 @@ func _run() -> void:
 	await _test_twitch_api_no_token()
 	await _test_twitch_api_callers()
 	await _test_twitch_api_panels()
+	await _test_failed_lookups_summary()
+	await _test_failed_lookups_callers()
 	await _test_overlay_mode()
 	await _test_panels()
 	_test_chat_panel_removed()
@@ -13444,8 +13446,6 @@ func _test_twitch_api_callers() -> void:
 			else:
 				RS.twitch_api.reset()
 				_api_script(403, {"code": "twitch_reauth_required"})
-			if not signed and case[0] == "add_me_new":
-				continue # a viewer nobody can look up is an error line on purpose
 			(case[1] as Callable).call()
 			await _physics_frames(3)
 			if not signed:
@@ -13463,6 +13463,8 @@ func _test_twitch_api_callers() -> void:
 				bad.append("add_me did not add the viewer")
 			mng.known.erase(NEW_ID)
 			mng.username_to_user_id.erase(NEW_LOGIN)
+		elif mng.known.has(NEW_ID):
+			bad.append("add_me added a viewer nobody could look up")
 	# The raid alert's bar raids the looked-up channel when it runs out.
 	_api_script()
 	_api_answer = signed_in
@@ -13577,6 +13579,163 @@ func _test_twitch_api_panels() -> void:
 	await get_tree().process_frame
 	_api_end(saved)
 	_report("twitch_api_panels", bad.is_empty(), "problems=%s" % [bad])
+
+
+## The ways a lookup fails: [name, device token, HTTP code (0 = can't connect),
+## nivek's error code].
+const FAILED_LOOKUPS := [
+	["no_token", "", 0, ""],
+	["unreachable", SMOKE_DEVICE_TOKEN, 0, ""],
+	["bad_token", SMOKE_DEVICE_TOKEN, 401, "invalid_device_token"],
+	["signed_out", SMOKE_DEVICE_TOKEN, 403, "twitch_reauth_required"],
+	["no_account", SMOKE_DEVICE_TOKEN, 404, "user_not_found"],
+]
+
+
+func _script_failed_lookup(failure: Array) -> void:
+	RS.twitch_api.reset()
+	RS.settings.nivek_device_token = failure[1]
+	_api_script(failure[2], {"code": failure[3]})
+
+
+## A summary with the smoke user (known) and `gone_id` (not in the user list),
+## each with commands, a sub and a raid.
+func _summary_with_gone_viewer(gone_id: int) -> RSSummaryMng.RSSummary:
+	var summary := RSSummaryMng.RSSummary.new()
+	summary.stream_start = 1000000000 # its own stored file name
+	for id: int in [gone_id, SMOKE_USER_ID]:
+		var inter := RSUser.Interactions.new()
+		inter.commands_count = 7
+		inter.raids_in_count = 1
+		inter.subscriptions[RSUser.Interactions.SubTier.TIER1] = 1
+		summary.user_interactions[id] = inter
+	return summary
+
+
+## failed_lookups_summary_panel: the summary holds a viewer who is no longer in
+## the user list. For every kind of failed lookup the panel leaves that viewer
+## out of the chatters, subs and raids, still lists the known one, asks for the
+## id at most once and raises nothing; when the lookup works both are listed. No
+## summary at all is fine too.
+## failed_lookups_summary_start: a new summary started then adds the known
+## viewer's counts to their totals, adds nobody to the user list, and keeps the
+## gone viewer's counts in the stored file.
+func _test_failed_lookups_summary() -> void:
+	_begin()
+	const GONE_ID := 990000302
+	const GONE_LOGIN := "rso_smoke_gone"
+	var mng: RSSummaryMng = RS.summary_mng
+	var pnl: PnlSummary = RS.pnl_summary
+	var user: RSUser = RS.user_mng.known[SMOKE_USER_ID]
+	var saved := _api_begin()
+	var saved_summary: RSSummaryMng.RSSummary = mng.summary
+	var saved_global: RSUser.Interactions = user.global_interactions
+	var gone_name: String = _api_user_json(str(GONE_ID), GONE_LOGIN)["display_name"]
+	var bad := PackedStringArray()
+	var names := func(container: NodePath) -> Array:
+		return pnl.get_node(container).get_children().map(func(lb: Node) -> String: return (lb as Label).text)
+	mng.summary = _summary_with_gone_viewer(GONE_ID)
+	for failure: Array in FAILED_LOOKUPS:
+		_script_failed_lookup(failure)
+		await pnl.populate_with_summary()
+		var text: String = (pnl.get_node(^"%main_text") as RichTextLabel).get_parsed_text()
+		if names.call(^"%vb_subs") != ["RsoSmokeUser"] or names.call(^"%vb_raids") != ["RsoSmokeUser"] \
+				or not text.contains("RsoSmokeUser") or text.contains(gone_name):
+			bad.append("%s: subs=%s raids=%s" % [failure[0], names.call(^"%vb_subs"), names.call(^"%vb_raids")])
+		if _api_calls.size() != (0 if failure[0] == "no_token" else 1):
+			bad.append("%s: %d calls" % [failure[0], _api_calls.size()])
+	RS.twitch_api.reset()
+	RS.settings.nivek_device_token = SMOKE_DEVICE_TOKEN
+	_api_script(200, _api_user_json(str(GONE_ID), GONE_LOGIN))
+	await pnl.populate_with_summary()
+	var both: Array = [gone_name, "RsoSmokeUser"]
+	var found_text: String = (pnl.get_node(^"%main_text") as RichTextLabel).get_parsed_text()
+	if names.call(^"%vb_subs") != both or names.call(^"%vb_raids") != both \
+			or not found_text.contains(gone_name) or not found_text.contains("RsoSmokeUser"):
+		bad.append("found: subs=%s raids=%s" % [names.call(^"%vb_subs"), names.call(^"%vb_raids")])
+	mng.summary = null
+	await pnl.populate_with_summary()
+	_report("failed_lookups_summary_panel", bad.is_empty(), "failures=%d problems=%s" % [FAILED_LOOKUPS.size(), bad])
+
+	_begin()
+	bad.clear()
+	for failure: Array in FAILED_LOOKUPS:
+		_script_failed_lookup(failure)
+		var old: RSSummaryMng.RSSummary = _summary_with_gone_viewer(GONE_ID)
+		var stored: String = mng.stored_summary_file_path % RSUtl.unix_to_string_filepath(old.stream_start, true)
+		user.global_interactions = null
+		mng.summary = old
+		RS.btn_floating_menu._on_btn_summary_start_pressed()
+		await get_tree().process_frame
+		if mng.summary == null or mng.summary == old or not mng.summary.user_interactions.is_empty():
+			bad.append("%s: no new summary" % failure[0])
+		if user.global_interactions == null or user.global_interactions.commands_count != 7:
+			bad.append("%s: known viewer's totals not updated" % failure[0])
+		if RS.user_mng.known.has(GONE_ID) or RS.user_mng.known.values().has(null):
+			bad.append("%s: user list changed" % failure[0])
+		var kept: Dictionary = RSUtl.load_json(stored) if FileAccess.file_exists(stored) else {}
+		if not (kept.get("user_interactions", {}) as Dictionary).has(str(GONE_ID)):
+			bad.append("%s: counts missing in the stored summary" % failure[0])
+		DirAccess.remove_absolute(stored)
+	user.global_interactions = saved_global
+	mng.summary = saved_summary
+	_api_end(saved)
+	_report("failed_lookups_summary_start", bad.is_empty(), "failures=%d problems=%s" % [FAILED_LOOKUPS.size(), bad])
+
+
+## failed_lookups_callers: for every kind of failed lookup the RSUserMng lookups
+## return null and store nobody, and a name on screen, the raid reward and !add_me
+## for a viewer nobody can look up do nothing. !whostream and the "don't watch the
+## ads" line name a live streamer who left the user list during the lookup from
+## the stream itself. Nothing raises an error.
+func _test_failed_lookups_callers() -> void:
+	_begin()
+	const GONE_ID := 990000302
+	const GONE_LOGIN := "rso_smoke_gone"
+	var c: RSCustom = RS.custom
+	var mng: RSUserMng = RS.user_mng
+	var saved := _api_begin()
+	var user: RSUser = mng.known[SMOKE_USER_ID]
+	var streamer_was: bool = user.is_streamer
+	var names_was: bool = RS.settings.names_on_screen_enabled
+	var extras_was: bool = RS.settings.kevin_channel_extras
+	RS.settings.names_on_screen_enabled = true
+	var known0: int = mng.known.size()
+	var unknown0: int = mng.unknown.size()
+	var bars0: int = RS.alert_scene.vb_cnt.get_child_count()
+	var raid_event := RSTwitchEventData.create_from_event_body(
+		"channel.channel_points_custom_reward_redemption.add", _reward_body("Raid kani_dev", "x"))
+	var bad := PackedStringArray()
+	for failure: Array in FAILED_LOOKUPS:
+		_script_failed_lookup(failure)
+		if await mng.get_any_user_from_user_id(GONE_ID) != null or await mng.get_any_user_from_username(GONE_LOGIN) != null \
+				or await mng.user_from_twitch_api(GONE_LOGIN) != null or await mng.get_t_user_from_twitch_api(GONE_ID) != null \
+				or mng.get_known_user_from_user_id(GONE_ID) != null or mng.get_known_user_from_username(GONE_LOGIN) != null:
+			bad.append("%s: lookup value" % failure[0])
+		await c.destructibles_names(GONE_LOGIN)
+		await c.raid_kani(null, raid_event)
+		_command_frame("add_me", [], {"user_id": str(GONE_ID), "user_login": GONE_LOGIN})
+		await _physics_frames(2)
+		if mng.known.size() != known0 or mng.unknown.size() != unknown0 or RS.alert_scene.vb_cnt.get_child_count() != bars0:
+			bad.append("%s: known=%d unknown=%d bars=%d" % [failure[0], mng.known.size() - known0, mng.unknown.size() - unknown0,
+				RS.alert_scene.vb_cnt.get_child_count() - bars0])
+
+	RS.twitch_api.reset()
+	RS.settings.nivek_device_token = SMOKE_DEVICE_TOKEN
+	RS.settings.kevin_channel_extras = true
+	user.is_streamer = true # so there is someone to ask about
+	_api_script(200, {"streams": [{"user_id": str(GONE_ID), "user_login": GONE_LOGIN, "user_name": "RsoSmokeGone"}]})
+	await c.whostream()
+	await c.suggest_no_ads(false)
+	var chats: Array = _api_calls.filter(func(r: Dictionary) -> bool: return r["path"] == "/chat")
+	if chats.size() != 2 or chats[0]["body"]["message"] != "Currently streaming: RsoSmokeGone" \
+			or not (chats[1]["body"]["message"] as String).contains("twitch.tv/%s " % GONE_LOGIN):
+		bad.append("live lines: %s" % _api_lines())
+	RS.settings.kevin_channel_extras = extras_was
+	RS.settings.names_on_screen_enabled = names_was
+	user.is_streamer = streamer_was
+	_api_end(saved)
+	_report("failed_lookups_callers", bad.is_empty(), "failures=%d problems=%s" % [FAILED_LOOKUPS.size(), bad])
 
 
 # ============================ diagnostics ====================================

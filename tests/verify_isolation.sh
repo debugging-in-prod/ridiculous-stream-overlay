@@ -541,6 +541,9 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE twitch_api_no_token OK' \
 	'^SMOKE twitch_api_callers OK' \
 	'^SMOKE twitch_api_panels OK' \
+	'^SMOKE failed_lookups_summary_panel OK' \
+	'^SMOKE failed_lookups_summary_start OK' \
+	'^SMOKE failed_lookups_callers OK' \
 	'^SMOKE settings_old_twitch_keys_kept OK' \
 	'^SMOKE config_interactions_sections OK' \
 	'^SMOKE settings_interactions_defaults OK' \

@@ -16,38 +16,35 @@ func _ready() -> void:
 	visibility_changed.connect(_on_visibility_changed)
 
 
+# Counts populate_with_summary calls, so an older one still waiting for lookups
+# stops instead of adding its names to the newer list.
+var _populate_run: int = 0
+
+
 func populate_with_summary() -> void:
+	_populate_run += 1
+	var run: int = _populate_run
 	# clear containers
 	for child: Control in %vb_raids.get_children() + %vb_cheers.get_children() + %vb_subs.get_children():
 		child.free()
 	
-	var chatters_ids: Array[int] = summary.get_chatters_user_ids()
-	var cheerers_ids: Array[int] = summary.get_cheerers_user_ids()
-	var subscribers_ids: Array[int] = summary.get_subscribers_user_ids()
-	var raiders_ids: Array[int] = summary.get_raiders_user_ids()
+	var shown: RSSummaryMng.RSSummary = summary
+	if shown == null:
+		return
+	var looked_up: Dictionary[int, RSUser] = {}
+	var chatters: Array[RSUser] = await _get_users(shown.get_chatters_user_ids(), looked_up)
+	var cheerers: Array[RSUser] = await _get_users(shown.get_cheerers_user_ids(), looked_up)
+	var subscribers: Array[RSUser] = await _get_users(shown.get_subscribers_user_ids(), looked_up)
+	var raiders: Array[RSUser] = await _get_users(shown.get_raiders_user_ids(), looked_up)
+	if run != _populate_run:
+		return
 	
-	var chatters: Array[RSUser]
-	for user_id: int in chatters_ids:
-		var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
-		chatters.append(user)
-	
-	var cheerers: Array[RSUser]
-	for user_id: int in cheerers_ids:
-		var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
-		cheerers.append(user)
+	for user: RSUser in cheerers:
 		add_lb_name_to_container(%vb_cheers, user.display_name, user.twitch_chat_color)
-	var subscribers: Array[RSUser]
-	for user_id: int in subscribers_ids:
-		var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
-		subscribers.append(user)
+	for user: RSUser in subscribers:
 		add_lb_name_to_container(%vb_subs, user.display_name, user.twitch_chat_color)
-	var raiders: Array[RSUser]
-	for user_id: int in raiders_ids:
-		var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
-		raiders.append(user)
+	for user: RSUser in raiders:
 		add_lb_name_to_container(%vb_raids, user.display_name, user.twitch_chat_color)
-	
-	
 	
 	# MAIN TEXT
 	var space_before_after: int = 40
@@ -59,7 +56,7 @@ func populate_with_summary() -> void:
 	#%main_text.newline()
 	
 	# stream duration
-	var stream_length: int = int(Time.get_unix_time_from_system()) - summary.stream_start
+	var stream_length: int = int(Time.get_unix_time_from_system()) - shown.stream_start
 	var time_dict: Dictionary = Time.get_datetime_dict_from_unix_time(stream_length)
 	var stream_duration: String = "[font_size=32][b]{hour}:{minute}:{second}[/b][/font_size]".format(time_dict)
 	%main_text.append_text(stream_duration)
@@ -75,6 +72,20 @@ func populate_with_summary() -> void:
 	for i: int in space_before_after:
 		%main_text.newline()
 	%main_text.get_v_scroll_bar().hide()
+
+
+# The users with these ids, never null: a viewer who is no longer in the user
+# list and can't be looked up (no device token, nivek unreachable or signed out,
+# account gone) has no name to show and is left out. `looked_up` keeps every
+# answer, failed ones too, so each id is asked for once per populate.
+func _get_users(user_ids: Array[int], looked_up: Dictionary[int, RSUser]) -> Array[RSUser]:
+	var users: Array[RSUser] = []
+	for user_id: int in user_ids:
+		if not looked_up.has(user_id):
+			looked_up[user_id] = await RS.user_mng.get_any_user_from_user_id(user_id)
+		if looked_up[user_id] != null:
+			users.append(looked_up[user_id])
+	return users
 
 
 var accumulator: float = 0.0

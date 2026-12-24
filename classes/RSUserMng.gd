@@ -84,12 +84,14 @@ func refresh_live_streamers() -> void:
 
 
 #region USER UTILITIES
+## null when the user is not in the user list.
 func get_known_user_from_user_id(user_id: int) -> RSUser:
 	if !is_user_id_known(user_id):
 		return
 	return known[user_id]
 
 
+## null when the user is not in the user list.
 func get_known_user_from_username(username: String) -> RSUser:
 	if !is_username_known(username):
 		return
@@ -97,6 +99,8 @@ func get_known_user_from_username(username: String) -> RSUser:
 	return known[user_id]
 
 
+## null when the user is not in the user list and the lookup failed (no device
+## token, nivek unreachable or signed out, no such account).
 func get_any_user_from_username(username: String) -> RSUser:
 	var user: RSUser
 	var user_id: int = 0
@@ -108,6 +112,7 @@ func get_any_user_from_username(username: String) -> RSUser:
 	return user
 	
 
+## null like get_any_user_from_username.
 func get_any_user_from_user_id(user_id: int) -> RSUser:
 	var user: RSUser
 	if known.has(user_id):
@@ -194,7 +199,8 @@ func _on_user_request_add(
 	else:
 		user = await get_any_user_from_user_id(user_id)
 	if not user:
-		_log.e("Adding user %s with user_id %d error. User not found" % [info.username, user_id])
+		# Not found, or the lookup failed (RSTwitchApi logged why).
+		_log.w("User %s with user_id %d not added: no account data" % [info.username, user_id])
 		return
 	RS.twitch_api.chat("Welcome in %s Ridiculous Streaming!" % user.display_name)
 	save_user(user)
