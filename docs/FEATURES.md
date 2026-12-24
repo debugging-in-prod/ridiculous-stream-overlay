@@ -392,7 +392,8 @@ the relay URL (`wss://host/api/overlay/connect` →
 | `GET rewards`, `PUT rewards/:id` | `request_rewards`, `update_reward` | rewards panel |
 
 - Nothing is sent before something asks for it, and nothing without a device
-  token and address (`is_configured`).
+  token and a usable relay URL (`is_configured`): a blank relay URL turns these
+  calls off together with the relay.
 - Every call returns a `Result` (`ok`, `status`, `code`, `required_scope`,
   `retry_after`, `data`), never an error: callers skip the chat line, keep the
   old value or show nothing. One warning per failure, built from the code only;

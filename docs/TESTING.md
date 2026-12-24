@@ -1699,9 +1699,10 @@ the event consumers are not bound there yet.
   released (shown) through the reopen, X and Save & Return.
 - `relay_only_start` (right after `startup_reopen`): after the real "Save &
   Start Overlay" with no device token the relay was started but opened no
-  socket, and nothing was asked of Twitch. With just a dummy device token in
-  the settings, relay and `RSTwitchApi` both count as configured, still without
-  a socket (`RSNivekRelay.start` is not called again). Restored after.
+  socket, and nothing was asked of Twitch. With a dummy device token but a blank
+  relay URL, relay and `RSTwitchApi` both stay off; with the default relay URL
+  too, both count as configured, still without a socket (`RSNivekRelay.start`
+  is not called again). Restored after.
 - `twitch_api_*`: `RSTwitchApi`, the calls to Twitch through nivek
   (`docs/FEATURES.md` 2e), with a dummy device token and a recorder instead of
   the network:
@@ -1723,7 +1724,8 @@ the event consumers are not bound there yet.
   - `twitch_api_problem_text`: the sign-in problem shown in the config window
     appears, stays and goes away when it should.
   - `twitch_api_no_token`: without a device token, or with a relay URL that is
-    no address, nothing is sent and every call gives its empty value.
+    blank (the relay is off then too) or no address, nothing is sent and every
+    call gives its empty value.
   - `twitch_api_callers`: what chat replies, `!whostream`, `!add_me`, the
     impersonate and title rewards, shoutouts and the raid alert send; then the
     same with every call answering `twitch_reauth_required`: no error.

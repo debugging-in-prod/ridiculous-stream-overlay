@@ -2760,9 +2760,9 @@ const SMOKE_ALL_SUB_TYPES: Array = ["channel.cheer", "channel.channel_points_cus
 
 ## relay_only_start: after "Save & Start Overlay" (startup_after_start) with no
 ## device token the relay was started but opened no socket, and nothing was asked
-## of Twitch. With just a (dummy) device token in the settings, relay and
-## RSTwitchApi both count as configured, still without a socket (start() is not
-## called again). Restored afterwards.
+## of Twitch. With a (dummy) device token but a blank relay url both stay off; with
+## the default relay url too, relay and RSTwitchApi both count as configured,
+## still without a socket (start() is not called again). Restored afterwards.
 func _test_relay_only_start() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
@@ -2773,14 +2773,16 @@ func _test_relay_only_start() -> void:
 	var saved_token: String = s.nivek_device_token
 	var saved_url: String = s.nivek_relay_url
 	s.nivek_device_token = SMOKE_DEVICE_TOKEN
+	s.nivek_relay_url = ""
+	var blank_url_off: bool = not relay.is_enabled() and not api.is_configured() and api.base_url().is_empty()
 	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
 	await _physics_frames(2)
 	var configured: bool = relay.is_enabled() and api.is_configured() and relay._ws == null and api._http == null
 	s.nivek_device_token = saved_token
 	s.nivek_relay_url = saved_url
 	var restored: bool = not relay.is_enabled() and not api.is_configured()
-	_report("relay_only_start", after_start and configured and restored,
-		"no_token_opens_nothing=%s token_configures_both=%s restored=%s" % [after_start, configured, restored])
+	_report("relay_only_start", after_start and blank_url_off and configured and restored,
+		"no_token_opens_nothing=%s blank_url_off=%s token_configures_both=%s restored=%s" % [after_start, blank_url_off, configured, restored])
 
 
 ## Channel-point redemptions through the nivek relay (issue #80), after
@@ -4236,6 +4238,7 @@ func _test_config_twitch_channel() -> void:
 	var api: RSTwitchApi = RS.twitch_api
 	var saved: String = s.broadcaster_name
 	var saved_token: String = s.nivek_device_token
+	var saved_url: String = s.nivek_relay_url
 	var size0: Vector2i = wc.size
 	var resizes0: int = _config_resized_shown.size()
 	var gone := true
@@ -4254,6 +4257,7 @@ func _test_config_twitch_channel() -> void:
 	wc.refresh_twitch_identity()
 
 	s.nivek_device_token = SMOKE_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
 	var tip0: String = wc.ln_device_token.tooltip_text
 	_api_script(403, {"error": "x", "code": RSTwitchApi.CODE_REAUTH_REQUIRED})
 	await api.chat("smoke")
@@ -4262,6 +4266,7 @@ func _test_config_twitch_channel() -> void:
 	var cleared: bool = not wc.ln_device_token.tooltip_text.contains("Sign in with Twitch again")
 	_api_script()
 	s.nivek_device_token = saved_token
+	s.nivek_relay_url = saved_url
 	wc.refresh_relay_status()
 	await _physics_frames(2)
 	var restored: bool = wc.ln_device_token.tooltip_text == tip0 and s.broadcaster_name == saved
@@ -13070,7 +13075,8 @@ func _test_twitch_api_urls() -> void:
 	_begin()
 	var bad := PackedStringArray()
 	var cases := {
-		"": "https://peanutbudderbot.com/api",
+		"": "",
+		"  ": "",
 		"wss://peanutbudderbot.com/api/overlay/connect": "https://peanutbudderbot.com/api",
 		" wss://peanutbudderbot.com/api/overlay/connect/ ": "https://peanutbudderbot.com/api",
 		"wss://peanutbudderbot.com/api/overlay/connect?x=1#y": "https://peanutbudderbot.com/api",
@@ -13352,15 +13358,17 @@ func _test_twitch_api_problem_text() -> void:
 	_report("twitch_api_problem_text", bad.is_empty(), "problems=%s" % [bad])
 
 
-## twitch_api_no_token: with no device token, or a relay url that is no address,
-## every call is refused before the transport, logs one line and gives its empty
-## value; the config window's token tooltip says what is missing.
+## twitch_api_no_token: with no device token, a blank relay url (the relay is off
+## then too) or a relay url that is no address, every call is refused before the
+## transport, logs one line and gives its empty value; the config window's token
+## tooltip says when the token is missing.
 func _test_twitch_api_no_token() -> void:
 	_begin()
 	var api: RSTwitchApi = RS.twitch_api
 	var saved := _api_begin()
 	var bad := PackedStringArray()
-	for config: Array in [["", "wss://peanutbudderbot.com/api/overlay/connect"], [SMOKE_DEVICE_TOKEN, "ftp://x/overlay/connect"]]:
+	for config: Array in [["", "wss://peanutbudderbot.com/api/overlay/connect"], [SMOKE_DEVICE_TOKEN, ""],
+			[SMOKE_DEVICE_TOKEN, "  "], [SMOKE_DEVICE_TOKEN, "ftp://x/overlay/connect"]]:
 		RS.settings.nivek_device_token = config[0]
 		RS.settings.nivek_relay_url = config[1]
 		_api_script(200, {})
@@ -13379,6 +13387,8 @@ func _test_twitch_api_no_token() -> void:
 			bad.append("lookup value")
 		if not _api_calls.is_empty() or api.is_configured() or not api.problem_text().is_empty():
 			bad.append("calls=%d configured=%s" % [_api_calls.size(), api.is_configured()])
+		if config[1].strip_edges().is_empty() and RS.nivek_relay.is_enabled():
+			bad.append("relay enabled with a blank url")
 	RS.settings.nivek_device_token = ""
 	var tip: bool = RS.win_config.relay_status_text().begins_with("No device token")
 	_api_end(saved)

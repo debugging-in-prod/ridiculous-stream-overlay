@@ -13,11 +13,12 @@ class_name RSTwitchApi
 ##   Success: 200 + JSON. Failure: {"error", "code", "required_scope"?}.
 ##   All ids are strings, unknown body fields are refused.
 ##
-## Every call is safe at any time: with no device token, no connection, or when
-## the streamer still has to sign in to nivek again, it logs one line and
-## returns the empty value (null, {}, [] or a Result with ok == false). It never
-## raises, and nothing is retried on its own: a chat message or raid whose answer
-## got lost may still have happened.
+## Every call is safe at any time: with no device token, a blank relay URL (which
+## also turns the relay off), no connection, or when the streamer still has to
+## sign in to nivek again, it logs one line and returns the empty value (null,
+## {}, [] or a Result with ok == false). It never raises, and nothing is retried
+## on its own: a chat message or raid whose answer got lost may still have
+## happened.
 ##
 ## Creating this node opens no connection. The token, request bodies and chat
 ## text are never logged.
@@ -25,7 +26,6 @@ class_name RSTwitchApi
 ## problem_text() changed (config window hint).
 signal problem_changed
 
-const DEFAULT_BASE := "https://peanutbudderbot.com/api"
 const RELAY_SUFFIX := "/overlay/connect"
 const ROUTE_PREFIX := "/overlay/twitch"
 
@@ -88,11 +88,13 @@ var _live_lookup_running: bool = false
 
 
 #region Requests
-## True when a device token and a usable address are configured.
+## True when a device token and a usable relay URL are configured. A blank relay
+## URL turns the relay off (RSNivekRelay.is_enabled) and this with it.
 func is_configured() -> bool:
 	return not _token().is_empty() and not base_url().is_empty()
 
 
+## "" when the relay URL is blank or no usable address: no call is made then.
 func base_url() -> String:
 	var relay: RSNivekRelay = RS.nivek_relay
 	return base_from_relay_url(relay.relay_url() if is_instance_valid(relay) else "")
@@ -100,12 +102,10 @@ func base_url() -> String:
 
 ## The API base for a relay URL: wss -> https, ws -> http (http/https kept, no
 ## scheme = https), user info, query and fragment dropped, /overlay/connect
-## removed. A relay URL with another path uses /api on the same host. Blank:
-## DEFAULT_BASE. Any other scheme or no host: "" (no call is made).
+## removed. A relay URL with another path uses /api on the same host. Blank, any
+## other scheme or no host: "" (no call is made).
 static func base_from_relay_url(relay_url: String) -> String:
 	var url: String = relay_url.strip_edges()
-	if url.is_empty():
-		return DEFAULT_BASE
 	var origin: String = RSDiagnostics.origin_from_relay_url(url)
 	if origin.is_empty():
 		return ""
@@ -126,7 +126,7 @@ func call_api(method: HTTPClient.Method, route: String, query: Array = [], body:
 	if token.is_empty() or base.is_empty():
 		var refused := Result.new()
 		refused.code = CODE_NOT_CONFIGURED
-		_log.w("%s not sent: no nivek device token or address is set (config window, Start tab)" % route)
+		_log.w("%s not sent: no nivek device token (config window, Start tab) or no usable relay URL is set" % route)
 		return refused
 	var url: String = build_url(base, route, query)
 	var headers := PackedStringArray([
