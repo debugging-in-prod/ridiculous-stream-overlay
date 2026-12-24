@@ -296,7 +296,8 @@ try {
                 $text = Get-Content -Raw -LiteralPath $f
                 foreach ($l in @('client_id = "fixture-client-id-not-real"', 'client_secret = "fixture-client-secret-not-real"',
                         'nivek_device_token = "fixture-device-token-not-real"', 'kevin_channel_extras = true', 'thanks_min_bits = 9',
-                        'discord_url = "https://discord.gg/fixtureUpgrade"', 'effects_volume_percent = 37')) {
+                        'discord_url = "https://discord.gg/fixtureUpgrade"', 'effects_volume_percent = 37',
+                        'slots_sound_enabled = false', 'slots_volume_percent = 45')) {
                     if (-not $text.Contains($l)) { Fail "saved settings.tres lacks: $(($l -split ' =')[0])" }
                 }
                 Check-EndMarkers

@@ -283,12 +283,14 @@ What it adds on top of the wrapper:
   the earlier required ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
+  `slots_sound_default`, `slots_sound_saved`,
   `interactions_toggles_default`, `interactions_toggles_saved`,
   `share_diagnostics_default`, `share_diagnostics_saved_off`,
   `obs_names_default`, `obs_names_not_written`, `obs_name_save_preserves`,
   `not_cut_off` and `saved_end_markers` in `upgrade_preserve`,
   `upgrade_turn_stream_off` and `upgrade_newer_keys`;
-  `restart_effects_volume`, `restart_obs_names` and `no_migration_backup` in
+  `restart_effects_volume`, `restart_obs_names`, `restart_slots_sound` and
+  `no_migration_backup` in
   `upgrade_preserve`; `migration_backup` and `restart_no_migration` in
   `upgrade_turn_stream_off`; `newer_keys_loaded` and `newer_keys_saved` in
   `upgrade_newer_keys`; `cut_off_detected` and `mid_line_cuts` in
@@ -1096,6 +1098,16 @@ data.
     neither and no win player. The layer frees itself, and one frame later no
     `rs_slots` node, glow, sparkles or slots player is left anywhere in the
     tree. The cursor equals the frame's seq.
+  - `slots_jackpot_tiers`: `RSSlots.slots_tier` for every symbol and for mixed
+    rows, then one run each of star (ordinary win), BAR (big win) and 7
+    (jackpot): `slots_tier` meta, banner text and place, sparkles, coins, coin
+    rain and rainbow tint only where the tier has them, one win jingle plus the
+    tier's encores, click-through, nothing left. Each tier is longer and bigger
+    than the one below and its encores end before the fade-out.
+  - `slots_sound_settings`: defaults (on, 100 %), the controls share the slot
+    machine row without making it taller; 50 % and off reach a running spin at
+    once (Effects bus unchanged), both are saved, a jackpot with the sound off
+    or at 0 % runs without a sound; restored at the end.
   - `slots_spin_duration`: the spin is 1 s longer than the first version. Reel
     stops 2.0/2.4/2.8 s and reveal 2.85 s (each the old 1.0/1.4/1.8/1.85 + 1),
     run length win 6.0 s / loss 4.45 s (old + 1). spin.ogg alignment: its
@@ -1157,7 +1169,7 @@ data.
   - `roulette_dedupe`, `roulette_queue`, `roulette_stale` (live: relayed
     120 s after `created_at` dropped; replay: held until `ready`, a 120 s old
     spin dropped and a fresh one played), `roulette_disabled` (default on, the
-    toggle sits right under the slots toggle; off hides a running wheel at once
+    toggle sits right under the slots row; off hides a running wheel at once
     and skips new spins, still deduped once back on; cursor advances),
     `roulette_malformed` (13 payloads without `spin_id`, with a bad pocket or
     result, plus four non-object `data` values: nothing spawns, no error,
@@ -1843,6 +1855,10 @@ the event consumers are not bound there yet.
   `obs_name_save_preserves`, is loaded; the other OBS names are defaults).
   `tests/verify_isolation.sh` requires `effects_volume_release_preview` (steps
   04, 05 and 06) and `restart_effects_volume` / `restart_obs_names` (step 04).
+- Upgrade, slots sound: `slots_sound_default` (no keys in the fixture: on,
+  100 %, controls show it), `slots_sound_saved` (off / 45 % with the debounced
+  save, every fixture value kept) and `restart_slots_sound` (loaded by the
+  second boot).
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the outer content VBox (above the tabs),
   the tabs are that box's first visible row, and the Start tab's first row

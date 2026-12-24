@@ -804,8 +804,10 @@ func _run() -> void:
 	# resubs and raids routed once across both sources, repeats still shown.
 	await _test_relay_sub_raid()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
-	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
+	await _test_slots_result("slots_win", "win", ["star", "star", "star"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
+	await _test_slots_jackpot_tiers()
+	await _test_slots_sound_settings()
 	await _test_slots_spin_duration()
 	await _test_slots_dedupe()
 	await _test_slots_stale()
@@ -5572,7 +5574,8 @@ func _test_config_tabs() -> void:
 		RSWinConfig.TAB_START: [wc.btn_twitch_credentials_drawer, wc.gc_twitch_credentials, wc.ln_twitch_client_id,
 			wc.ln_twitch_client_secret, wc.ln_twitch_redirect_url, wc.lb_twitch_login, wc.btn_connect_twitch,
 			wc.ln_device_token, wc.ck_chat_notifications, wc.ck_names_on_screen, wc.ck_event_alerts, wc.sl_effects_volume],
-		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_roulette_widget, wc.ck_thanks, wc.opt_thanks_position,
+		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_slots_sound, wc.sl_slots_volume,
+			wc.lb_slots_volume_value, wc.ck_roulette_widget, wc.ck_thanks, wc.opt_thanks_position,
 			wc.btn_thanks_preview, wc.sp_thanks_duration, wc.sp_thanks_min_bits, wc.ck_goal_bar, wc.opt_goal_bar_position,
 			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks],
 		RSWinConfig.TAB_MEDIA: [wc.ln_discord_url, wc.btn_custom_media_drawer, wc.vb_custom_media, wc.ck_custom_media_agree],
@@ -6289,7 +6292,7 @@ func _test_startup_start() -> void:
 	await _physics_frames(5)
 	var once: bool = played and RS.slots.slots_runs == slots_runs0 + 1 and probe_runs[0] == 1 \
 		and relay.events_skipped == skipped0 + 2 and relay._last_seq == last_seq
-	var idle: bool = await _slots_idle(c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0)
+	var idle: bool = await _slots_idle(c.slots_run_seconds(true, RSSlots.SLOTS_TIER_JACKPOT) * SLOTS_TEST_SCALE + 2.0)
 	c.slots_seconds_scale = 1.0
 	c.extension_effects._entries.erase(PROBE)
 	_report("startup_after_start", started and bound and once and idle,
@@ -8073,6 +8076,180 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 		spin_audio_ok, vol_ok, fx_ok, fx, freed, leftovers, cursor_ok])
 
 
+## Celebration tiers (RSSlots.slots_tier / SLOTS_TIERS): 7-7-7 is the jackpot,
+## BAR-BAR-BAR a big win, any other three of a kind an ordinary win, and a mixed
+## row never more than that. One real run per tier: metas, the banner text
+## (none on an ordinary win; on screen otherwise), sparkles, coins (big win up)
+## and the full-width coin rain (jackpot only) emitting after the reveal, the
+## rainbow tint (jackpot only), one win jingle plus the tier's encores, still
+## click-through, and nothing left afterwards. Each tier runs longer and throws
+## more sparkles than the one below, every encore fits before the fade-out, and
+## no tier flashes faster than an ordinary win.
+func _test_slots_jackpot_tiers() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSlots = RS.slots
+	var idle_before: bool = await _slots_idle()
+	var map_ok: bool = RSSlots.SLOTS_TIERS.size() == 3
+	for sym: String in RSSlots.SLOTS_SYMBOLS:
+		var want: int = {"bar": RSSlots.SLOTS_TIER_BIG, "seven": RSSlots.SLOTS_TIER_JACKPOT}.get(sym, RSSlots.SLOTS_TIER_WIN)
+		map_ok = map_ok and RSSlots.slots_tier(PackedStringArray([sym, sym, sym])) == want
+	map_ok = map_ok and RSSlots.slots_tier(PackedStringArray(["seven", "seven", "bar"])) == RSSlots.SLOTS_TIER_WIN \
+		and RSSlots.slots_tier(PackedStringArray()) == RSSlots.SLOTS_TIER_WIN
+	var bigger := true
+	for t: int in RSSlots.SLOTS_TIERS.size():
+		var look: Dictionary = RSSlots.SLOTS_TIERS[t]
+		var visible_s: float = float(look["flash_s"]) + float(look["hold_s"])
+		var win_len: float = s._slots_win_sfx.get_length() if s._slots_win_sfx else 0.0
+		for encore: Array in look["encores"]:
+			bigger = bigger and float(encore[0]) + win_len / float(encore[1]) <= visible_s
+		if t > 0:
+			var below: Dictionary = RSSlots.SLOTS_TIERS[t - 1]
+			bigger = bigger and s.slots_run_seconds(true, t) > s.slots_run_seconds(true, t - 1) \
+				and int(look["sparkles"]) > int(below["sparkles"]) and int(look["coins"]) > int(below["coins"]) \
+				and look["encores"].size() > below["encores"].size() \
+				and int(look["pulses"]) / float(look["flash_s"]) < 3.0
+	var notes: PackedStringArray = []
+	var runs_ok := true
+	var cases := {"star": [RSSlots.SLOTS_TIER_WIN, ""], "bar": [RSSlots.SLOTS_TIER_BIG, "BIG WIN!"],
+		"seven": [RSSlots.SLOTS_TIER_JACKPOT, "JACKPOT!"]}
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	for sym: String in cases:
+		var tier: int = cases[sym][0]
+		var title: String = cases[sym][1]
+		var look: Dictionary = RSSlots.SLOTS_TIERS[tier]
+		var win_sfx0: int = s.slots_win_sfx_plays
+		var encores0: int = s.slots_encore_sfx_plays
+		_relay_frame("slots", _slots_body("win", [sym, sym, sym]))
+		var layers := _slots_layers()
+		var layer: CanvasLayer = layers[0] as CanvasLayer if layers.size() == 1 else null
+		var meta_ok: bool = layer != null and int(layer.get_meta("slots_tier", -1)) == tier
+		await _wait((RSSlots.SLOTS_REVEAL + 0.3) * SLOTS_TEST_SCALE + 0.05)
+		var fx_ok := false
+		var click_ok := false
+		if is_instance_valid(layer):
+			var root := layer.get_node_or_null("Slots") as Control
+			var banner := root.get_node_or_null("lb_slots_jackpot") as Label
+			var sparkles := root.get_node_or_null("slots_sparkles") as CPUParticles2D
+			var coins := root.get_node_or_null("slots_coins") as CPUParticles2D
+			var rain := layer.get_node_or_null("slots_coin_rain") as CPUParticles2D
+			var glow := root.get_node_or_null("glow") as Control
+			var vp := get_viewport().get_visible_rect().size
+			var banner_ok: bool = banner == null
+			if not title.is_empty():
+				banner_ok = banner != null and banner.text == title and banner.modulate.a > 0.0 \
+					and Rect2(Vector2.ZERO, vp).encloses(Rect2(root.position + banner.position * root.scale, banner.size * root.scale))
+			var coins_ok: bool = (coins == null) if int(look["coins"]) == 0 else (coins != null and coins.emitting and coins.texture != null)
+			var rain_ok: bool = (rain == null) if tier != RSSlots.SLOTS_TIER_JACKPOT \
+				else (rain != null and rain.emitting and is_equal_approx(rain.emission_rect_extents.x * 2.0, vp.x))
+			var sparkles_ok: bool = sparkles != null and sparkles.emitting and sparkles.amount == int(look["sparkles"])
+			var tint_ok: bool = glow != null and (glow.self_modulate != Color.WHITE) == (tier == RSSlots.SLOTS_TIER_JACKPOT)
+			fx_ok = banner_ok and coins_ok and rain_ok and sparkles_ok and tint_ok
+			click_ok = true
+			for n in layer.find_children("*", "Control", true, false):
+				click_ok = click_ok and (n as Control).mouse_filter == Control.MOUSE_FILTER_IGNORE and not n.is_in_group("UI")
+			if not fx_ok:
+				notes.append("%s fx: banner=%s coins=%s rain=%s sparkles=%s tint=%s" % [sym, banner_ok, coins_ok, rain_ok, sparkles_ok, tint_ok])
+		var freed: bool = await _slots_idle(s.slots_run_seconds(true, tier) * SLOTS_TEST_SCALE + 2.0)
+		await get_tree().process_frame
+		var leftovers: int = 0
+		for left: String in ["lb_slots_jackpot", "slots_coins", "slots_coin_rain", "slots_sparkles", "sfx_slots_*"]:
+			leftovers += get_tree().root.find_children(left, "", true, false).size()
+		var want_encores: int = look["encores"].size()
+		var sfx_ok: bool = s.slots_win_sfx_plays == win_sfx0 + 1 and s.slots_encore_sfx_plays == encores0 + want_encores
+		runs_ok = runs_ok and meta_ok and fx_ok and click_ok and freed and leftovers == 0 and sfx_ok
+		notes.append("%s: tier=%d meta=%s fx=%s click_through=%s sfx=%s(encores +%d want %d) freed=%s leftovers=%d" % [
+			sym, tier, meta_ok, fx_ok, click_ok, sfx_ok, s.slots_encore_sfx_plays - encores0, want_encores, freed, leftovers])
+	c.slots_seconds_scale = 1.0
+	_report("slots_jackpot_tiers", idle_before and map_ok and bigger and runs_ok,
+		"symbol_map=%s each_tier_bigger=%s %s" % [map_ok, bigger, " | ".join(notes)])
+
+
+## Slots sound toggle and volume (config window, the slot machine row): default
+## on / 100 % (RSSlots.SLOTS_SFX_VOLUME_DB, as before the settings existed), the
+## controls share the slot machine toggle's row without making it taller. 50 %
+## changes the players of a running spin at once (about -6 dB), on the Effects
+## bus, whose own volume never changes. Off, or 0 %, a jackpot still plays its
+## animation but no sound starts and no sound counter moves; turning it off
+## mid-run stops what is playing. Both are saved, and restored at the end.
+func _test_slots_sound_settings() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSlots = RS.slots
+	var st: RSSettings = RS.settings
+	var wc: RSWinConfig = RS.win_config
+	var path := RSSettings.get_settings_filepath()
+	var idle_before: bool = await _slots_idle()
+	var default_ok: bool = st.slots_sound_enabled and st.slots_volume_percent == 100 and wc.ck_slots_sound.button_pressed \
+		and roundi(wc.sl_slots_volume.value) == 100 and wc.lb_slots_volume_value.text == "100%"
+	var ui_ok: bool = wc.ck_slots_sound.get_parent() == wc.hb_slots and wc.sl_slots_volume.get_parent() == wc.hb_slots \
+		and wc.lb_slots_volume_value.get_parent() == wc.hb_slots and wc.ck_slots_widget.get_parent() == wc.hb_slots \
+		and wc.hb_slots.get_combined_minimum_size().y <= wc.ck_roulette_widget.get_combined_minimum_size().y + 0.5
+	var db_ok: bool = is_equal_approx(RSSlots.slots_sfx_db(100), RSSlots.SLOTS_SFX_VOLUME_DB) \
+		and absf(RSSlots.slots_sfx_db(50) - (RSSlots.SLOTS_SFX_VOLUME_DB + linear_to_db(0.5))) < 0.01 \
+		and is_equal_approx(RSSlots.slots_sfx_db(0), RSSfx.SILENT_DB) and is_equal_approx(RSSlots.slots_sfx_db(-5), RSSfx.SILENT_DB) \
+		and is_equal_approx(RSSlots.slots_sfx_db(250), RSSlots.SLOTS_SFX_VOLUME_DB)
+	var fx_bus := AudioServer.get_bus_index(RSSfx.EFFECTS_BUS)
+	var bus_db0: float = AudioServer.get_bus_volume_db(fx_bus)
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+
+	# A running spin follows the slider, then the toggle.
+	_relay_frame("slots", _slots_body("win", ["bell", "bell", "bell"]))
+	var layers := _slots_layers()
+	var live_ok := false
+	var stopped_ok := false
+	if layers.size() == 1:
+		var spin_p := layers[0].get_node_or_null("sfx_slots_spin") as AudioStreamPlayer
+		var win_p := layers[0].get_node_or_null("sfx_slots_win") as AudioStreamPlayer
+		var full: bool = is_equal_approx(spin_p.volume_db, RSSlots.SLOTS_SFX_VOLUME_DB)
+		wc.sl_slots_volume.value = 50 # value_changed, as a drag does
+		live_ok = full and st.slots_volume_percent == 50 and wc.lb_slots_volume_value.text == "50%" \
+			and is_equal_approx(spin_p.volume_db, RSSlots.slots_sfx_db(50)) and is_equal_approx(win_p.volume_db, RSSlots.slots_sfx_db(50)) \
+			and spin_p.bus == RSSfx.EFFECTS_BUS and win_p.bus == RSSfx.EFFECTS_BUS
+		wc.ck_slots_sound.button_pressed = false
+		stopped_ok = not st.slots_sound_enabled and not spin_p.playing and not win_p.playing
+	var freed: bool = await _slots_idle(c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0)
+
+	# Saved next to everything else.
+	RS._flush_settings_save()
+	var disk := _reload_settings(path)
+	var saved_ok: bool = disk != null and disk.slots_sound_enabled == false and disk.slots_volume_percent == 50 \
+		and disk.slots_widget_enabled == st.slots_widget_enabled and disk.effects_volume_percent == st.effects_volume_percent
+	disk = null
+
+	# Off, then on at 0 %: a jackpot runs in silence.
+	var silent: PackedStringArray = []
+	var silent_ok := true
+	for off: bool in [true, false]:
+		wc.ck_slots_sound.button_pressed = not off
+		wc.sl_slots_volume.value = 50 if off else 0
+		var runs0: int = c.slots_runs
+		var sfx0: int = s.slots_spin_sfx_plays + s.slots_win_sfx_plays + s.slots_encore_sfx_plays
+		_relay_frame("slots", _slots_body("win", ["seven", "seven", "seven"]))
+		var heard := [_slots_playing_sfx()]
+		var done := func() -> bool:
+			heard[0] = maxi(heard[0], _slots_playing_sfx())
+			return not c.is_slots_running() and _slots_layers().is_empty()
+		var ran: bool = c.slots_runs == runs0 + 1 \
+			and await _until(done, c.slots_run_seconds(true, RSSlots.SLOTS_TIER_JACKPOT) * SLOTS_TEST_SCALE + 2.0)
+		var plays: int = s.slots_spin_sfx_plays + s.slots_win_sfx_plays + s.slots_encore_sfx_plays - sfx0
+		silent_ok = silent_ok and ran and plays == 0 and heard[0] == 0
+		silent.append("%s: ran=%s plays=%d heard=%d" % ["off" if off else "0%", ran, plays, heard[0]])
+
+	c.slots_seconds_scale = 1.0
+	wc.ck_slots_sound.button_pressed = true
+	wc.sl_slots_volume.value = 100
+	RS._flush_settings_save()
+	var disk_end := _reload_settings(path)
+	var restored: bool = st.slots_sound_enabled and st.slots_volume_percent == 100 and disk_end != null \
+		and disk_end.slots_sound_enabled and disk_end.slots_volume_percent == 100
+	var bus_ok: bool = is_equal_approx(AudioServer.get_bus_volume_db(fx_bus), bus_db0)
+	_report("slots_sound_settings", idle_before and default_ok and ui_ok and db_ok and live_ok and stopped_ok and freed \
+			and saved_ok and silent_ok and restored and bus_ok,
+		"default_on_100=%s same_row_same_height=%s db=%s live_50=%s off_stops=%s freed=%s saved=%s silent=%s (%s) restored=%s effects_bus_unchanged=%s" % [
+		default_ok, ui_ok, db_ok, live_ok, stopped_ok, freed, saved_ok, silent_ok, " | ".join(silent), restored, bus_ok])
+
+
 # Allowed gap between a measured slots step and its timeline value (process
 # frames), in real seconds: the gap is frame jitter, which does not shrink with
 # the timeline.
@@ -8384,7 +8561,7 @@ func _test_slots_queue() -> void:
 		max_layers[0] = maxi(max_layers[0], _slots_layers().size())
 		max_playing[0] = maxi(max_playing[0], _slots_playing_sfx())
 		return not c.is_slots_running() and not c.is_slots_queued() and _slots_layers().is_empty()
-	var run_s: float = c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0
+	var run_s: float = c.slots_run_seconds(true, RSSlots.SLOTS_TIER_BIG) * SLOTS_TEST_SCALE + 2.0
 	var second: bool = await _until(second_started, run_s)
 	var finished: bool = await _until(all_done, run_s)
 	c.slots_seconds_scale = 1.0
@@ -8736,8 +8913,8 @@ func _test_roulette_disabled() -> void:
 	var wc: RSWinConfig = RS.win_config
 	var idle_before: bool = await _roulette_idle()
 	var default_on: bool = RS.settings.roulette_widget_enabled and wc.ck_roulette_widget.button_pressed \
-		and wc.ck_roulette_widget.get_parent() == wc.ck_slots_widget.get_parent() \
-		and wc.ck_roulette_widget.get_index() == wc.ck_slots_widget.get_index() + 1
+		and wc.ck_roulette_widget.get_parent() == wc.hb_slots.get_parent() \
+		and wc.ck_roulette_widget.get_index() == wc.hb_slots.get_index() + 1
 	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
 	_relay_frame("roulette", _roulette_body(11, "loss"))
 	var was_running: bool = r.is_running() and _roulette_layers().size() == 1
