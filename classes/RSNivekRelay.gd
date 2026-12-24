@@ -18,7 +18,9 @@ class_name RSNivekRelay
 ## while handles_subscription confirms the kind's EventSub type). The ready
 ## frame's broadcaster_user_id / broadcaster_user_login are passed on
 ## (broadcaster_identity_received) so RSMain can fill a blank saved
-## broadcaster. Unknown kinds are logged and skipped. Every event
+## broadcaster. Chat commands (!b, !nuke, ...) arrive as live-only `command`
+## frames, not events (command_received, _handle_command): no seq, no id, never
+## replayed, no effect on the cursor. Unknown kinds are logged and skipped. Every event
 ## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
 ## envelope id and seq (relay_event_id, relay_seq) so paid handlers can dedupe
 ## per purchase (RSCustom.paid_seen: power-ups, extensions, cheers), plus how
@@ -154,6 +156,13 @@ signal goal_unlocked(data: Dictionary, meta: Dictionary)
 ## has to rebind.
 signal enabled_subscription_types_changed(types: PackedStringArray)
 
+## A viewer's chat command (`command` frame). `cmd` is command_parse's
+## normalised Dictionary. nivek reads chat, resolves aliases and applies the
+## cooldowns; the overlay parses and clamps the arguments and applies its own
+## toggles (RSCustom.on_relay_command). Live only: one sent while the overlay
+## was not connected never arrives.
+signal command_received(cmd: Dictionary)
+
 ## Emitted whenever the connection state changes (opened, closed, caught up).
 ## The config window listens so it can show whether the device token works.
 signal status_changed
@@ -168,6 +177,9 @@ const _MSG_EVENT := "event"
 # Live update of the enabled EventSub types: the complete set (not a delta),
 # no seq / id / event, never touches the cursor or replay state.
 const _MSG_SUBSCRIPTIONS := "subscriptions"
+# A viewer's chat command: live only, no seq / id / event, never touches the
+# cursor or replay state.
+const _MSG_COMMAND := "command"
 
 const _KIND_CHEER := "cheer"
 const _KIND_REDEMPTION := "redemption"
@@ -251,6 +263,9 @@ var _enabled_subscription_types_known: bool = false
 ## was missing or not an array (read by the smoke test).
 var subscriptions_updates: int = 0
 var subscriptions_invalid: int = 0
+## `command` frames dropped because command_parse rejected them (read by the
+## smoke test).
+var commands_invalid: int = 0
 ## Goal frames dropped because the payload failed goal_parse (read by the
 ## smoke test). The cursor still advances past them.
 var goal_frames_invalid: int = 0
@@ -579,6 +594,8 @@ func _on_message(bytes: PackedByteArray) -> void:
 			_handle_event(frame.get("event", {}))
 		_MSG_SUBSCRIPTIONS:
 			_handle_subscriptions(frame)
+		_MSG_COMMAND:
+			_handle_command(frame)
 		_:
 			# pong or anything else: nothing to do (WebSocketPeer auto-pongs pings).
 			pass
@@ -618,6 +635,49 @@ func _handle_subscriptions(frame: Dictionary) -> void:
 	subscriptions_updates += 1
 	_set_enabled_subscription_types(parse_enabled_subscription_types(frame))
 	_log_follow_owner(true)
+
+
+# A live `command` frame. Deliberately touches nothing but the counter and the
+# signal: no seq, cursor, _conn_seq, _newest_ts, ready state, held replay, ack or
+# id dedupe (the frame has none of those; nivek delivers it at most once).
+func _handle_command(frame: Dictionary) -> void:
+	var cmd := command_parse(frame)
+	if cmd.is_empty():
+		commands_invalid += 1
+		_log.w("nivek relay: malformed command frame, ignored")
+		return
+	command_received.emit(cmd)
+
+
+## A `command` frame as {command: String, args: PackedStringArray, user_id,
+## user_login, user_name, user_color: String, is_mod, is_broadcaster: bool,
+## ts: String}, or {} when malformed: `command` missing or blank, or any field
+## of the wrong type. Other missing fields read "" / false / no args. Whether
+## the command is known is up to the consumer. Static for the smoke test.
+static func command_parse(frame: Dictionary) -> Dictionary:
+	var out := {"args": PackedStringArray()}
+	for key: String in ["command", "user_id", "user_login", "user_name", "user_color", "ts"]:
+		var v: Variant = frame.get(key, "")
+		if typeof(v) != TYPE_STRING:
+			return {}
+		out[key] = v
+	if (out["command"] as String).strip_edges().is_empty():
+		return {}
+	for key: String in ["is_mod", "is_broadcaster"]:
+		var v: Variant = frame.get(key, false)
+		if typeof(v) != TYPE_BOOL:
+			return {}
+		out[key] = v
+	var args_v: Variant = frame.get("args", [])
+	if typeof(args_v) != TYPE_ARRAY:
+		return {}
+	var args := PackedStringArray()
+	for arg: Variant in args_v:
+		if typeof(arg) != TYPE_STRING:
+			return {}
+		args.append(arg)
+	out["args"] = args
+	return out
 
 
 # Stores a new authoritative set (ready frame or `subscriptions` frame) and
@@ -787,8 +847,9 @@ func _handle_event(event: Variant) -> void:
 				else:
 					goal_unlocked.emit(goal, meta)
 		_:
-			# Includes legacy "command" frames from the old chat-through-nivek
-			# design: logged and dropped, but the cursor below still advances.
+			# Includes the old durable "command" event kind (chat commands are
+			# `command` frames now, _handle_command): logged and dropped, but the
+			# cursor below still advances.
 			_log.w("nivek relay: unknown event kind '%s' (seq %d)" % [kind, seq])
 
 	# Advance the cursor for EVERY event we consume -- including unknown kinds,

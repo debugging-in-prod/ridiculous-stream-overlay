@@ -28,7 +28,8 @@ Channel-specific behaviour of the author's channel is off by default (see
   `rs_clickthrough` GDExtension.
 - A Twitch account and a Twitch application (client ID and secret) for Twitch
   features.
-- Optional: a nivek relay device token for Bits/extension events.
+- Optional: a nivek relay device token for Bits/extension events and chat
+  commands (`!b`, `!nuke`, ...; they come only through nivek).
 
 ## Opening and running the project
 

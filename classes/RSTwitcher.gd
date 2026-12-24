@@ -461,8 +461,9 @@ func connect_to_twitch() -> bool:
 		_log.i("Connected to Twitch!")
 		# Subscribe to channel.chat.message now that apply_chat_identity() has pointed
 		# TwitchChat at the configured broadcaster (and cleared sender_user). This is
-		# what feeds local chat-command dispatch (TwitchCommand._on_event) and
-		# received_chat_message. Deliberately NOT done via subscribe_on_ready, which
+		# what feeds received_chat_message (chat notifications, summary, first
+		# message) and !help; every other chat command comes from the nivek relay
+		# (RSCustom.on_relay_command). Deliberately NOT done via subscribe_on_ready, which
 		# fires in TwitchChat._ready() with the scene's baked (iRadDev) identity still
 		# present -- the bug be3ae8c was working around. subscribe() is idempotent.
 		await twitch_chat.subscribe()

@@ -228,7 +228,7 @@ func _on_tmr_refresh_live_timeout() -> void:
 	refresh_live_streamers()
 
 
-# connected from commands in RSCustom
+# !add_me (RSCustom.on_relay_command)
 func _on_user_request_add(
 			_from_username: String = "",
 			info: TwitchCommandInfo = null,

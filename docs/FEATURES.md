@@ -17,9 +17,10 @@ How events reach `RSCustom`:
 - Twitch EventSub → `RSTwitcher.on_event` → signals `followed`,
   `channel_points_redeemed`, `raided`, `cheered`, `subscribed`
   (`classes/RSTwitcher.gd`).
-- Chat commands are registered in `RSCustom.add_commands`, but only after
-  `RSTwitcher.connected_to_twitch`. They go through the twitcher addon's
-  `TwitchCommand`.
+- Chat commands come from nivek: its bot reads chat and sends each one over
+  the relay as a live `command` frame → `RSNivekRelay.command_received` →
+  `RSCustom.on_relay_command` (2c). The chat Twitcher reads runs no command
+  except `!help`.
 - The nivek relay (`classes/RSNivekRelay.gd:_handle_event`) emits `cheered`,
   `channel_points_redeemed`, `power_up_redeemed`, `extension_interaction`,
   `slots_spun` and `roulette_spun`.
@@ -58,10 +59,10 @@ Gated when off:
   gate is none, see below).
 - **Channel-specific chat commands** (M2, `RSCustom.KEVIN_CHAT_COMMANDS`):
   `!c_source`, `!pandano`, `!toggle_music`, `!mika`, `!scawy`, `!irad`. They
-  name other streamers or drive Kevin's OBS sources. Registered with Twitch
-  only while the extras are on (`RSCustom.sync_kevin_commands`, at connect and
-  when the checkbox changes, no reconnect needed), so `!help` doesn't list them
-  for anyone else; each handler also refuses while the extras are off
+  name other streamers or drive Kevin's OBS sources. nivek sends them for
+  every channel; each handler refuses while the extras are off. `!help` lists
+  them only while the extras are on (`RSCustom.sync_kevin_commands`, at connect
+  and when the checkbox changes, no reconnect needed)
   (`RSCustom._kevin_refused`, counted in `kevin_extras_refused`).
 - **Named `!b` presets** (`RSCustom.KEVIN_BEANS_VARIANTS`): `temptic`,
   `giganzo`, `jake`, `anihan`, `vex`, `mrwho` (other streamers' looks and
@@ -387,14 +388,39 @@ the direct-Twitch path is never refused):
   back to Twitcher at once and go back to the relay at the next `ready` that
   confirms `channel.follow`.
 
-### 2c. Chat commands: `RSCustom.add_commands` (local, via twitcher `TwitchCommand`)
+### 2c. Chat commands: nivek `command` frames (`RSCustom.on_relay_command`)
 
-Registered only after Twitch connects. Every handler takes
-`(from_username, TwitchCommandInfo, args)`. Rows marked **[extras]** are
-registered only while `kevin_channel_extras` is on (`RSCustom.sync_kevin_commands`)
-and refuse at call time while it is off. Gate checks: `kevin_chat_commands_gated`
-(off: silent, none registered; on: registered, chat lines reach
-`RSCustom.chat_hook` and OBS actions `RSCustom.obs_hook`) and
+nivek's bot reads chat, matches the command, resolves its aliases, applies the
+cooldowns and sends `{"type":"command","command":"b","args":["20"],...}` over
+the relay (nivek `docs/OVERLAY_RELAY.md`, "Chat commands").
+`RSNivekRelay.command_parse` checks the frame and `command_received` hands it
+to `RSCustom.on_relay_command`, which looks the canonical name up in
+`RSCustom.relay_commands` and calls the handler with
+`(user_login, TwitchCommandInfo, args)`. The handlers parse and clamp the
+arguments and check their own toggles.
+
+- Live only. The frame has no `seq` and no `id`: it never moves the cursor, is
+  never acked, deduped or replayed. A command sent while the overlay is not
+  connected is lost.
+- **A device token is required**: without the relay there are no chat commands
+  (except `!help`), even with Twitch signed in.
+- An unknown command is ignored (`relay_commands_unknown`); so is a malformed
+  frame (no `command`, or a field of the wrong type; `commands_invalid`).
+- Twitcher runs none of these. After it connects, `RSCustom.add_commands`
+  lists the commands with it (`TwitchCommand` nodes bound to a no-op) only so
+  `!help`, which Twitcher still answers, and the summary's command counts keep
+  working.
+- Posting to chat and Twitch lookups still go through Twitcher. While it is
+  not connected, `!add_me`, `!whostream` and `!n` by a viewer who isn't a known
+  user do nothing, and the other commands run without their chat line.
+- `!slots`, `!roulette` and `!goal` are not `command` frames; they arrive as
+  their own events (2d).
+
+Smoke: `relay_commands_dispatch`, `relay_commands_ignored`,
+`relay_commands_cursor`, `relay_commands_no_double_fire`. Rows marked
+**[extras]** refuse while `kevin_channel_extras` is off. Gate checks:
+`kevin_chat_commands_gated` (off: silent, not listed; on: listed, chat lines
+reach `RSCustom.chat_hook` and OBS actions `RSCustom.obs_hook`) and
 `kevin_extras_generic_commands` (generic commands with the extras off).
 
 | Command (aliases) | Entry point | Correct run | Headless | Platform |
@@ -408,7 +434,7 @@ and refuse at call time while it is off. Gate checks: `kevin_chat_commands_gated
 | `!d` | `play_discord_notification` | Plays the `sfx/discord` player (Effects bus) | yes, `sfx_commands` (`d`) | same |
 | `!quack` | `RS.play_sfx.bind("quack")` | Plays `sfx_quack_01/02.ogg` | yes, `sfx_commands` (`quack`) | same |
 | `!toggle_music` **[extras]** | `toggle_music` | Toggles mute on OBS input `Mozilla` (teasing line for `gingerc4t`) | gate only: `kevin_chat_commands_gated` (no OBS) | same |
-| `!mika`, `!scawy`, `!irad` **[extras]** | `play_mika_system_of_a_down`, `play_scawy_dunkaccino`, `play_irad_being_irad` | Post chat. `!mika`/`!scawy` also play an sfx from the user data dir. | `kevin_chat_commands_gated`: all three silent with the extras off; `!irad` (chat only) checked with them on, also through its registered command. `!mika`/`!scawy` with the extras on: no, the sfx aren't in `local_res` | same |
+| `!mika`, `!scawy`, `!irad` **[extras]** | `play_mika_system_of_a_down`, `play_scawy_dunkaccino`, `play_irad_being_irad` | Post chat. `!mika`/`!scawy` also play an sfx from the user data dir. | `kevin_chat_commands_gated`: all three silent with the extras off; `!irad` (chat only) checked with them on, also as a relay frame (`relay_commands_dispatch`). `!mika`/`!scawy` with the extras on: no, the sfx aren't in `local_res` | same |
 | `!beginning`, `!yippee`, `!twist_it` | `play_beginning`, `play_yippee`, `play_twist_it` | Play an sfx | no: the files (`sfx_jacob_zuma_*`, `sfx_yippee.ogg`, `twist-it/dick-twist.mp3`) aren't in `local_res`. They come from `<data_dir>/sfx/`, which a clean test dir doesn't have. | same |
 | `!fart` **[Fart toggle]** | `chat_fart` → `play_fart` | Random fart; refused while the Fart toggle is off | yes, `sfx_commands` (`fart`), `interactions_toggle_fart` | same |
 | `!b [n]` **[Beans toggle]** | `chat_beans` → `spawn_fake_beans` | Refused while the Beans toggle is off. n cans (1 by default; if n > 100, a random 50–100). **[extras]** Named presets: `temptic`, `giganzo`, `jake`, `anihan`, `vex`, `mrwho`. Most of these post chat; `temptic` also triggers zero-G. With the extras off a preset does nothing. | yes, `cmd_fake_beans` and `kevin_extras_generic_commands` (numeric); presets: refused with the extras off (`kevin_chat_commands_gated`), not run with them on (the images aren't in `local_res`) | same |
@@ -417,7 +443,7 @@ and refuse at call time while it is off. Gate checks: `kevin_chat_commands_gated
 | `!snow` | `let_it_snow` | The `manadono_snow` shader overlay shows for 10 s. **[extras]** Posts a line naming Manadono first. | yes, `kevin_extras_generic_commands` (snow, no line with the extras off) and `kevin_chat_commands_gated` (line with them on) | same |
 | `!laser [angle]` | `laser` | See menu laser | yes, via `menu_laser` (same function) | same |
 | `!nuke` | `nuke` | See menu nuke | yes, via `menu_nuke` (same function) | same |
-| `!zeroG [secs]` (`zerog`, `0g`, `0G`) | `zero_g` | Gravity 0 for 1–180 s (default 30) | yes, `cmd_zero_g` | same |
+| `!zerog [secs]` (`0g`) | `zero_g` | Gravity 0 for 1–180 s (default 30) | yes, `cmd_zero_g` | same |
 | `!g [n]` (`grenade`, `granade`, `grandma`, `grenades`) | `spawn_grenade` | n grenades, n wrapped to 0–5 (69 allowed) | yes, via `menu_grenade` (same spawn) | same |
 | TTS commands | none registered; `RSCustom.parse_tts_command` is kept but not called | n/a | n/a | `DisplayServer.tts_*` is OS-dependent |
 
@@ -453,7 +479,7 @@ Websocket to `NIVEK_RELAY_URL` (default
 | `redemption` | `_handle_event` → `channel_points_redeemed` → `RSCustom.on_channel_points_redeemed` and `RSSummaryMng._on_channel_points_redeemed` (only when the relay is enabled, via `RSMain.redemption_source`) | Same as the EventSub channel-point reward (2a), but live-only for effects: a replayed (made while the overlay was closed, or flagged replay/backfill) or stale (> 60 s older than the newest relay event) redemption runs nothing and a repeated id runs nothing (persisted in the paid ledger); the redeem counts still count a replayed one once (see 2a). No live redemptions while the relay is configured but disconnected or rejected (see 2a, "Outage"). nivek's flat payload (`user_id`, `user_login`, `user_name`, `reward_id`, `reward_title`, `reward_cost`, `user_input`, `status`) is rebuilt into the Twitch body shape (`RSNivekRelay.redemption_event_body`), so the event matches the Twitch one; there is no reward prompt and the envelope `ts` stands in for `redeemed_at`. Missing, null or wrongly typed fields read `""` / 0; a non-object payload is ignored with a warning. The cursor always advances, also past a skipped one. | yes, `relay_redemption` (source selection and rebind, exact nivek shape, same fields as the Twitch path, run and counted once, no double firing, missing fields, replayed / flagged / stale skipped but counted once, id dedupe across a restart, Twitch fallback) | same |
 | `follow` | `_handle_event` → `follow_event_body` (nivek's flat payload rebuilt as the Twitch body) → `followed` → `RSMain._route_follow` → `RSCustom.on_followed` (only while the relay owns follows: `enabled_subscription_types` from the ready frame or a later `subscriptions` frame lists `channel.follow`, `RSMain.follow_source()`; otherwise Twitcher's copy is used and this one dropped; the two copies of one follow are paired, 2b) | Same as the EventSub follow (2b), but live-only for alerts: the pre-ready backlog is dropped by the router; duplicate ids, flagged replay and stale (> 60 s) ones show nothing (2b). A payload that is not an object or names nobody (no `user_login` / `user_name`) is dropped with a warning (`follow_invalid`); other missing or wrongly typed fields read `""`. | yes, `relay_follow`, `relay_follow_gating` (all types / only `channel.follow` / without it / field absent / close and reconnect), `relay_subscriptions_frame`, `relay_follow_handover`, `relay_follow_key` | same |
 | `subscribe`, `sub_gift`, `resub`, `raid` | `_handle_event` → `sub_raid_event_body` (nivek's flat payload rebuilt as the Twitch body) → `subscribed` / `sub_gifted` / `resubscribed` / `raided` → `RSMain._route_sub_raid` → `RS.subscribed` / `RS.raided` (`RSCustom.on_subscribed` / `on_raided`, `RSSummaryMng`) and `RS.sub_gifted` / `RS.resubscribed` (no consumer) | Same as the EventSub sub and raid (2b): sub and raid alerts and summary counts; gift batch and resub routed with no alert, as on the Twitcher path. Only while the relay owns the kind (2b, "Source"), live-only, deduped on the envelope id and paired with Twitcher's copy. A payload that is not an object or names nobody (raid: no raider name; gift batch: no gifter name unless anonymous) is dropped with a warning (`sub_raid_invalid`); other missing or wrongly typed fields read `""` / 0. The cursor still advances. | yes, `relay_sub_raid`, `relay_follow`, `relay_follow_gating` | same |
-| legacy `command`, any unknown kind | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor`, `relay_unknown_kinds` (several unknown kinds and data shapes, live and replayed: no signal, no widget, no error) | same |
+| old durable `command` event, any unknown kind (chat commands are `command` frames, 2c) | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor`, `relay_unknown_kinds` (several unknown kinds and data shapes, live and replayed: no signal, no widget, no error) | same |
 | Paid-event dedupe (`power_up`, `extension`, `cheer`) | `_handle_event` puts the envelope `id`/`seq` on `RSTwitchEventData.relay_event_id`/`relay_seq` → `RSCustom.on_power_up` / `on_extension_interaction` / `on_cheered` check `RSCustom.paid_seen` (power-ups, SKUs) or `RSCustom.cheer_seen` (cheers) first | A second event with the same kind and `id` (EventSub message id for power-ups and cheers, Bits transaction id for SKUs) logs one "duplicate id … skipped" line and doesn't run (`RSCustom.paid_duplicates`, all three kinds). An empty id (e.g. the direct-Twitch cheer path) is never deduped. The last 256 ids are remembered per set (`RSEffects.PAID_SEEN_CAP`): cheers have their own set, so a busy cheer stream can't evict power-up or SKU ids. A new paid id is saved to the paid ledger (`user://paid_effects.json`) before its effect runs, so an event nivek re-delivers after a crash (the relay cursor is saved after the event is handled) is skipped as a duplicate instead of running twice. Relay channel-point redemptions are deduped the same way in their own set (`RSCustom.redemption_seen`, `redemption_duplicates`, see 2a); the direct-Twitch path isn't (twitcher drops repeated EventSub ids). `RSSummaryMng._on_cheered` counts a relay cheer's bits once per envelope id (`cheer_duplicates`); the counted ids are saved with the summary. | yes, `paid_dedupe`, `paid_dedupe_cheer`, `paid_ledger_restart`, `summary_cheer_dedupe` | same |
 | Paid ledger file | `RSCustom._load_paid_ledger` / `_save_paid_ledger` (`RSPaidLedger.read_file` / `write_file`) | `user://paid_effects.json` (JSON, next to the relay cursor, never in `settings.tres`) holds the seen paid, cheer, relay redemption and relay follow ids (`"seen"`: `"paid"`, `"cheer"`, `"redemption"`, `"follow"`; a file from before `"redemption"` or `"follow"` loads with none of them, still version 1) and the paid scares still waiting in `jumpscare_queue`. Read once at Start, before the relay connects; written when a paid, redemption or follow id is recorded (before its effect runs), when one is released, and on every `jumpscare_queue` change. Written to `….json.tmp` and renamed over it (same Windows remove-then-rename fallback as the cursor); a complete tmp (parses as a JSON object) wins over the main file. A missing file reads as empty. A main file that exists but can't be opened or parsed (and no complete tmp was used) reads as empty and is first renamed to `paid_effects.json.bad` (or `.bad.1`, `.bad.2`, ... if that exists; an existing `.bad` is never overwritten), with a warning naming the new file, so the next save doesn't write over the saved ids and waiting scares. If it can't be moved (no free name, or the rename fails, e.g. the file is locked on Windows) that is logged and no ledger is written for the rest of the session (`RSCustom._paid_ledger_save_blocked`; dedupe still works in memory), so its saved ids are never replaced. | yes, `paid_ledger_file`, `paid_ledger_bad_preserved`, `paid_ledger_save_blocked`, `paid_ledger_restart` | Windows: the remove-then-rename fallback isn't exercised on Linux; the unopenable-file case is tested on Linux/macOS only. |
 | Cursor skip | `_handle_event` | With `seq` > 0: a seq at or below the highest seq already seen on this connection is a re-sent frame and is skipped. Before `ready` (replay), a seq at or below the cursor (> 0) was already handled and is skipped. Both log an info line (`events_skipped`), no emit, the cursor doesn't move. After `ready`, a seq at or below the cursor can only be a live event from a server that is behind (DB restore, other nivek): it logs a warning, resets the cursor to that seq (`cursor_resets`) and is delivered. With no cursor or no seq nothing is skipped except a re-sent frame. | yes, `relay_cursor_skip`, `relay_cursor_ahead` | same |
@@ -512,7 +538,8 @@ default, so they work out of the box), `jumpscare_woman` the Jumpscare toggle
 
 ## 3. Chat notifications (`instances/msg_notification.gd`)
 
-There is no on-screen chat panel; chat only triggers notifications and commands.
+There is no on-screen chat panel. The chat Twitcher reads triggers notifications,
+the summary counts and the **[extras]** text triggers; commands come from nivek (2c).
 
 | Feature | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|

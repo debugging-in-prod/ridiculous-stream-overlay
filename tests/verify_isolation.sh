@@ -569,7 +569,8 @@ fi
 # Checks that must have run (not just "no FAIL"): the M4 Extension catalog with
 # kevin_channel_extras off, Kevin's extras gated (M2: his chat commands and
 # OBS actions too, generic commands still on; the OBS scene/source names are
-# configurable and have their config drawer), the Interactions tab
+# configurable and have their config drawer), the chat commands from nivek
+# (dispatch, ignored frames, cursor untouched, no double fire), the Interactions tab
 # toggles (sections, defaults, each of the six gating its triggers), the opt-in
 # diagnostics upload (off sends nothing, on sends one sanitized report to a
 # loopback stub, startup once, no device token sends nothing, endpoint
@@ -590,6 +591,10 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE obs_names_configurable OK' \
 	'^SMOKE config_obs_names_drawer OK' \
 	'^SMOKE kevin_extras_generic_commands OK' \
+	'^SMOKE relay_commands_dispatch OK' \
+	'^SMOKE relay_commands_ignored OK' \
+	'^SMOKE relay_commands_cursor OK' \
+	'^SMOKE relay_commands_no_double_fire OK' \
 	'^SMOKE config_interactions_sections OK' \
 	'^SMOKE settings_interactions_defaults OK' \
 	'^SMOKE interactions_toggle_mullion_beanz OK' \

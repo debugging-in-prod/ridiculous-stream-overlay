@@ -149,14 +149,13 @@ var obs_hook: Callable = Callable()
 # ===================== Kevin's channel-specific chat (M2) =====================
 # Chat commands that name other streamers or drive Kevin's own OBS sources.
 # Gated by kevin_channel_extras (default off), like kevin_reward_effects:
-# - registered with Twitch only while the gate is on (sync_kevin_commands, at
-#   connect and when the config checkbox changes), so !help never lists them
-#   for another streamer;
-# - each one also refuses at call time while the gate is off (_kevin_refused),
-#   which covers a command left registered and the floating-menu OBS buttons.
+# - listed for !help only while the gate is on (sync_kevin_commands, at connect
+#   and when the config checkbox changes);
+# - each one refuses at call time while the gate is off (_kevin_refused), which
+#   covers the relay's `command` frames and the floating-menu OBS buttons.
 # Generic commands (!discord, !b, !g, !laser, !snow, !knock, !quack, ...) are
-# registered for everyone in add_commands.
-## Command names registered only with kevin_channel_extras on.
+# available to everyone (_command_specs).
+## Command names available only with kevin_channel_extras on.
 const KEVIN_CHAT_COMMANDS: Array[String] = ["c_source", "pandano", "toggle_music", "mika", "scawy", "irad"]
 ## !b variants named after other streamers (chat shout-outs, custom looks).
 ## With the gate off "!b vex" does what any other non-number word does: nothing.
@@ -167,10 +166,16 @@ var kevin_extras_refused: int = 0
 ## Chat commands (!b, !fart) refused because their Interactions toggle was off
 ## (read by the smoke test).
 var effect_toggle_refused: int = 0
-## Kevin's chat commands while registered (empty while the gate is off).
+## Kevin's chat commands while listed (empty while the gate is off).
 var _kevin_commands: Array[TwitchCommand] = []
 ## True once add_commands ran (after the Twitch connection).
 var _commands_added: bool = false
+## Canonical chat command name (nivek's `command`) -> handler
+## (_build_relay_commands, on_relay_command).
+var relay_commands: Dictionary[String, Callable] = {}
+## Relay commands ignored because this overlay doesn't know them (read by the
+## smoke test).
+var relay_commands_unknown: int = 0
 ## Test hook: when valid, speak_tts() passes (text, voice_id, volume, pitch,
 ## rate) here instead of calling DisplayServer.tts_speak (tests/smoke_all.gd,
 ## effects_volume_tts).
@@ -374,6 +379,7 @@ var _turn_stream_off_bar: Node = null
 func start():
 	_log.i("Started")
 	_build_effects()
+	_build_relay_commands()
 	RS.twitcher.received_chat_message.connect(on_chat)
 	# Channel-point redemptions, like cheers: the nivek relay when configured,
 	# else direct from Twitch (RS.rebind_redemption_source re-points it).
@@ -397,6 +403,8 @@ func start():
 		# Twitch Extension Bits interactions -- relay-only, like power-ups.
 		RS.nivek_relay.extension_interaction.connect(on_extension_interaction)
 		# Slot machine spins: connected by RSSlots.start() (RS.slots).
+		# Chat commands -- relay-only: nivek reads chat (see add_commands).
+		RS.nivek_relay.command_received.connect(on_relay_command)
 	RS.twitcher.connected_to_twitch.connect(add_commands)
 	RS.twitcher.first_session_message.connect(on_first_session_message)
 	# Warm the jumpscare assets + audio device off the hot path (unawaited).
@@ -568,50 +576,121 @@ func _build_effects() -> void:
 	extension_effects = x
 
 
-func add_commands() -> void:
-	_cmd("add_me", RS.user_mng._on_user_request_add, "Adds you to the known users of the Ridiculous Stream.")
-	_cmd("discord", discord, "Get an invite to the best discord server ever, with so many channels!")
-	_cmd("knock", knock, "knock")
-	_cmd("whostream", whostream, "Shows who, in the known users, is streaming at the moment.")
-	_cmd("d", play_discord_notification, "Plays a discord notification.")
-	_cmd("quack", RS.play_sfx.bind("quack"), "Quack!")
-	_cmd("beginning", play_beginning, "Plays \"In the beginning\".")
-	_cmd("yippee", play_yippee, "Plays \"Yippee!\".")
-	# !fart and !b are behind their Effects toggles (fart / beans), checked at
-	# call time (_effect_refused), so they need no re-registration.
-	_cmd("fart", chat_fart, "Plays a random fart sound")
-	_cmd("twist_it", play_twist_it, "Plays twist it sound effect")
-
-	_cmd("b", chat_beans, "Those beans are fake!", 0, 1)
-	_cmd("n", add_name_to_scene, "Add your smol name to the stream.")
-	_cmd("shake", shake_bodies, "These beans on stream need shaking!")
-	_cmd("snow", let_it_snow, "Manadono has snow on stream, we have our snow at home!" if kevin_extras_on() else "Let it snow on stream!")
-	_cmd("laser", laser, "Laseeeeeeerrsss!", 0, 1)
-	_cmd("nuke", nuke, "Too many beans, too many...")
-	_cmd("zeroG", zero_g, "Beans in space!", 0, -1, ["zerog", "0g", "0G"])
-	_cmd("g", spawn_grenade, "Spawn grenades on stream", 0, 1, ["grenade", "granade", "grandma", "grenades"])
-
-	_commands_added = true
-	sync_kevin_commands()
-	_log.i("Command added to the handler.")
-
-
-## Kevin's channel-specific chat commands: [name, callback, description].
-## Names must match KEVIN_CHAT_COMMANDS.
-func _kevin_command_specs() -> Array:
+## Every generic chat command: [name, callback, description, aliases]. The
+## lowercase name is nivek's canonical `command`. Aliases are for !help only
+## (nivek resolves them). Kevin's own are in _kevin_command_specs.
+func _command_specs() -> Array:
 	return [
-		["c_source", c_source, "Get a link to Finisfine voice acting master class."],
-		["pandano", pandano, "Complain about pandacoder with our truly Jern!"],
-		["toggle_music", toggle_music, "Vex667 can toggle the music on stream. You too!"],
-		["mika", play_mika_system_of_a_down, "System of a down is like... by Mika_Shiyu"],
-		["scawy", play_scawy_dunkaccino, "What's my name? Scawy Pastry!"],
-		["irad", play_irad_being_irad, "How it is to be like the streamer?"],
+		["add_me", RS.user_mng._on_user_request_add, "Adds you to the known users of the Ridiculous Stream.", []],
+		["discord", discord, "Get an invite to the best discord server ever, with so many channels!", []],
+		["knock", knock, "knock", []],
+		["whostream", whostream, "Shows who, in the known users, is streaming at the moment.", []],
+		["d", play_discord_notification, "Plays a discord notification.", []],
+		["quack", RS.play_sfx.bind("quack"), "Quack!", []],
+		["beginning", play_beginning, "Plays \"In the beginning\".", []],
+		["yippee", play_yippee, "Plays \"Yippee!\".", []],
+		# !fart and !b are behind their Effects toggles (fart / beans), checked at
+		# call time (_effect_refused).
+		["fart", chat_fart, "Plays a random fart sound", []],
+		["twist_it", play_twist_it, "Plays twist it sound effect", []],
+		["b", chat_beans, "Those beans are fake!", []],
+		["n", add_name_to_scene, "Add your smol name to the stream.", []],
+		["shake", shake_bodies, "These beans on stream need shaking!", []],
+		["snow", let_it_snow, "Manadono has snow on stream, we have our snow at home!" if kevin_extras_on() else "Let it snow on stream!", []],
+		["laser", laser, "Laseeeeeeerrsss!", []],
+		["nuke", nuke, "Too many beans, too many...", []],
+		["zeroG", zero_g, "Beans in space!", ["zerog", "0g", "0G"]],
+		["g", spawn_grenade, "Spawn grenades on stream", ["grenade", "granade", "grandma", "grenades"]],
 	]
 
 
-## Registers Kevin's chat commands while kevin_channel_extras is on and removes
-## them while it is off. Does nothing before add_commands ran (no Twitch
-## connection yet). Called from add_commands and when the config window's
+## Kevin's channel-specific chat commands, same shape as _command_specs.
+## Names must match KEVIN_CHAT_COMMANDS.
+func _kevin_command_specs() -> Array:
+	return [
+		["c_source", c_source, "Get a link to Finisfine voice acting master class.", []],
+		["pandano", pandano, "Complain about pandacoder with our truly Jern!", []],
+		["toggle_music", toggle_music, "Vex667 can toggle the music on stream. You too!", []],
+		["mika", play_mika_system_of_a_down, "System of a down is like... by Mika_Shiyu", []],
+		["scawy", play_scawy_dunkaccino, "What's my name? Scawy Pastry!", []],
+		["irad", play_irad_being_irad, "How it is to be like the streamer?", []],
+	]
+
+
+## Fills relay_commands (canonical name -> handler) from the specs. Kevin's are
+## always in it: each refuses at call time while the extras are off.
+func _build_relay_commands() -> void:
+	relay_commands.clear()
+	for spec: Array in _command_specs() + _kevin_command_specs():
+		relay_commands[(spec[0] as String).to_lower()] = spec[1]
+
+
+## A chat command from nivek (RSNivekRelay.command_received; `cmd` is
+## RSNivekRelay.command_parse's Dictionary): runs the handler with the chatter
+## and arguments it used to get from Twitcher. The handlers parse and clamp the
+## arguments and check their own toggles. A command this overlay doesn't know
+## (newer nivek) is ignored.
+func on_relay_command(cmd: Dictionary) -> void:
+	var command: String = cmd["command"]
+	if not relay_commands.has(command):
+		relay_commands_unknown += 1
+		_log.d("unknown chat command from nivek ignored: %s" % command.left(40).c_escape())
+		return
+	var blocked: String = _relay_command_blocked(cmd)
+	if not blocked.is_empty():
+		_log.i("!%s ignored: %s" % [command, blocked])
+		return
+	var login: String = cmd["user_login"]
+	var args: PackedStringArray = cmd["args"]
+	var args_typed: Array[String] = []
+	args_typed.assign(Array(args))
+	var msg := TwitchChatMessage.new()
+	msg.chatter_user_id = cmd["user_id"]
+	msg.chatter_user_login = login
+	msg.chatter_user_name = cmd["user_name"]
+	msg.color = cmd["user_color"]
+	msg.message = TwitchChatMessage.Message.new()
+	msg.message.text = " ".join(PackedStringArray(["!" + command]) + args)
+	var info := TwitchCommandInfo.new(null, RS.settings.broadcaster_name, login, args_typed, msg)
+	(relay_commands[command] as Callable).call(login, info, args)
+
+
+## Why a known relay command can't run ("" = it can): it needs to know the
+## chatter and the frame doesn't say, or it needs the Twitch API while Twitch is
+## not connected (e.g. only a device token), where the add-on would wait forever
+## for a sign-in.
+func _relay_command_blocked(cmd: Dictionary) -> String:
+	var login: String = cmd["user_login"]
+	var connected: bool = RS.twitcher.is_connected_to_twitch
+	match cmd["command"]:
+		"n":
+			if login.is_empty(): return "no viewer name"
+			if not connected and not RS.user_mng.is_username_known(login): return "Twitch is not connected"
+		"add_me":
+			if not (cmd["user_id"] as String).is_valid_int(): return "no viewer id"
+			if not connected: return "Twitch is not connected"
+		"whostream":
+			if not connected: return "Twitch is not connected"
+	return ""
+
+
+## Lists the chat commands with Twitcher once it is connected, for !help and the
+## summary's command counts (RSSummaryMng._is_command) only. They run nothing
+## from there: nivek reads chat and sends each command over the relay
+## (on_relay_command), so acting on the local chat message too would run it
+## twice.
+func add_commands() -> void:
+	if not _commands_added:
+		for spec: Array in _command_specs():
+			_list_command(spec)
+		_commands_added = true
+		_log.i("Chat commands listed for !help.")
+	sync_kevin_commands()
+
+
+## Lists Kevin's chat commands (see add_commands) while kevin_channel_extras is
+## on and removes them while it is off. Does nothing before add_commands ran (no
+## Twitch connection yet). Called from add_commands and when the config window's
 ## "Kevin channel extras" checkbox changes, so no reconnect is needed.
 func sync_kevin_commands() -> void:
 	if not _commands_added:
@@ -620,10 +699,10 @@ func sync_kevin_commands() -> void:
 		if not _kevin_commands.is_empty():
 			return
 		for spec: Array in _kevin_command_specs():
-			var cmd: TwitchCommand = _cmd(spec[0], spec[1], spec[2])
+			var cmd: TwitchCommand = _list_command(spec)
 			if cmd != null:
 				_kevin_commands.append(cmd)
-		_log.i("Kevin channel extras: %d chat commands registered." % _kevin_commands.size())
+		_log.i("Kevin channel extras: %d chat commands listed." % _kevin_commands.size())
 	elif not _kevin_commands.is_empty():
 		for cmd in _kevin_commands:
 			if is_instance_valid(cmd):
@@ -632,7 +711,7 @@ func sync_kevin_commands() -> void:
 		_log.i("Kevin channel extras off: channel-specific chat commands removed.")
 
 
-## Names of Kevin's chat commands registered right now (smoke test).
+## Names of Kevin's chat commands listed right now (smoke test).
 func kevin_command_names() -> PackedStringArray:
 	var out := PackedStringArray()
 	for cmd in _kevin_commands:
@@ -688,12 +767,16 @@ func _kevin_refused(what: String) -> bool:
 	return true
 
 
-## A chat line from the overlay (chat_hook in tests, else Twitch chat).
+## A chat line from the overlay (chat_hook in tests, else Twitch chat). Dropped
+## while Twitch is not connected: the add-on would wait for a sign-in and post it
+## much later.
 func _chat(msg: String) -> void:
 	if chat_hook.is_valid():
 		chat_hook.call(msg)
-	else:
+	elif RS.twitcher.is_connected_to_twitch:
 		RS.twitcher.chat(msg)
+	else:
+		_log.i("chat line not posted: Twitch is not connected")
 
 
 ## The configured OBS name for `key` (an RSSettings.OBS_NAME_DEFAULTS
@@ -711,21 +794,24 @@ func _obs_hooked(action: String, args: Array = []) -> bool:
 	return true
 
 
-func _cmd(
-		cmd_name: String,
-		callback: Callable,
-		description: String,
-		args_min: int = 0,
-		args_max: int = -1,
-		aliases: Array[String] = []
-	) -> TwitchCommand:
-	var cmd: TwitchCommand = RS.twitcher.add_command(cmd_name, callback, args_min, args_max)
+func _list_command(spec: Array) -> TwitchCommand:
+	var cmd: TwitchCommand = RS.twitcher.add_command(spec[0], _on_local_command)
 	if cmd == null:
 		return null
-	cmd.description = description
-	for alias in aliases:
+	cmd.description = spec[2]
+	for alias: String in spec[3]:
 		cmd.add_alias(alias)
 	return cmd
+
+
+## A listed command typed in the chat Twitcher reads: does nothing on purpose
+## (see add_commands).
+func _on_local_command(
+			_from_username: String = "",
+			_info: TwitchCommandInfo = null,
+			_args: PackedStringArray = []
+		) -> void:
+	pass
 
 
 func on_chat(t_message: TwitchChatMessage) -> void:

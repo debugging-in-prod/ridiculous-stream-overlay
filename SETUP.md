@@ -9,7 +9,7 @@ The only setup a streamer has to do by hand is:
 
 1. the first **Twitch sign-in** (plus, until the relay can cover it, a Twitch
    application's client ID and secret), and
-2. the **peanutbudder device token** for the nivek relay (Bits, Power-ups,
+2. the **peanutbudder device token** for the nivek relay (Bits, Power-ups, chat commands,
    Twitch Extension, slots and roulette).
 
 Everything else has a default.
@@ -103,7 +103,8 @@ Good to know:
   saved but applied at the next **Reconnect with Twitcher** or restart, so
   chat and events stay up until then.
 - No Twitch application at all is fine for a relay-only overlay: with just
-  the device token, Twitch stays off.
+  the device token, Twitch stays off. Chat commands still run, but replies the
+  overlay would post to chat (`!discord`) are not sent.
 
 ## 4. Peanutbudder device token (streamer)
 
