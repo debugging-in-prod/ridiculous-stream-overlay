@@ -207,7 +207,7 @@ reference), or decide on a scene edit separately.
 | `ui/sprites/btn_settings.png` | png | 2 KB | `instances/settings/pnl_settings.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/circle_empty.png` | png | 5 KB | **unreferenced** | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/circle_full.png` | png | 4 KB | **unreferenced** | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
-| `ui/sprites/close.png` | png | 4 KB | `instances/alert_bar.tscn`, `instances/pnl_chat.tscn`, `instances/the_wheel_of_random.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
+| `ui/sprites/close.png` | png | 4 KB | `instances/alert_bar.tscn`, `instances/the_wheel_of_random.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/flare_01_0.png` | png | 18 KB | **unreferenced** | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/ico_decline.png` | png | 2 KB | `instances/notification_vetting_reward.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/ico_decline_all.png` | png | 2 KB | `instances/notification_vetting_reward.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
@@ -223,11 +223,11 @@ reference), or decide on a scene edit separately.
 | `ui/sprites/loading.png` | png | 2 KB | `instances/pnl_rewards.tscn`, `instances/settings/pnl_settings.tscn`, `instances/settings/pnl_vetting.tscn`, `instances/utils/pnl_loading_simple.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/menu.png` | png | 5 KB | `classes/RSSubMenuButton.gd` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/quit.png` | png | 5 KB | **unreferenced** | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
-| `ui/sprites/raid_icon.png` | png | 12 KB | `instances/entries/entry_chat_message.tscn`, `instances/entries/entry_user.tscn`, `instances/pnl_user_live.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
+| `ui/sprites/raid_icon.png` | png | 12 KB | `instances/entries/entry_user.tscn`, `instances/pnl_user_live.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/scroll-quill.svg` | svg | 2 KB | `instances/btn_floating_menu.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2025-07-24, 42f20b3) |
 | `ui/sprites/scroll-unfurled.svg` | svg | 2 KB | `instances/btn_floating_menu.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2025-08-01, baea124) |
-| `ui/sprites/sword-brandish.svg` | svg | 1 KB | `instances/objects/context_menu_chat.gd` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2025-07-24, 42f20b3) |
-| `ui/sprites/twitch_user_profile_pic.png` | png | 6 KB | `instances/entries/entry_chat_message.tscn`, `instances/entries/entry_user.tscn`, `instances/pnl_user_live.tscn`, `instances/users/pnl_twitch_user_info.gd`, `instances/users/pnl_twitch_user_info.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
+| `ui/sprites/sword-brandish.svg` | svg | 1 KB | **unreferenced** | **upstream-iRad** | Upstream UI art; source not recorded. (added 2025-07-24, 42f20b3) |
+| `ui/sprites/twitch_user_profile_pic.png` | png | 6 KB | `instances/entries/entry_user.tscn`, `instances/pnl_user_live.tscn`, `instances/users/pnl_twitch_user_info.gd`, `instances/users/pnl_twitch_user_info.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/wheel_rim.png` | png | 239 KB | `instances/the_wheel_of_random.tscn` | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/yag_del_light.png` | png | 17 KB | **unreferenced** | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |
 | `ui/sprites/yag_led_light.png` | png | 34 KB | **unreferenced** | **upstream-iRad** | Upstream UI art; source not recorded. (added 2024-11-01, bb7b640) |

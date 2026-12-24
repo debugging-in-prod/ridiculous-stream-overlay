@@ -155,8 +155,8 @@ const PRESERVE_OBS_SCENE := "Fixture Upgrade Scene"
 ## Fixture keys whose RSSettings field was removed on purpose. Old settings.tres
 ## files still contain them; they are ignored on load and dropped on save. Every
 ## other fixture key must still round-trip.
-## - max_messages_in_chat: never used (RSPnlChat.max_display_messages applies),
-##   removed in M1.5 (ROADMAP.md).
+## - max_messages_in_chat: meant for the on-screen chat panel but never used;
+##   removed in M1.5, the panel itself in issue #108 (chat_panel_removed).
 ## - shut_down_stream_reward_enabled: the "Shut down stream" channel-point
 ##   reward toggle; Turn Stream Off is the Bits Power-up only now (ROADMAP.md).
 ##   Only formats from upgrade_v2 on hold it (RETIRED_KEYS_FROM_V2).
@@ -350,6 +350,15 @@ func _check_preserve() -> void:
 	else:
 		_report("no_unknown_keys", unknown.is_empty(), "unknown_keys=[%s]" % ", ".join(unknown))
 	_check_retired_loaded(retired)
+	# The fixture is from a version with the on-screen chat panel (issue #108):
+	# the panel is gone, while the chat notifications toggle, a separate feature,
+	# keeps its saved value.
+	var panel_gone: bool = not ("pnl_chat" in RS) and RS.get_node_or_null(^"%pnl_chat") == null
+	var notif_kept: bool = expected.has("chat_notifications_enabled") \
+		and RS.settings.chat_notifications_enabled == expected["chat_notifications_enabled"]
+	_report("chat_panel_removed", panel_gone and retired.has("max_messages_in_chat") and notif_kept,
+		"panel_gone=%s old_key_in_fixture=%s chat_notifications_kept=%s" % [
+		panel_gone, retired.has("max_messages_in_chat"), notif_kept])
 	var mem_bad := _diff(RS.settings, expected)
 	_report("loaded_in_memory", mem_bad.is_empty(), "differs: %s" % ", ".join(mem_bad))
 	# The streamer's identity from nivek's ready frame (RSMain.apply_relay_identity,

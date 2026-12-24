@@ -79,20 +79,6 @@ func is_m_pos_in_control_nodes(pos: Vector2) -> bool:
 		if ctr_angle != 0:
 			pos_rotated = (pos - ctr.global_position).rotated(-ctr_angle) + ctr.global_position
 		
-		if ctr is HSplitContainer:
-			if ctr.get_child_count() != 2: continue
-			var ctr_left: Control = ctr.get_child(0)
-			var ctr_right: Control = ctr.get_child(1)
-			if !ctr_left.visible or !ctr_right.visible:
-				continue
-			var grabber_rect := ctr.get_global_rect()
-			grabber_rect.position.x = ctr_left.size.x
-			grabber_rect.size.x -= ctr_left.size.x + ctr_right.size.x
-			if grabber_rect.has_point(pos_rotated):
-				hovered_control_node = ctr
-				return true
-			continue
-		
 		if ctr.get_global_rect().has_point(pos_rotated):
 			hovered_control_node = ctr
 			return true

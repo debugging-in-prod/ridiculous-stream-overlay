@@ -216,7 +216,7 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var goal_unlock_thanks_enabled := true
 ## "Effects volume" slider in the config window, 0..100 %: scales the Effects
 ## bus (every effect, reward and widget sound, Beer Nye's video, TTS) through
-## RSSfx.set_effects_volume. The Notifications bus (chat message sounds, the
+## RSSfx.set_effects_volume. The Notifications bus (chat notification sounds, the
 ## follow / raid / sub alert sound) is never scaled. A settings.tres written
 ## before this field existed has no key for it and loads with this default
 ## (100 %, i.e. as loud as before); no migration needed.
@@ -230,8 +230,8 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 @export var share_diagnostics_enabled := false
 
 @export var auto_connect : bool = false
-# max_messages_in_chat (default 100) was removed: it was never used (the chat
-# panel's cap is RSPnlChat.max_display_messages). Older settings.tres files
+# max_messages_in_chat (default 100) was removed: it was never used, and
+# the on-screen chat panel it was meant for is gone. Older settings.tres files
 # still contain it; it is listed in RETIRED_KEYS, so the loader ignores it
 # (unlike other unknown keys, which are kept) and the next save drops it
 # (tests: upgrade_preserve retired_key_*, smoke settings_retired_max_messages).
