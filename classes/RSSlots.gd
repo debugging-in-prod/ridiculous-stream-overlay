@@ -5,7 +5,7 @@ class_name RSSlots
 ## RSCustom keeps forwarders (RS.custom.on_slots_spun, RS.custom.slots_runs,
 ## RSCustom.SLOTS_*, RSCustom.slots_layout, ...).
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSSlots")
+static var _log: RSLog = RSLog.new(&"RSSlots")
 
 # Slot machine widget (see on_slots_spun / slots_spin): a small panel in the
 # top-right corner whose three procedurally drawn reels spin and stop on the

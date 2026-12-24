@@ -1,7 +1,7 @@
 extends Node
 class_name RSCustom
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSCustom")
+static var _log: RSLog = RSLog.new(&"RSCustom")
 
 # Kevin's OBS scene/source/filter names are settings now (RSSettings
 # OBS_NAME_DEFAULTS, read through _obs_name); the actions using them stay
@@ -114,7 +114,7 @@ const REDEMPTION_MAX_AGE_S := 60.0
 ## The same cut-off for relay follow alerts (follow_stale_reason).
 const FOLLOW_MAX_AGE_S := 60.0
 ## The same cut-off for relay subs, gift batches, resubs and raids
-## (sub_raid_stale_reason; applied by RSMain's router).
+## (sub_raid_stale_reason; applied by RSMain._on_relay_sub_raid).
 const SUB_RAID_MAX_AGE_S := 60.0
 
 # Follow / raid / sub alerts, the "Cheer!" reward and the slot machine widget
@@ -137,9 +137,9 @@ const EVENT_ALERT_COLOR_SUB := RSEventAlerts.EVENT_ALERT_COLOR_SUB
 const CHEER_REWARD_TITLE := RSCheer.CHEER_REWARD_TITLE
 ## !discord posts this followed by RS.settings.discord_url (discord_reply).
 const DISCORD_REPLY_PREFIX := "Join Discord: "
-## Test hook: when valid, chat lines sent through _chat() (!discord and Kevin's
-## channel-specific commands) go here instead of RS.twitcher.chat
-## (tests/smoke_all.gd: discord_command, kevin_chat_commands_gated).
+## Test hook: when valid, chat lines sent through _chat() go here instead of
+## RS.twitch_api.chat (tests/smoke_all.gd: discord_command,
+## kevin_chat_commands_gated).
 var chat_hook: Callable = Callable()
 ## Test hook: when valid, the actions on Kevin's (configurable) OBS
 ## scene/source names call it with (action, args) instead of talking to RS.no_obs_ws (no
@@ -149,10 +149,8 @@ var obs_hook: Callable = Callable()
 # ===================== Kevin's channel-specific chat (M2) =====================
 # Chat commands that name other streamers or drive Kevin's own OBS sources.
 # Gated by kevin_channel_extras (default off), like kevin_reward_effects:
-# - listed for !help only while the gate is on (sync_kevin_commands, at connect
-#   and when the config checkbox changes);
-# - each one refuses at call time while the gate is off (_kevin_refused), which
-#   covers the relay's `command` frames and the floating-menu OBS buttons.
+# each one refuses at call time while the gate is off (_kevin_refused), which
+# covers the relay's `command` frames and the floating-menu OBS buttons.
 # Generic commands (!discord, !b, !g, !laser, !snow, !knock, !quack, ...) are
 # available to everyone (_command_specs).
 ## Command names available only with kevin_channel_extras on.
@@ -166,10 +164,6 @@ var kevin_extras_refused: int = 0
 ## Chat commands (!b, !fart) refused because their Interactions toggle was off
 ## (read by the smoke test).
 var effect_toggle_refused: int = 0
-## Kevin's chat commands while listed (empty while the gate is off).
-var _kevin_commands: Array[TwitchCommand] = []
-## True once add_commands ran (after the Twitch connection).
-var _commands_added: bool = false
 ## Canonical chat command name (nivek's `command`) -> handler
 ## (_build_relay_commands, on_relay_command).
 var relay_commands: Dictionary[String, Callable] = {}
@@ -294,15 +288,14 @@ var cheer_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## (same cap) so a busy redemption stream can't evict paid ids. Saved to the
 ## paid ledger ("seen"/"redemption") as soon as an id is recorded, before the
 ## effect runs, so a re-delivery after a crash (the relay saves its cursor only
-## after the event was handled) is still a duplicate. An empty id (the
-## direct-Twitch path, which drops repeated message ids itself) is never one.
+## after the event was handled) is still a duplicate. An empty id is never one.
 var redemption_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Relay follows already alerted, keyed "follow:<relay_event_id>" (the
 ## envelope id is the EventSub message id). Checked first in on_followed
 ## (_follow_refused). Own set (same cap) so a follow-bot wave can't evict
 ## paid or redemption ids. Saved to the paid ledger ("seen"/"follow") as
-## soon as an id is recorded, like redemption_seen. An empty id (the
-## direct-Twitch path) is never a duplicate.
+## soon as an id is recorded, like redemption_seen. An empty id is never a
+## duplicate.
 var follow_seen := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 ## Where the paid ledger lives (RSPaidLedger: seen ids + waiting paid scares).
 ## Vars so the smoke test can point a fresh RSCustom at temp paths.
@@ -339,7 +332,7 @@ var follow_duplicates: int = 0
 ## Relay follows not alerted because they were replayed or stale
 ## (follow_stale_reason).
 var follow_skipped: int = 0
-## Follows (either source) that passed _follow_refused and went on to their
+## Follows that passed _follow_refused and went on to their
 ## alert (read by the smoke test).
 var follow_alerted: int = 0
 ## Sub and raid alerts shown (on_subscribed / on_raided; read by the smoke test).
@@ -380,33 +373,21 @@ func start():
 	_log.i("Started")
 	_build_effects()
 	_build_relay_commands()
-	RS.twitcher.received_chat_message.connect(on_chat)
-	# Channel-point redemptions, like cheers: the nivek relay when configured,
-	# else direct from Twitch (RS.rebind_redemption_source re-points it).
-	RS.redemption_source().channel_points_redeemed.connect(on_channel_points_redeemed)
-	# Follows: RSMain's router passes each one on from the source that owns
-	# follows (RS.follow_source(): the relay once nivek confirmed
-	# channel.follow, else Twitcher), so each follow arrives once.
-	RS.followed.connect(on_followed)
-	# Subs and raids: RSMain's router passes each one on once from the source
-	# that owns the kind (RS.sub_raid_source(): the relay once nivek confirmed
-	# its EventSub type, else Twitcher). Gift batches (RS.sub_gifted) and resubs
-	# (RS.resubscribed) show no alert, as before: a gifted sub's alert comes
-	# from each recipient's subscribe event.
-	RS.raided.connect(on_raided)
-	RS.subscribed.connect(on_subscribed)
-	# Cheers come from the nivek relay when configured, else direct from Twitch.
-	RS.cheer_source().cheered.connect(on_cheered)
-	# Custom Power-ups exist only on the relay -- twitcher has no equivalent event.
+	# Every event comes from the nivek relay.
 	if RS.nivek_relay:
+		RS.nivek_relay.channel_points_redeemed.connect(on_channel_points_redeemed)
+		RS.nivek_relay.followed.connect(on_followed)
+		RS.nivek_relay.cheered.connect(on_cheered)
 		RS.nivek_relay.power_up_redeemed.connect(on_power_up)
-		# Twitch Extension Bits interactions -- relay-only, like power-ups.
 		RS.nivek_relay.extension_interaction.connect(on_extension_interaction)
 		# Slot machine spins: connected by RSSlots.start() (RS.slots).
-		# Chat commands -- relay-only: nivek reads chat (see add_commands).
+		# Chat commands: nivek reads chat and sends each one as a frame.
 		RS.nivek_relay.command_received.connect(on_relay_command)
-	RS.twitcher.connected_to_twitch.connect(add_commands)
-	RS.twitcher.first_session_message.connect(on_first_session_message)
+	# Subs and raids, each once and only while fresh (RSMain._on_relay_sub_raid).
+	# Gift batches (RS.sub_gifted) and resubs (RS.resubscribed) show no alert: a
+	# gifted sub's alert comes from each recipient's subscribe event.
+	RS.raided.connect(on_raided)
+	RS.subscribed.connect(on_subscribed)
 	# Warm the jumpscare assets + audio device off the hot path (unawaited).
 	_prime_jumpscare()
 	# Paid ids already handled and scares still waiting at the last quit/crash.
@@ -577,31 +558,31 @@ func _build_effects() -> void:
 	extension_effects = x
 
 
-## Every generic chat command: [name, callback, description, aliases]. The
-## lowercase name is nivek's canonical `command`. Aliases are for !help only
-## (nivek resolves them). Kevin's own are in _kevin_command_specs.
+## Every generic chat command: [name, callback]. The lowercase name is nivek's
+## canonical `command` (nivek resolves aliases). Kevin's own are in
+## _kevin_command_specs.
 func _command_specs() -> Array:
 	return [
-		["add_me", RS.user_mng._on_user_request_add, "Adds you to the known users of the Ridiculous Stream.", []],
-		["discord", discord, "Get an invite to the best discord server ever, with so many channels!", []],
-		["knock", knock, "knock", []],
-		["whostream", whostream, "Shows who, in the known users, is streaming at the moment.", []],
-		["d", play_discord_notification, "Plays a discord notification.", []],
-		["quack", RS.play_sfx.bind("quack"), "Quack!", []],
-		["beginning", play_beginning, "Plays \"In the beginning\".", []],
-		["yippee", play_yippee, "Plays \"Yippee!\".", []],
+		["add_me", RS.user_mng._on_user_request_add],
+		["discord", discord],
+		["knock", knock],
+		["whostream", whostream],
+		["d", play_discord_notification],
+		["quack", RS.play_sfx.bind("quack")],
+		["beginning", play_beginning],
+		["yippee", play_yippee],
 		# !fart and !b are behind their Effects toggles (fart / beans), checked at
 		# call time (_effect_refused).
-		["fart", chat_fart, "Plays a random fart sound", []],
-		["twist_it", play_twist_it, "Plays twist it sound effect", []],
-		["b", chat_beans, "Those beans are fake!", []],
-		["n", add_name_to_scene, "Add your smol name to the stream.", []],
-		["shake", shake_bodies, "These beans on stream need shaking!", []],
-		["snow", let_it_snow, "Manadono has snow on stream, we have our snow at home!" if kevin_extras_on() else "Let it snow on stream!", []],
-		["laser", laser, "Laseeeeeeerrsss!", []],
-		["nuke", nuke, "Too many beans, too many...", []],
-		["zeroG", zero_g, "Beans in space!", ["zerog", "0g", "0G"]],
-		["g", spawn_grenade, "Spawn grenades on stream", ["grenade", "granade", "grandma", "grenades"]],
+		["fart", chat_fart],
+		["twist_it", play_twist_it],
+		["b", chat_beans],
+		["n", add_name_to_scene],
+		["shake", shake_bodies],
+		["snow", let_it_snow],
+		["laser", laser],
+		["nuke", nuke],
+		["zeroG", zero_g],
+		["g", spawn_grenade],
 	]
 
 
@@ -609,12 +590,12 @@ func _command_specs() -> Array:
 ## Names must match KEVIN_CHAT_COMMANDS.
 func _kevin_command_specs() -> Array:
 	return [
-		["c_source", c_source, "Get a link to Finisfine voice acting master class.", []],
-		["pandano", pandano, "Complain about pandacoder with our truly Jern!", []],
-		["toggle_music", toggle_music, "Vex667 can toggle the music on stream. You too!", []],
-		["mika", play_mika_system_of_a_down, "System of a down is like... by Mika_Shiyu", []],
-		["scawy", play_scawy_dunkaccino, "What's my name? Scawy Pastry!", []],
-		["irad", play_irad_being_irad, "How it is to be like the streamer?", []],
+		["c_source", c_source],
+		["pandano", pandano],
+		["toggle_music", toggle_music],
+		["mika", play_mika_system_of_a_down],
+		["scawy", play_scawy_dunkaccino],
+		["irad", play_irad_being_irad],
 	]
 
 
@@ -628,7 +609,7 @@ func _build_relay_commands() -> void:
 
 ## A chat command from nivek (RSNivekRelay.command_received; `cmd` is
 ## RSNivekRelay.command_parse's Dictionary): runs the handler with the chatter
-## and arguments it used to get from Twitcher. The handlers parse and clamp the
+## and arguments. The handlers parse and clamp the
 ## arguments and check their own toggles. A command this overlay doesn't know
 ## (newer nivek) is ignored.
 func on_relay_command(cmd: Dictionary) -> void:
@@ -645,80 +626,20 @@ func on_relay_command(cmd: Dictionary) -> void:
 	var args: PackedStringArray = cmd["args"]
 	var args_typed: Array[String] = []
 	args_typed.assign(Array(args))
-	var msg := TwitchChatMessage.new()
-	msg.chatter_user_id = cmd["user_id"]
-	msg.chatter_user_login = login
-	msg.chatter_user_name = cmd["user_name"]
-	msg.color = cmd["user_color"]
-	msg.message = TwitchChatMessage.Message.new()
-	msg.message.text = " ".join(PackedStringArray(["!" + command]) + args)
-	var info := TwitchCommandInfo.new(null, RS.settings.broadcaster_name, login, args_typed, msg)
+	var info := RSCommandInfo.new(command, login, cmd["user_id"], args_typed, cmd["user_name"])
+	RS.user_mng.note_chat_color(int(cmd["user_id"]), cmd["user_color"])
 	(relay_commands[command] as Callable).call(login, info, args)
 
 
 ## Why a known relay command can't run ("" = it can): it needs to know the
-## chatter and the frame doesn't say, or it needs the Twitch API while Twitch is
-## not connected (e.g. only a device token), where the add-on would wait forever
-## for a sign-in.
+## chatter and the frame doesn't say.
 func _relay_command_blocked(cmd: Dictionary) -> String:
-	var login: String = cmd["user_login"]
-	var connected: bool = RS.twitcher.is_connected_to_twitch
 	match cmd["command"]:
 		"n":
-			if login.is_empty(): return "no viewer name"
-			if not connected and not RS.user_mng.is_username_known(login): return "Twitch is not connected"
+			if (cmd["user_login"] as String).is_empty(): return "no viewer name"
 		"add_me":
 			if not (cmd["user_id"] as String).is_valid_int(): return "no viewer id"
-			if not connected: return "Twitch is not connected"
-		"whostream":
-			if not connected: return "Twitch is not connected"
 	return ""
-
-
-## Lists the chat commands with Twitcher once it is connected, for !help and the
-## summary's command counts (RSSummaryMng._is_command) only. They run nothing
-## from there: nivek reads chat and sends each command over the relay
-## (on_relay_command), so acting on the local chat message too would run it
-## twice.
-func add_commands() -> void:
-	if not _commands_added:
-		for spec: Array in _command_specs():
-			_list_command(spec)
-		_commands_added = true
-		_log.i("Chat commands listed for !help.")
-	sync_kevin_commands()
-
-
-## Lists Kevin's chat commands (see add_commands) while kevin_channel_extras is
-## on and removes them while it is off. Does nothing before add_commands ran (no
-## Twitch connection yet). Called from add_commands and when the config window's
-## "Kevin channel extras" checkbox changes, so no reconnect is needed.
-func sync_kevin_commands() -> void:
-	if not _commands_added:
-		return
-	if kevin_extras_on():
-		if not _kevin_commands.is_empty():
-			return
-		for spec: Array in _kevin_command_specs():
-			var cmd: TwitchCommand = _list_command(spec)
-			if cmd != null:
-				_kevin_commands.append(cmd)
-		_log.i("Kevin channel extras: %d chat commands listed." % _kevin_commands.size())
-	elif not _kevin_commands.is_empty():
-		for cmd in _kevin_commands:
-			if is_instance_valid(cmd):
-				cmd.queue_free()
-		_kevin_commands.clear()
-		_log.i("Kevin channel extras off: channel-specific chat commands removed.")
-
-
-## Names of Kevin's chat commands listed right now (smoke test).
-func kevin_command_names() -> PackedStringArray:
-	var out := PackedStringArray()
-	for cmd in _kevin_commands:
-		if is_instance_valid(cmd) and not cmd.is_queued_for_deletion():
-			out.append(cmd.command)
-	return out
 
 
 ## "!b [n]": spawn_fake_beans unless the Beans toggle (beans_effect_enabled) is
@@ -726,7 +647,7 @@ func kevin_command_names() -> PackedStringArray:
 ## (spawn_fake_beans checks that).
 func chat_beans(
 			from_username: String = "",
-			info: TwitchCommandInfo = null,
+			info: RSCommandInfo = null,
 			args: PackedStringArray = []
 		) -> void:
 	if _effect_refused(GATE_BEANS, "!b"): return
@@ -736,7 +657,7 @@ func chat_beans(
 ## "!fart": play_fart unless the Fart toggle (fart_effect_enabled) is off.
 func chat_fart(
 			from_username: String = "",
-			info: TwitchCommandInfo = null,
+			info: RSCommandInfo = null,
 			args: PackedStringArray = []
 		) -> void:
 	if _effect_refused(GATE_FART, "!fart"): return
@@ -768,16 +689,13 @@ func _kevin_refused(what: String) -> bool:
 	return true
 
 
-## A chat line from the overlay (chat_hook in tests, else Twitch chat). Dropped
-## while Twitch is not connected: the add-on would wait for a sign-in and post it
-## much later.
+## Posts a chat line as the streamer through nivek (chat_hook in tests). A
+## failure is only logged (RSTwitchApi).
 func _chat(msg: String) -> void:
 	if chat_hook.is_valid():
 		chat_hook.call(msg)
-	elif RS.twitcher.is_connected_to_twitch:
-		RS.twitcher.chat(msg)
 	else:
-		_log.i("chat line not posted: Twitch is not connected")
+		RS.twitch_api.chat(msg)
 
 
 ## The configured OBS name for `key` (an RSSettings.OBS_NAME_DEFAULTS
@@ -795,64 +713,8 @@ func _obs_hooked(action: String, args: Array = []) -> bool:
 	return true
 
 
-func _list_command(spec: Array) -> TwitchCommand:
-	var cmd: TwitchCommand = RS.twitcher.add_command(spec[0], _on_local_command)
-	if cmd == null:
-		return null
-	cmd.description = spec[2]
-	for alias: String in spec[3]:
-		cmd.add_alias(alias)
-	return cmd
-
-
-## A listed command typed in the chat Twitcher reads: does nothing on purpose
-## (see add_commands).
-func _on_local_command(
-			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
-			_args: PackedStringArray = []
-		) -> void:
-	pass
-
-
-func on_chat(t_message: TwitchChatMessage) -> void:
-	var message: String = t_message.message.text
-	var user_id: int = int(t_message.chatter_user_id)
-	var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
-	if not message.begins_with("!"):
-		add_notification_scene(user)
-	# Kevin's channel-specific text triggers. Off unless kevin_channel_extras is set.
-	if not RS.settings.kevin_channel_extras: return
-	if "kiwi" in message.to_lower(): OS.shell_open("https://cdn.discordapp.com/attachments/1221896398706835527/1296143099478933566/IMG_2351.jpg?ex=671136d4&is=670fe554&hm=a909489ef95bd303ec49c2c559d869fc1da209e9ae3eb9a25ed085e055cdb183&")
-	if t_message.chatter_user_name == "theyagich" and message == "wb!": yag_welcome_back()
-	if "dawdle" in message: destructibles_names("dawdle")
-
-
-func chat_on_stream_off(username: String) -> void:
-	var message := "%s thank you for trying. The stream is off, but yeah, the plugin is still on..."%username
-	RS.twitcher.chat(message)
-
-
-func on_first_session_message(t_message: TwitchChatMessage) -> void:
-	# Depends on Kevin's OBS setup (stream-on state via no-OBS-ws), so it's part of
-	# kevin_channel_extras. Without OBS it returned here anyway.
-	if not RS.settings.kevin_channel_extras: return
-	if !RS.no_obs_ws.is_stream_on: return
-	var user_id: int = int(t_message.chatter_user_id)
-	var user: RSUser = await RS.user_mng.get_any_user_from_user_id(user_id)
-	if RS.user_mng.is_user_id_known(user_id):
-		user.twitch_chat_color = await RS.twitcher.get_user_color(user.user_id)
-		# TODO: move this to user manager
-		RS.user_mng.save_user(user)
-	destructibles_names(t_message.chatter_user_name)
-	if user.auto_shoutout:
-		RS.shoutout_mng.add_shoutout(user)
-	# let the physic name appear in the editor
-
-
 func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
-	# Relay redemptions only (the direct-Twitch path has no id and no replay):
-	# a repeated envelope id (nivek re-sending it, or re-delivering it after a
+	# A repeated envelope id (nivek re-sending it, or re-delivering it after a
 	# crash) runs nothing, then a replayed or stale one runs nothing. Both
 	# return before any await. RSSummaryMng counts on its own (a replayed one
 	# is still counted, once), and the relay advances its cursor either way.
@@ -866,7 +728,6 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 		return
 	_log.i("Channel points redeemed. %s -> %s" % [data.username, data.reward_title] )
 	var user: RSUser = await RS.user_mng.get_any_user_from_username(data.username)
-	#if await !RS.no_obs_ws.is_stream_on: chat_on_stream_off(data.username); return
 	# Precedence: generic literal titles, then the Cheer! title (a setting), then
 	# Kevin's titles (only with kevin_channel_extras, read after the await),
 	# then the streamer's own custom media named exactly like the reward (M5,
@@ -932,8 +793,6 @@ func on_subscribed(data: RSTwitchEventData):
 	show_event_alert(&"sub", text, EVENT_ALERT_COLOR_SUB)
 func on_cheered(data: RSTwitchEventData):
 	var who := data.display_name if not data.display_name.is_empty() else data.username
-	# Relay cheers carry the EventSub message id; the direct-Twitch path has none
-	# (never a duplicate here, twitcher drops repeated message ids itself).
 	if _paid_duplicate("cheer", data):
 		_log.i("Cheer: %d bits from %s: duplicate id %s (seq %d), skipped" % [data.bits, who, data.relay_event_id, data.relay_seq])
 		return
@@ -991,14 +850,11 @@ func _redemption_duplicate(data: RSTwitchEventData) -> bool:
 	return true
 
 
-# Relay follows, like redemptions (the direct-Twitch path has no id and no
-# replay, so it is never refused): a repeated envelope id
-# ("follow:<relay_event_id>" in follow_seen, saved to the paid ledger before
-# the alert) shows nothing (follow_duplicates), then a replayed or stale one
-# shows nothing (follow_skipped). One info line each, username only. The relay
-# advances its cursor either way. The relay's pre-ready backlog never gets
-# here: RSMain's router drops it (Twitcher owned follows until ready,
-# RSMain._route_follow).
+# Follows, like redemptions: a repeated envelope id ("follow:<relay_event_id>"
+# in follow_seen, saved to the paid ledger before the alert) shows nothing
+# (follow_duplicates), then a replayed or stale one shows nothing
+# (follow_skipped). One info line each, username only. The relay advances its
+# cursor either way.
 func _follow_refused(data: RSTwitchEventData) -> bool:
 	if not data.relay_event_id.is_empty():
 		if follow_seen.check_and_record("follow:%s" % data.relay_event_id):
@@ -1020,15 +876,13 @@ func _follow_refused(data: RSTwitchEventData) -> bool:
 ## (reconnect backlog before "ready", or flagged replay/backfill by nivek) is
 ## refused whatever its age, so a long gap never ends in a wall of old follow
 ## alerts at Start; live but more than FOLLOW_MAX_AGE_S older than the newest
-## relay event of the connection (server times only) is refused. A
-## direct-Twitch event, or a live one without a ts, is always "".
+## relay event of the connection (server times only) is refused. A live one
+## without a ts is always "".
 static func follow_stale_reason(data: RSTwitchEventData) -> String:
 	return _relay_stale_reason(data, FOLLOW_MAX_AGE_S)
 
 
-## Why a channel-point redemption must run no effect, or "" to run it. Only
-## relay events can be refused; a direct-Twitch one (relay_replay false, no
-## relay_ts) is always "".
+## Why a channel-point redemption must run no effect, or "" to run it.
 ##   - relay_replay (delivered with the reconnect backlog before "ready", i.e.
 ##     redeemed while the overlay was closed, or flagged replay/backfill by
 ##     nivek): refused, whatever its age, so a pile of old redemptions (some
@@ -1043,9 +897,8 @@ static func redemption_stale_reason(data: RSTwitchEventData) -> String:
 
 
 ## Why a relay sub, gift batch, resub or raid must not be passed on, or "" to
-## pass it on. Same rule as follow_stale_reason, with SUB_RAID_MAX_AGE_S. A
-## direct-Twitch event is always "". RSMain._route_sub_raid applies it, so a
-## Twitcher copy of the same event can still be shown.
+## pass it on. Same rule as follow_stale_reason, with SUB_RAID_MAX_AGE_S.
+## Applied by RSMain._on_relay_sub_raid.
 static func sub_raid_stale_reason(data: RSTwitchEventData) -> String:
 	return _relay_stale_reason(data, SUB_RAID_MAX_AGE_S)
 
@@ -1065,7 +918,7 @@ static func _relay_stale_reason(data: RSTwitchEventData, max_age_s: float) -> St
 
 # True when this paid relay event (kind + relay_event_id) was handled before;
 # counts it in paid_duplicates. Otherwise records it (in _seen_for(kind)). An
-# empty id (direct callers, the direct-Twitch cheer path, older nivek) is never
+# empty id (direct callers, older nivek) is never
 # a duplicate, so it always runs. A newly recorded id is saved to the paid
 # ledger at once, before the effect runs: the relay persists its cursor only
 # after the event was handled, so a crash in between re-delivers it, and the
@@ -1201,7 +1054,7 @@ func show_event_alert(kind: StringName, text: String, color: Color) -> CanvasLay
 #endregion
 
 
-func parse_tts_command(_info: TwitchCommandInfo = null, args := [], localizazion := "") -> void:
+func parse_tts_command(_info: RSCommandInfo = null, args := [], localizazion := "") -> void:
 	var text = " ".join(args)
 	if localizazion.is_empty():
 		localizazion = ["en_GB","en_US","it_IT","es_ES","fr_FR","de_DE","pl_PL","ru_RU"].pick_random()
@@ -1244,14 +1097,17 @@ func change_streamer_colour(user_input: String) -> void:
 
 
 func impersonate_iRad(data: RSTwitchEventData) -> void:
-	var broadcaster_login = data.user_input.split(" ", false, 1)[0]
-	broadcaster_login = broadcaster_login.strip_edges()
-	broadcaster_login = broadcaster_login.lstrip("@")
-	broadcaster_login = broadcaster_login.to_lower()
+	# "<channel> <message>"; the channel must be a known user.
+	var parts: PackedStringArray = data.user_input.split(" ", false, 1)
+	if parts.size() < 2:
+		_log.w("Impersonate: no message after the channel name, nothing posted")
+		return
+	var broadcaster_login: String = parts[0].strip_edges().lstrip("@").to_lower()
 	var user: RSUser = RS.user_mng.get_known_user_from_username(broadcaster_login)
-	var t_user: TwitchUser = user.to_twitch_user()
-	var msg = data.user_input.split(" ", false, 1)[1]
-	RS.twitcher.chat_message_to_t_user(msg, t_user)
+	if user == null:
+		_log.w("Impersonate: the channel is not a known user, nothing posted")
+		return
+	RS.twitch_api.chat(parts[1], str(user.user_id))
 
 
 func give_advice(data: RSTwitchEventData) -> void:
@@ -1303,12 +1159,12 @@ func get_advice(data: RSTwitchEventData) -> void:
 		'{user} attentively listen to {adviser}: "{advice}"',
 		].pick_random()
 	
-	RS.twitcher.chat(format_string.format(advice_dic) )
+	_chat(format_string.format(advice_dic) )
 
 
 func discord(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	var msg: String = discord_reply()
@@ -1334,7 +1190,7 @@ static func discord_reply_for(url: String) -> String:
 
 func c_source(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	if _kevin_refused("!c_source"): return
@@ -1346,7 +1202,7 @@ func c_source(
 
 func knock(
 		_from_username: String = "",
-		_info: TwitchCommandInfo = null,
+		_info: RSCommandInfo = null,
 		_args: PackedStringArray = []
 	) -> void:
 	$sfx_custom.stop()
@@ -1370,11 +1226,11 @@ func beans(username: String) -> void:
 
 func zero_g(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			args: PackedStringArray = [],
 		) -> void:
 	if not RS.physic_scene:
-		RS.twitcher.chat("Wait for the physic scene to be in first!")
+		_chat("Wait for the physic scene to be in first!")
 		return
 	var duration: float = 30.0
 	if args.size() > 0:
@@ -1387,7 +1243,7 @@ func zero_g(
 
 func shake_bodies(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	for i: int in 10:
@@ -1397,7 +1253,7 @@ func shake_bodies(
 
 func laser(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			args: PackedStringArray = []
 		) -> void:
 	if RS.physic_scene.is_closing: return
@@ -1427,7 +1283,7 @@ static func beans_variant_refused(arg: String) -> bool:
 
 func spawn_fake_beans(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			args: PackedStringArray = []
 		) -> void:
 	var fake_beans := fake_beans_param()
@@ -1516,7 +1372,7 @@ func spawn_fake_beans(
 
 func spawn_grenade(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			args: PackedStringArray = []
 		) -> void:
 	var count: int = 1
@@ -1534,7 +1390,7 @@ func spawn_grenade(
 
 func play_discord_notification(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	RS.play_sfx("", null, PackedStringArray(), "discord")
@@ -1542,7 +1398,7 @@ func play_discord_notification(
 
 func add_name_to_scene(
 			_from_username: String = "",
-			info: TwitchCommandInfo = null,
+			info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	destructibles_names(info.username, 1, 48)
@@ -1550,7 +1406,7 @@ func add_name_to_scene(
 
 func toggle_music(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	# Kevin's OBS audio input (RSSettings.obs_music_input, default "Mozilla").
@@ -1565,7 +1421,7 @@ func toggle_music(
 
 func play_mika_system_of_a_down(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	if _kevin_refused("!mika"): return
@@ -1577,7 +1433,7 @@ func play_mika_system_of_a_down(
 
 func play_scawy_dunkaccino(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	if _kevin_refused("!scawy"): return
@@ -1589,7 +1445,7 @@ func play_scawy_dunkaccino(
 
 func play_irad_being_irad(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	if _kevin_refused("!irad"): return
@@ -1599,7 +1455,7 @@ func play_irad_being_irad(
 
 func play_beginning(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	var path: String = "sfx_jacob_zuma_in_the_beginning_0%d.ogg" % randi_range(1,3)
@@ -1610,7 +1466,7 @@ func play_beginning(
 
 func play_yippee(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	$sfx_custom.stop()
@@ -1619,7 +1475,7 @@ func play_yippee(
 
 func play_fart(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	$sfx_custom.stop()
@@ -1628,7 +1484,7 @@ func play_fart(
 
 func play_twist_it(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 	) -> void:
 	$sfx_custom.stop()
@@ -1637,7 +1493,7 @@ func play_twist_it(
 
 func nuke(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	RS.physic_scene.nuke()
@@ -1669,7 +1525,7 @@ func destructibles_names(username := "", quantity: int = 1, font_size := 96):
 
 func pandano(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	# Kevin's OBS media source (RSSettings.obs_panda_no_media, default "Panda_no").
@@ -1680,14 +1536,14 @@ func pandano(
 
 func whostream(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	var streamers_live_data = await RS.twitcher.get_live_streamers_data()
+	var streamers_live_data = await RS.twitch_api.get_live_streamers_data()
 	var msg: String = "Currently streaming:"
 	for key in streamers_live_data.keys():
 		msg += " %s" % (RS.user_mng.get_known_user_from_user_id(key).display_name)
-	RS.twitcher.chat(msg)
+	_chat(msg)
 #endregion
 
 
@@ -1716,7 +1572,7 @@ func suggest_no_ads(on_cig_break_activation := true) -> void:
 		var item_id = await RS.no_obs_ws.get_scene_item_id(scene, source)
 		var scene_item_enabled = await RS.no_obs_ws.get_item_enabled(scene, item_id)
 		if scene_item_enabled: return
-	var streamers_live_data: Dictionary[int, TwitchStream] = await RS.twitcher.get_live_streamers_data()
+	var streamers_live_data: Dictionary[int, RSTwitchStream] = await RS.twitch_api.get_live_streamers_data()
 	if streamers_live_data.is_empty():
 		return
 	var suggested_streamer_id: int = streamers_live_data.keys().pick_random()
@@ -1840,7 +1696,7 @@ func raid_kani(user: RSUser, data: RSTwitchEventData):
 
 
 #func raid_a_random_streamer_from_the_user_list():
-	#var streamers_live_data = await RS.twitcher.get_live_streamers_data()
+	#var streamers_live_data = await RS.twitch_api.get_live_streamers_data()
 	#RS.wheel_of_random.streamers_live_data = streamers_live_data
 	#RS.wheel_of_random.spin_for_streamers()
 
@@ -2066,14 +1922,7 @@ func play_kerker():
 
 func change_stream_title(data: RSTwitchEventData) -> void:
 	var title = "%s - %s"%[data.user_input, data.username]
-	var body := TwitchModifyChannelInformation.Body.new()
-	body.title = title
-	RS.twitcher.api.modify_channel_information(body, str(RS.settings.broadcaster_id))
-
-
-func iRad_follow_somebody(_data: RSTwitchEventData):
-	pass
-	# RS.twitcher.api.get_followed_channels(
+	RS.twitch_api.set_stream_title(title)
 
 
 func tts(text: String, localization := "en_GB") -> void:
@@ -2117,17 +1966,9 @@ func speak_tts(text: String, voice_id: String, pitch: float = 1.0, rate: float =
 	return volume
 
 
-func yag_welcome_back():
-	for i in 10:
-		beans("theyagich")
-		await get_tree().process_frame
-	await get_tree().create_timer(1).timeout
-	tts("The Yagich welcomes the streamer back!")
-
-
 func let_it_snow(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
 	if RS.manadono_snow.visible:

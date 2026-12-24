@@ -14,7 +14,7 @@ class_name RSRoulette
 ## spin). Generic (not behind kevin_channel_extras); gated by
 ## RS.settings.roulette_widget_enabled.
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSRoulette")
+static var _log: RSLog = RSLog.new(&"RSRoulette")
 
 const ROULETTE_GROUP := &"rs_roulette"
 # Above the slots widget (102) and the thanks banner (103), below

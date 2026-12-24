@@ -1,30 +1,24 @@
 extends SceneTree
-## Headless helper for the opt-in authenticated checks of tests/self_check.sh /
+## Headless helper for the opt-in authenticated check of tests/self_check.sh /
 ## tests/self_check.ps1 (--auth / -Auth). Not a test scene and not part of the
 ## app: the self-check copies it into a throwaway project (no autoloads, no RS,
 ## an empty user://) and runs it with
 ##   godot --headless --path <throwaway project> --script res://self_check_auth.gd
-## so nothing here touches the real user data dir except reading two files.
+## so nothing here touches the real user data dir except reading its files.
 ##
 ## Input comes only from the environment (never argv, which other processes can
 ## read):
-##   RSO_SC_CHECKS      space-separated: "relay" and/or "twitch".
-##   RSO_SC_USER_DIR    the app's real user:// folder (auth.conf,
-##                      encryption_key.cfg and nivek_relay_cursor.txt are read
-##                      from it, read-only).
-##   RSO_SC_SETTINGS    path of settings.tres (device token, relay URL, client
-##                      ID; read-only).
+##   RSO_SC_USER_DIR    the app's real user:// folder (nivek_relay_cursor.txt is
+##                      read from it, read-only).
+##   RSO_SC_SETTINGS    path of settings.tres (device token, relay URL;
+##                      read-only).
 ##   RSO_SC_ENV_FILE    path of nivek_relay.env (read-only).
 ##   NIVEK_DEVICE_TOKEN, NIVEK_RELAY_URL   as RSNivekRelay reads them.
-##   RSO_SELF_CHECK_TWITCH_VALIDATE_URL    tests only: a loopback http:// URL
-##                      (http://127.0.0.1:<port>/... or http://localhost:<port>/...)
-##                      used instead of https://id.twitch.tv/oauth2/validate.
-##                      Anything else is ignored.
 ##
-## Output: one line per check, "RSO_SC PASS|FAIL|SKIP <check> <detail>"; the
-## self-check forwards only those lines and drops the rest of Godot's output.
+## Output: one line, "RSO_SC PASS|FAIL|SKIP relay_auth <detail>"; the
+## self-check forwards only that line and drops the rest of Godot's output.
 ##
-## Checks:
+## Check:
 ##   relay_auth    opens the relay WebSocket (URL as RSNivekRelay._url()
 ##                 resolves it), sends the hello frame exactly as
 ##                 RSNivekRelay._on_open() does ({"type":"hello","token":...,
@@ -44,36 +38,12 @@ extends SceneTree
 ##                 = FAIL (other frames alone don't count). Event
 ##                 frames are counted and dropped, never acted on or printed.
 ##                 The socket is closed afterwards.
-##   twitch_token  decrypts the saved Twitch user token from auth.conf in
-##                 process (as Twitcher's OAuthToken._load_tokens /
-##                 CryptoKeyProvider.decrypt do: base64, AES-ECB with the key
-##                 from encryption_key.cfg, PKCS#7 padding) and sends
-##                 GET /oauth2/validate with "Authorization: OAuth <token>".
-##                 200 = PASS (login, time left and the scope count only),
-##                 401 = FAIL, except SKIP when the saved expiry has passed and
-##                 the section's refresh token decrypts (in process, the same
-##                 way) to a non-empty value (normal after a few hours: the
-##                 overlay refreshes it when it connects). Twitcher always
-##                 writes the refresh_token key, as an encrypted "" when there
-##                 is none (implicit flow), so presence of the key is not
-##                 enough; an empty or undecryptable one = FAIL. No saved sign-in
-##                 = SKIP. Never refreshes the token, never calls a chat or
-##                 Helix endpoint.
 ##
-## Safety: no token, secret or client ID is printed, logged or put on argv.
-## Nothing is written: ConfigFile.load / FileAccess.READ only, no
-## CryptoKeyProvider (which would create encryption_key.cfg when it is missing),
-## and the relay cursor is never written or folded back from its .tmp.
+## Safety: no token is printed, logged or put on argv. Nothing is written:
+## FileAccess.READ only, and the relay cursor is never written or folded back
+## from its .tmp.
 
 const RELAY_URL_DEFAULT := "wss://peanutbudderbot.com/api/overlay/connect" # RSSettings.nivek_relay_url
-const VALIDATE_URL := "https://id.twitch.tv/oauth2/validate"
-## OAuthToken._identifier of the user token in rs_main.tscn; other "User Access
-## Token" sections are used when it is absent (newest expiry first).
-const TOKEN_IDENTIFIER := "Auth-4293"
-const USER_ACCESS_TOKEN := "User Access Token" # OAuthToken.USER_ACCESS_TOKEN
-const KEY_SECTION := "dev.kani.oouch" # CryptoKeyProvider._CONFIG_PACKAGE_KEY
-const KEY_NAME := "encryption" # CryptoKeyProvider._CONFIG_SECRET_KEY
-const AES_BLOCK := 16
 const TIMEOUT_S := 15.0
 const CLOSE_POLICY_VIOLATION := 1008
 const CURSOR_FILE := "nivek_relay_cursor.txt" # RSNivekRelay._CURSOR_PATH
@@ -85,11 +55,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var checks := OS.get_environment("RSO_SC_CHECKS").split(" ", false)
-	if checks.has("relay"):
-		await _check_relay()
-	if checks.has("twitch"):
-		await _check_twitch()
+	await _check_relay()
 	quit(0)
 
 
@@ -281,7 +247,7 @@ func _check_relay() -> void:
 					ready = true
 					if typeof(frame.get("enabled_subscription_types")) == TYPE_ARRAY:
 						var types: Array = frame["enabled_subscription_types"]
-						subs_note = "; follows from the relay" if types.has("channel.follow") else "; follows from Twitcher (channel.follow not enabled)"
+						subs_note = "; follows from the relay" if types.has("channel.follow") else "; no follow alerts (channel.follow not enabled)"
 				"event":
 					events += 1
 			if ready:
@@ -337,139 +303,3 @@ static func _safe_text(s: String) -> String:
 	var re := RegEx.create_from_string("[^A-Za-z0-9 ,.:_-]")
 	var t := re.sub(s, "", true).strip_edges().left(80)
 	return "\"%s\"" % t
-
-
-# --- twitch_token ---------------------------------------------------------------
-
-func _check_twitch() -> void:
-	const NAME := "twitch_token"
-	var dir := OS.get_environment("RSO_SC_USER_DIR")
-	var auth := ConfigFile.new()
-	if dir.is_empty() or auth.load(dir.path_join("auth.conf")) != OK:
-		_out("SKIP", NAME, "no saved sign-in (auth.conf)")
-		return
-	var section := _pick_section(auth)
-	if section.is_empty():
-		_out("SKIP", NAME, "no saved sign-in (auth.conf)")
-		return
-	var keys := ConfigFile.new()
-	if keys.load(dir.path_join("encryption_key.cfg")) != OK:
-		_out("FAIL", NAME, "the saved sign-in can't be read: encryption_key.cfg is missing or unreadable; press Reconnect with Twitcher")
-		return
-	var expire_date := int(auth.get_value(section, "expire_date", 0))
-	var url := VALIDATE_URL
-	var override := OS.get_environment("RSO_SELF_CHECK_TWITCH_VALIDATE_URL").strip_edges()
-	if override.begins_with("http://127.0.0.1:") or override.begins_with("http://localhost:"):
-		url = override
-	var req := HTTPRequest.new()
-	req.timeout = TIMEOUT_S
-	req.use_threads = false
-	root.add_child(req)
-	var token := _decrypt(str(auth.get_value(section, "access_token", "")), str(keys.get_value(KEY_SECTION, KEY_NAME, "")))
-	if not RegEx.create_from_string("^[A-Za-z0-9._~-]{8,512}$").search(token):
-		token = ""
-		req.queue_free()
-		_out("FAIL", NAME, "the saved sign-in can't be decrypted (encryption_key.cfg changed?); press Reconnect with Twitcher")
-		return
-	var err := req.request(url, PackedStringArray(["Authorization: OAuth " + token]), HTTPClient.METHOD_GET)
-	token = ""
-	if err != OK:
-		req.queue_free()
-		_out("FAIL", NAME, "could not send the request to %s (%s)" % [_url_host(url), error_string(err)])
-		return
-	var res: Array = await req.request_completed
-	req.queue_free()
-	var result: int = res[0]
-	var status: int = res[1]
-	var body: PackedByteArray = res[3]
-	if result != HTTPRequest.RESULT_SUCCESS:
-		_out("FAIL", NAME, "%s did not answer (network, DNS or firewall; HTTPRequest result %d)" % [_url_host(url), result])
-		return
-	if status == 401:
-		var expired := expire_date > 0 and expire_date <= int(Time.get_unix_time_from_system())
-		# Twitcher always writes refresh_token (OAuthToken._persist_tokens),
-		# also with no refresh token (implicit flow): "" encrypts to one
-		# padded block, so the stored value is never empty. Decrypt it in
-		# process and look only at whether the result is empty; it is never
-		# printed, logged or sent, and cleared right away. A value that can't
-		# be decrypted counts as no refresh token (FAIL).
-		var has_refresh := false
-		if expired:
-			var refresh := _decrypt(str(auth.get_value(section, "refresh_token", "")), str(keys.get_value(KEY_SECTION, KEY_NAME, "")))
-			has_refresh = not refresh.is_empty()
-			refresh = ""
-		if expired and has_refresh:
-			_out("SKIP", NAME, "saved access token expired; the overlay refreshes it when it connects (not checked here, never refreshed)")
-		elif expired:
-			_out("FAIL", NAME, "Twitch answered 401: the saved access token has expired and there is no refresh token; press Reconnect with Twitcher")
-		else:
-			_out("FAIL", NAME, "Twitch answered 401: the saved sign-in was revoked or is invalid; press Reconnect with Twitcher")
-		return
-	if status != 200:
-		_out("FAIL", NAME, "%s answered HTTP %d" % [_url_host(url), status])
-		return
-	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
-	var info: Dictionary = parsed if typeof(parsed) == TYPE_DICTIONARY else {}
-	# Compared in process, never printed.
-	var app_id := str(_settings_value("client_id")[1])
-	if not app_id.is_empty() and info.has("client_id") and str(info["client_id"]) != app_id:
-		_out("FAIL", NAME, "the saved sign-in belongs to a different Twitch application than the client ID in settings; press Reconnect with Twitcher")
-		return
-	var login := RegEx.create_from_string("[^a-z0-9_]").sub(str(info.get("login", "")).to_lower(), "", true).left(25)
-	var secs := int(info.get("expires_in", 0))
-	var scopes: Array = info.get("scopes", []) if typeof(info.get("scopes")) == TYPE_ARRAY else []
-	var parts := PackedStringArray()
-	if not login.is_empty():
-		parts.append("login %s" % login)
-	parts.append("expires in %dh %02dm" % [secs / 3600, (secs % 3600) / 60])
-	parts.append("%d scope(s)" % scopes.size())
-	_out("PASS", NAME, "Twitch accepted the saved sign-in (%s)" % ", ".join(parts))
-
-
-## The auth.conf section holding the overlay's user token: TOKEN_IDENTIFIER,
-## else the "User Access Token" section with the newest expiry ("" if none).
-func _pick_section(cfg: ConfigFile) -> String:
-	if _section_usable(cfg, TOKEN_IDENTIFIER):
-		return TOKEN_IDENTIFIER
-	var best := ""
-	var best_exp := -1
-	for s in cfg.get_sections():
-		if not _section_usable(cfg, s) or str(cfg.get_value(s, "type", "")) != USER_ACCESS_TOKEN:
-			continue
-		var e := int(cfg.get_value(s, "expire_date", 0))
-		if e > best_exp:
-			best = s
-			best_exp = e
-	return best
-
-
-## A section with an access token and a non-zero expiry (as
-## RSTwitcher.cache_has_sign_in and the shell's auth_has_sign_in check).
-static func _section_usable(cfg: ConfigFile, s: String) -> bool:
-	return cfg.has_section_key(s, "access_token") and str(cfg.get_value(s, "access_token", "")) != "" \
-		and int(cfg.get_value(s, "expire_date", 0)) != 0
-
-
-## CryptoKeyProvider.decrypt on Marshalls.base64_to_raw(value); "" on any
-## error (wrong key, bad padding, not base64).
-static func _decrypt(b64: String, key: String) -> String:
-	var kb := key.to_utf8_buffer()
-	if b64.is_empty() or (kb.size() != 16 and kb.size() != 32):
-		return ""
-	var raw := Marshalls.base64_to_raw(b64)
-	if raw.is_empty() or raw.size() % AES_BLOCK != 0:
-		return ""
-	var aes := AESContext.new()
-	if aes.start(AESContext.MODE_ECB_DECRYPT, kb) != OK:
-		return ""
-	var plain := aes.update(raw)
-	aes.finish()
-	if plain.is_empty():
-		return ""
-	var pad: int = plain[plain.size() - 1]
-	if pad <= 0 or pad > AES_BLOCK or plain.size() < pad:
-		return ""
-	for i in range(plain.size() - pad, plain.size()):
-		if plain[i] != pad:
-			return ""
-	return plain.slice(0, plain.size() - pad).get_string_from_utf8()

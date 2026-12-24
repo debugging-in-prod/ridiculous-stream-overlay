@@ -1,7 +1,7 @@
 extends Node
 class_name RSUserMng
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSUserMng")
+static var _log: RSLog = RSLog.new(&"RSUserMng")
 
 ## FILENAMES json
 ## file tamplate -> {user_id}_{username}.json
@@ -13,8 +13,7 @@ var known: Dictionary[int, RSUser] = {} # {user_id (int): user_object (RSUser)}
 # TODO: populate unknown users
 var unknown: Dictionary[int, RSUser] = {} # {user_id (int): user_object (RSUser)} CACHE
 var username_to_user_id: Dictionary[String, int] = {} # -> {username (String): user_id (int)} # used for known and cached unknown
-var live_streamers_data: Dictionary[int, TwitchStream] = {} #user-ids
-var tmr_refresh_live: Timer
+var live_streamers_data: Dictionary[int, RSTwitchStream] = {} #user-ids
 
 signal user_added(user: RSUser)
 signal user_updated(user: RSUser)
@@ -35,9 +34,6 @@ func start():
 	known_users_updated.emit()
 
 
-func connect_signals() -> void:
-	RS.twitcher.connected_to_twitch.connect(_on_twitch_connected)
-	RS.twitcher.first_session_message.connect(_on_first_session_message)
 #endregion
 
 
@@ -80,18 +76,9 @@ func delete_user(user: RSUser) -> void:
 
 
 #region TWITCH
-func create_refresh_live_stream_timer() -> void:
-	tmr_refresh_live = Timer.new()
-	tmr_refresh_live.wait_time = 240
-	tmr_refresh_live.one_shot = false
-	tmr_refresh_live.timeout.connect(_on_tmr_refresh_live_timeout)
-	add_child(tmr_refresh_live)
-	tmr_refresh_live.start()
-
-
 func refresh_live_streamers() -> void:
 	live_streamers_updating.emit()
-	live_streamers_data = await RS.twitcher.get_live_streamers_data()
+	live_streamers_data = await RS.twitch_api.get_live_streamers_data()
 	live_streamers_updated.emit()
 #endregion
 
@@ -132,29 +119,25 @@ func get_any_user_from_user_id(user_id: int) -> RSUser:
 	return user
 
 
-func get_t_user_from_twitch_api(user_id: int) -> TwitchUser:
-	var t_user: TwitchUser = await RS.twitcher.get_user_by_id(str(user_id))
-	return t_user
+## The account as Twitch has it now (not remembered), null when it doesn't exist
+## or the lookup failed.
+func get_t_user_from_twitch_api(user_id: int) -> RSTwitchUser:
+	var res: RSTwitchApi.Result = await RS.twitch_api.request_user(str(user_id))
+	return RSTwitchUser.from_json(res.data) if res.ok else null
 
 
+## null when there is no such account or the lookup failed.
 func user_from_twitch_api(username: String = "", user_id: int = 0) -> RSUser:
-	var t_user: TwitchUser
+	var t_user: RSTwitchUser
 	if !username.is_empty():
-		t_user = await RS.twitcher.get_user(username)
+		t_user = await RS.twitch_api.get_user(username)
 	elif user_id != 0:
-		t_user = await RS.twitcher.get_user_by_id(str(user_id))
+		t_user = await RS.twitch_api.get_user_by_id(str(user_id))
 	if not t_user:
 		return null
 	
-	var user := RSUser.new()
-	user = RSUser.from_twitcher_user(t_user)
-	user.twitch_chat_color = await RS.twitcher.get_user_color(int(t_user.id))
-	# TODO: check if we want to update the known user dictionary here.
-	# Probably move to: _on_chat()
-	# if known.has(user.user_id):
-	# 	known[user.user_id] = user
-	# else:
-	# 	unknown[user.user_id] = user
+	var user: RSUser = RSUser.from_twitch_user(t_user)
+	user.twitch_chat_color = await RS.twitch_api.get_user_color(user.user_id)
 	return user
 
 
@@ -181,65 +164,30 @@ func is_user_id_known(user_id: int) -> bool:
 	return known.has(user_id)
 
 
-func update_known_user_from_twitch(user: RSUser) -> void:
-	if !is_user_known(user):
+## Remembers the name colour a known user chats with (`color` as nivek's
+## `command` frame has it: "#RRGGBB", or "" when the user never picked one).
+func note_chat_color(user_id: int, color: String) -> void:
+	if not color.is_valid_html_color() or not is_user_id_known(user_id):
 		return
-	
-	var user_compare_from_twitch: RSUser = await user_from_twitch_api("", user.user_id)
-	var user_has_edits := false
-	
-	# check username mismatch
-	if user.username != user_compare_from_twitch.username:
-		user.username = user_compare_from_twitch.username
-		user_has_edits = true
-	
-	# check preferred twitch color
-	if user.twitch_chat_color != user_compare_from_twitch.twitch_chat_color:
-		user.twitch_chat_color = user_compare_from_twitch.twitch_chat_color
-		user_has_edits = true
-	
-	# check changed profile picture
-	if user.profile_image_url != user_compare_from_twitch.profile_image_url:
-		user.profile_image_url = user_compare_from_twitch.profile_image_url
-		user_has_edits = true
-
-	# save user if edits occur
-	if user_has_edits:
+	var user: RSUser = known[user_id]
+	if user.twitch_chat_color != Color(color):
+		user.twitch_chat_color = Color(color)
 		save_user_to_json(user, folder)
-		user_updated.emit(user)
-
 #endregion
 
 
 #region CONNECTED METHODS
-func _on_first_session_message(_username: String, _message: String, tags: TwitchTags.PrivMsg) -> void:
-	var user_id: int = int(tags.user_id)
-	if is_user_id_known(user_id):
-		var user: RSUser = await get_any_user_from_user_id(user_id)
-		await update_known_user_from_twitch(user)
-
-
-func _on_twitch_connected() -> void:
-	create_refresh_live_stream_timer()
-	refresh_live_streamers()
-
-
-func _on_tmr_refresh_live_timeout() -> void:
-	refresh_live_streamers()
-
-
 # !add_me (RSCustom.on_relay_command)
 func _on_user_request_add(
 			_from_username: String = "",
-			info: TwitchCommandInfo = null,
+			info: RSCommandInfo = null,
 			_args: PackedStringArray = []
 		) -> void:
-	var msg: TwitchChatMessage = info.original_message
-	var user_id: int = int(msg.chatter_user_id)
+	var user_id: int = int(info.user_id)
 	var user: RSUser
 	if is_user_id_known(user_id):
 		user = get_known_user_from_user_id(user_id)
-		RS.twitcher.chat("You are in %s! You are already in..." % user.display_name)
+		RS.twitch_api.chat("You are in %s! You are already in..." % user.display_name)
 		return
 	elif unknown.has(user_id):
 		user = unknown[user_id]
@@ -248,7 +196,7 @@ func _on_user_request_add(
 	if not user:
 		_log.e("Adding user %s with user_id %d error. User not found" % [info.username, user_id])
 		return
-	RS.twitcher.chat("Welcome in %s Ridiculous Streaming!" % user.display_name)
+	RS.twitch_api.chat("Welcome in %s Ridiculous Streaming!" % user.display_name)
 	save_user(user)
 #endregion
 

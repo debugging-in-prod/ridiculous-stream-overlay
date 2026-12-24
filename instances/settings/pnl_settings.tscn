@@ -176,11 +176,6 @@ layout_mode = 2
 size_flags_horizontal = 3
 text = "Gift | by Issork"
 
-[node name="btn_credits_twitcher" type="Button" parent="vb/bot/hb"]
-layout_mode = 2
-size_flags_horizontal = 3
-text = "Twitcher | by Kani_dev"
-
 [node name="btn_credits_noobs" type="Button" parent="vb/bot/hb"]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -205,7 +200,6 @@ expand_icon = true
 [connection signal="pressed" from="vb/bot/hb/btn_open_irad_twitch" to="." method="_on_btn_open_irad_twitch_pressed"]
 [connection signal="pressed" from="vb/bot/hb/btn_open_github" to="." method="_on_btn_open_github_pressed"]
 [connection signal="pressed" from="vb/bot/hb/btn_credits_gift" to="." method="_on_btn_credits_gift_pressed"]
-[connection signal="pressed" from="vb/bot/hb/btn_credits_twitcher" to="." method="_on_btn_credits_twitcher_pressed"]
 [connection signal="pressed" from="vb/bot/hb/btn_credits_noobs" to="." method="_on_btn_credits_noobs_pressed"]
 [connection signal="pressed" from="vb/bot/hb/btn_credits_polygon" to="." method="_on_btn_credits_polygon_pressed"]
 [connection signal="pressed" from="btn_close" to="." method="_on_btn_close_pressed"]

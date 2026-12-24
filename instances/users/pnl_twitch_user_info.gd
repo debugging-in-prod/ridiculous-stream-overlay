@@ -10,7 +10,7 @@ const CARETS_TEX = [
 var is_extra_panel_expanded: bool
 var tw_expand: Tween
 
-var t_user: TwitchUser
+var t_user: RSTwitchUser
 var user: RSUser
 
 
@@ -19,7 +19,7 @@ func _ready() -> void:
 	%pnl_loading_simple.hide()
 
 
-func populate_from_twitch_user(_t_user: TwitchUser) -> void:
+func populate_from_twitch_user(_t_user: RSTwitchUser) -> void:
 	%pnl_loading_simple.show()
 	clear()
 	t_user = _t_user
@@ -37,7 +37,6 @@ func populate_from_twitch_user(_t_user: TwitchUser) -> void:
 	%ln_description.text = t_user.description
 	%ln_broadcaster_type.text = t_user.broadcaster_type
 	%ln_offline_image_url.text = t_user.offline_image_url
-	%ln_view_count.text = str(t_user.view_count)
 	%pnl_loading_simple.hide()
 
 
@@ -99,11 +98,13 @@ func _on_btn_update_twitch_info_pressed() -> void:
 	var user_id: int
 	if user: user_id = user.user_id
 	elif t_user: user_id = int(t_user.id)
-	if not user_id: return
+	if not user_id:
+		%pnl_loading_simple.hide()
+		return
 	
-	var new_t_user: TwitchUser = await RS.user_mng.get_t_user_from_twitch_api(user_id)
+	var new_t_user: RSTwitchUser = await RS.user_mng.get_t_user_from_twitch_api(user_id)
 	if not new_t_user:
-		clear()
+		%pnl_loading_simple.hide()
 		return
 	t_user = new_t_user
 	populate_from_twitch_user(t_user)

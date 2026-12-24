@@ -141,7 +141,7 @@ func _on_btn_close_pressed() -> void:
 	RS.quit()
 #endregion
 #func _on_btn_spam_form_pressed() -> void:
-	#RS.twitcher.chat("Person, you have been invited to join the coolest team https://www.twitch.tv/team/indiegamedevs on Twitch. Compile this form to get an invitation link. Remember that when you get the link: you need to go to Creator Dashboard > Settings > Channel > Featured Content > scroll all the way to the bottom. Here is the form link https://forms.gle/bU2WXAYfoZyVpwWW9")
+	#RS.twitch_api.chat("Person, you have been invited to join the coolest team https://www.twitch.tv/team/indiegamedevs on Twitch. Compile this form to get an invitation link. Remember that when you get the link: you need to go to Creator Dashboard > Settings > Channel > Featured Content > scroll all the way to the bottom. Here is the form link https://forms.gle/bU2WXAYfoZyVpwWW9")
 	#OS.shell_open("https://www.twitch.tv/team/indiegamedevs")
 #region OBS Signals
 # These buttons drive Kevin's own OBS sources (names configurable in

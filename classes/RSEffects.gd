@@ -36,7 +36,7 @@
 class_name RSEffects
 extends RefCounted
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSEffects")
+static var _log: RSLog = RSLog.new(&"RSEffects")
 
 const GATE_NONE := &""
 const GATE_KEVIN := &"kevin_channel_extras"
@@ -221,7 +221,7 @@ class Queue:
 			last_dropped_desc = "'%s' from %s" % [e.key, RSEffects.describe(user, data)]
 			var msg: String = "Queue '%s': %s dropped, %d already waiting (cap %d)" % [name, last_dropped_desc, _waiting.size(), cap]
 			RSEffects._log.w(msg)
-			# The RSEffects logger is off unless twitcher/logs/RSEffects is set in
+			# The RSEffects logger is off unless ridiculous_stream/logs/RSEffects is set in
 			# project.godot; this copy always reaches the console / log file.
 			push_warning("RSEffects: " + msg)
 			return false

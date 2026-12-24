@@ -14,7 +14,6 @@ grow_vertical = 2
 stretch_mode = 5
 script = ExtResource("1_thkr1")
 url = "https://static-cdn.jtvnw.net/jtv_user_pictures/cceb39b3-01c2-41b2-9309-a9c9697372cb-profile_image-300x300.png"
-use_own_client = true
 
 [node name="btn_reload" type="Button" parent="."]
 layout_mode = 1

@@ -43,7 +43,7 @@ class_name RSDiagnostics
 ## logs a token, secret or the request body. With no log file (or only blank
 ## ones) nothing is sent and the status reads STATUS_NO_LOGS.
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSDiagnostics")
+static var _log: RSLog = RSLog.new(&"RSDiagnostics")
 
 signal report_finished(ok: bool, status: String)
 
@@ -373,26 +373,20 @@ static func read_tail(path: String, max_bytes: int) -> String:
 
 #region Secrets and names
 ## Every configured secret value: the nivek device token (env, nivek_relay.env
-## and settings, whichever are set), the Twitch client secret and client ID,
-## the Twitch OAuth access/refresh tokens in memory, the OBS password.
+## and settings, whichever are set), the OBS password, and the Twitch
+## application credentials an earlier version left in settings.tres.
 func collect_secrets() -> PackedStringArray:
 	var out := PackedStringArray()
 	var s: RSSettings = RS.settings
 	if s != null:
-		for v: String in [s.nivek_device_token, s.client_secret, s.client_id, s.obs_websocket_password]:
+		for v: String in [s.nivek_device_token, s.obs_websocket_password]:
 			_add_value(out, v)
+		for v: Variant in s.legacy_secret_values():
+			_add_value(out, str(v))
 	_add_value(out, OS.get_environment("NIVEK_DEVICE_TOKEN"))
 	_add_value(out, _device_token())
 	if is_instance_valid(RS.nivek_relay):
 		_add_value(out, RS.nivek_relay.env_value("NIVEK_DEVICE_TOKEN"))
-	# The OAuth tokens Twitcher holds in memory (read, never logged).
-	var auth: Variant = RS.twitcher.get(&"auth") if is_instance_valid(RS.twitcher) else null
-	var token: Variant = (auth as Object).get(&"token") if auth is Object and is_instance_valid(auth) else null
-	if token is Object and is_instance_valid(token):
-		for field: StringName in [&"_access_token", &"_refresh_token"]:
-			var v: Variant = (token as Object).get(field)
-			if v is String:
-				_add_value(out, v)
 	return out
 
 
@@ -518,9 +512,16 @@ func _env(key: String) -> String:
 ## query, fragment or user info. Blank relay URL: DEFAULT_ENDPOINT. Any other
 ## scheme or no host: "" (nothing is sent).
 static func endpoint_from_relay_url(relay_url: String) -> String:
-	var u: String = relay_url.strip_edges()
-	if u.is_empty():
+	if relay_url.strip_edges().is_empty():
 		return DEFAULT_ENDPOINT
+	var origin: String = origin_from_relay_url(relay_url)
+	return "" if origin.is_empty() else origin + DIAGNOSTICS_PATH
+
+
+## Scheme, host and port of the HTTP side of a relay URL (rules above), "" when
+## it is blank or not usable. RSTwitchApi derives its base URL from it too.
+static func origin_from_relay_url(relay_url: String) -> String:
+	var u: String = relay_url.strip_edges()
 	var scheme: String = "https"
 	var rest: String = u
 	var sep: int = u.find("://")
@@ -545,7 +546,7 @@ static func endpoint_from_relay_url(relay_url: String) -> String:
 		authority = authority.substr(at + 1)
 	if authority.is_empty() or authority.begins_with(":"):
 		return ""
-	return "%s://%s%s" % [scheme, authority, DIAGNOSTICS_PATH]
+	return "%s://%s" % [scheme, authority]
 #endregion
 
 
@@ -622,7 +623,7 @@ static func _compile() -> void:
 		[r"(?im)^(.*?RSVetting.*?\b(?:autoaccepted\.?|blocked|impersonate (?:allowed|blocked)))(?:\s.*)?$", "${1} " + REDACTED],
 		[r"\S+(\s+---\s+THIS THING)", USER + "${1}"],
 		[r"(?i)(received response \([^)\r\n]*\):\s*)\S+", "${1}" + USER],
-		# Names in this app's (and Twitcher's) own log lines.
+		# Names in this app's own log lines (older versions' too).
 		[r"(?i)(channel points redeemed\.?\s+)\S+", "${1}" + USER],
 		[r"(?i)(identity\s*->\s*)[^\r\n(]+", "${1}" + USER + " "],
 		[r"(?i)(\bchat of\s+)[^\r\n(]+", "${1}" + USER + " "],

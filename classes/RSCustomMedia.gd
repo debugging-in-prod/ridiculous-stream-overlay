@@ -196,7 +196,7 @@ var _job_serial: int = 0
 # Shared with the worker (an Array is passed by reference): [cancel requested].
 var _cancel: Array = [false]
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSCustomMedia")
+static var _log: RSLog = RSLog.new(&"RSCustomMedia")
 
 
 func _init(p_settings: RSSettings = null, p_root: String = DEFAULT_ROOT, p_persist: Callable = Callable()) -> void:

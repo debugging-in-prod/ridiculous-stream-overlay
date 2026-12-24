@@ -6,7 +6,8 @@
 # TCP listener: NIVEK_DEVICE_TOKEN / NIVEK_RELAY_URL env vars and the in-memory
 # relay settings. If the stubs failed, or were applied too late, RS's relay would
 # connect to that listener, and the check fails. It also checks that the relay's
-# nivek_relay.env cache was pinned empty and that Twitch did not start.
+# nivek_relay.env cache was pinned empty and that the
+# Twitch API client has nothing to call with.
 #
 # A positive control then starts a separate RSNivekRelay whose env-file cache
 # holds the same dummy values, and requires that the listener sees its

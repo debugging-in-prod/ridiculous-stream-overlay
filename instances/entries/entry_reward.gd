@@ -4,7 +4,10 @@ class_name EntryReward
 
 enum Type {TWITCH, LOCAL, NEW}
 
-var reward: TwitchCustomReward
+var reward: RSTwitchReward
+## False: nivek can't change this reward (Twitch only lets the application that
+## created it do that), so its toggle is disabled.
+var manageable: bool = true
 var type: Type
 var local_filepath: String
 var local_icon_filepath: String
@@ -23,29 +26,30 @@ func _ready() -> void:
 	#%ck_is_active.visible = type == Type.TWITCH # TODO
 	if type == Type.TWITCH:
 		%ck_is_active.button_pressed = reward.is_enabled
-		if reward.image:
-			%icon.url = reward.image.url_4x
+		_refresh_toggle()
+		if not reward.image_url().is_empty():
+			%icon.url = reward.image_url()
 			%icon.load_from_url()
 	elif local_icon_filepath:
 		%icon.texture = load(local_icon_filepath)
 
 
-func _update_on_twitch() -> void:
-	var body := TwitchUpdateCustomReward.Body.create()
-	body.is_enabled = reward.is_enabled
-	body.title = reward.title
-	#return
-	# TODO: The following request never returns from await (Unauth, refresh token)
-	var request: TwitchUpdateCustomReward.Response = await RS.twitcher.api.update_custom_reward(body, reward.id, RS.settings.broadcaster_id)
-	print(request.response.response_data)
-	if request.response.result != HTTPRequest.RESULT_SUCCESS:
-		print("Cannot update twitch reward %s. Error:\n%s" % [reward.title, request.response.response_data])
+func _refresh_toggle(busy: bool = false) -> void:
+	%ck_is_active.disabled = busy or not manageable
+	%ck_is_active.tooltip_text = "" if manageable else "Twitch only lets the application that created this reward change it."
 
 
-func _on_ck_is_active_toggled(toggled_on) -> void:
+# Puts the toggle back when the change didn't go through.
+func _on_ck_is_active_toggled(toggled_on: bool) -> void:
 	if toggled_on == reward.is_enabled: return
-	reward.is_enabled = toggled_on
-	_update_on_twitch()
+	_refresh_toggle(true)
+	var res: RSTwitchApi.Result = await RS.twitch_api.update_reward(reward.id, toggled_on, reward.title)
+	if res.ok:
+		reward.is_enabled = toggled_on
+	elif res.code == RSTwitchApi.CODE_REWARD_NOT_MANAGEABLE:
+		manageable = false
+	%ck_is_active.set_pressed_no_signal(reward.is_enabled)
+	_refresh_toggle()
 
 
 func _on_btn_pressed() -> void:

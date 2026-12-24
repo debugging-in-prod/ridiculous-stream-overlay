@@ -2,8 +2,8 @@
 # audio device, network, Twitch, OBS or the nivek relay.
 #
 # Each feature is triggered through its real code path (floating-menu handler,
-# RSCustom command/reward handler, RSTwitcher.on_event for EventSub payloads,
-# RSNivekRelay._on_message for relay frames), the scene is advanced, and one line
+# RSCustom command/reward handler, RSNivekRelay._on_message for relay
+# frames, RSTwitchApi with a scripted transport), the scene is advanced, and one line
 # is printed per feature:
 #   SMOKE <name> OK|FAIL <detail>
 # followed by SMOKE_ALL_OK and exit code 0, or SMOKE_ALL_FAIL and exit code 1.
@@ -13,8 +13,9 @@
 #
 # Network is stubbed before RS.start_everything() gets going (it awaits one
 # frame first, and this scene's _ready runs inside that frame): the in-memory
-# settings lose the Twitch credentials and the relay token/url, the relay env
-# vars are unset and the relay's nivek_relay.env cache is pinned empty. On top of
+# settings lose the relay token/url, the relay env
+# vars are unset, the relay's nivek_relay.env cache is pinned empty and
+# RSTwitchApi gets a transport that answers from a script (never a socket). On top of
 # that, the test refuses to run unless the user data dir is the throwaway one
 # passed in RSO_SMOKE_DATA_DIR, so your real settings, tokens, users and the
 # relay cursor are never read or written. Use the wrappers:
@@ -46,7 +47,7 @@ class SmokeLogger extends Logger:
 	var capture_all := false
 	var _all: PackedStringArray = []
 	## While true, every non-error message printed on the main thread (print,
-	## print_rich, i.e. TwitchLogger info lines) is kept in _prints
+	## print_rich, i.e. RSLog info lines) is kept in _prints
 	## (follow_alert_logging).
 	var capture_prints := false
 	var _prints: PackedStringArray = []
@@ -440,12 +441,9 @@ func _stub_network() -> void:
 	OS.unset_environment("NIVEK_RELAY_URL")
 	OS.unset_environment(RSDiagnostics.ENV_URL)
 	# RS has already loaded settings in its _ready (synchronous), but has not yet
-	# started twitcher/relay: start_everything() awaits a frame first.
+	# started the relay: start_everything() awaits a frame first.
 	RS.settings.nivek_device_token = ""
 	RS.settings.nivek_relay_url = ""
-	RS.settings.auto_connect = false
-	RS.settings.client_id = "" # RSSettings.is_twitcher_setup() -> false, RSTwitcher.start() aborts
-	RS.settings.client_secret = ""
 	RS.child_entered_tree.connect(_on_rs_child_entered)
 
 
@@ -454,6 +452,8 @@ func _on_rs_child_entered(node: Node) -> void:
 		# Ignore res://nivek_relay.env even if one exists in the checkout.
 		node._env_cache = {}
 		node._env_loaded = true
+	elif node is RSTwitchApi:
+		node.transport_override = _api_transport
 	elif node is RSDiagnostics:
 		# Never the real endpoint: a report that somehow got sent outside the
 		# diagnostics checks (which point it at their own stub) hits a closed
@@ -489,10 +489,6 @@ func _report(feature: String, ok: bool, detail: String = "") -> void:
 
 func _begin() -> void:
 	_logger.take() # drop anything logged between features
-	# Each check starts with no remembered follow (RSMain's cross-source
-	# dedupe window would otherwise pair a later check's Twitcher copy with an
-	# earlier check's relay copy).
-	RS.clear_follow_dedupe()
 
 
 func _finish() -> void:
@@ -561,8 +557,21 @@ func _relay_frame(kind: String, data: Dictionary, ts: String = "", id: String = 
 	return seq
 
 
+## Emits an event from its Twitch EventSub body on the relay signal RSNivekRelay
+## uses for that type, as a live event without an envelope id (no dedupe, no
+## cursor). For checks about what an event does; how a relay frame turns into
+## one is checked by the relay_* checks.
 func _eventsub(type: String, body: Dictionary) -> void:
-	RS.twitcher.on_event(type, body)
+	const SIGNALS := {
+		"channel.follow": &"followed",
+		"channel.cheer": &"cheered",
+		"channel.channel_points_custom_reward_redemption.add": &"channel_points_redeemed",
+		"channel.subscribe": &"subscribed",
+		"channel.subscription.gift": &"sub_gifted",
+		"channel.subscription.message": &"resubscribed",
+		"channel.raid": &"raided",
+	}
+	RS.nivek_relay.emit_signal(SIGNALS[type], RSTwitchEventData.create_from_event_body(type, body))
 
 
 func _reward_body(title: String, user_input: String = "") -> Dictionary:
@@ -599,9 +608,8 @@ func _run() -> void:
 		return
 	await _physics_frames(2)
 	var relay_off: bool = not RS.nivek_relay.is_enabled()
-	var twitch_off: bool = not RS.twitcher.is_connected_to_twitch
-	_report("boot", relay_off and twitch_off and RS.cheer_source() == RS.twitcher,
-		"relay_enabled=%s twitch_connected=%s cheer_source=%s" % [not relay_off, not twitch_off, RS.cheer_source().name])
+	var api_idle: bool = is_instance_valid(RS.twitch_api) and not RS.twitch_api.is_configured() and _api_calls.is_empty()
+	_report("boot", relay_off and api_idle, "relay_enabled=%s api_idle=%s(%d calls)" % [not relay_off, api_idle, _api_calls.size()])
 	var user := _inject_smoke_user()
 	# The viewer thanks banner (RSThanks, on by default) stays off for the checks
 	# that predate it, so they run exactly as before; the thanks_* checks at the
@@ -616,17 +624,9 @@ func _run() -> void:
 	RS.settings.goal_unlock_thanks_enabled = false
 
 	await _test_config_window()
-	await _test_config_twitch_button()
 	await _test_discord_url_config()
 	await _test_config_obs_drawer()
 	await _test_config_obs_names_drawer()
-	await _test_config_twitch_credentials_drawer()
-	# Zero hand-editing (M3 Task 2): before config_shown_once, so its drawer
-	# toggles and connect results are covered by it too.
-	await _test_twitch_zero_setup()
-	# PR #74 low: a stalled signed-in user lookup times out (also before
-	# config_shown_once, which then covers its connect result).
-	await _test_twitch_user_lookup_timeout()
 	_test_discord_url_old_settings()
 	# Before config_shown_once, so it also covers the slider moves.
 	await _test_effects_volume_config()
@@ -654,10 +654,10 @@ func _run() -> void:
 	# Equal tab bar gaps on the shown window (no resize: config_shown_once
 	# covers it).
 	await _test_config_tab_spacing()
-	# The Connect button's tooltip names the signed-in channel.
-	_test_config_twitch_channel_tooltip()
-	# After the Twitch button and Discord field checks, so it also covers their
-	# connect results and edits: the shown window must not have been resized at all.
+	# No Twitch sign-in controls; the Channel row and nivek's sign-in problems.
+	await _test_config_twitch_channel()
+	# After every check that edits the shown window: it must not have been
+	# resized at all.
 	_test_config_shown_once()
 	# After config_shown_once (it resizes the shown window on purpose, as a
 	# user's drag would, and restores it): the height is locked, the width is not.
@@ -671,6 +671,7 @@ func _run() -> void:
 	_test_settings_cut_off_detection()
 	_test_settings_recovery_backup()
 	_test_settings_unknown_keys_kept()
+	_test_settings_old_twitch_keys_kept()
 	_test_settings_interactions_defaults()
 	_test_settings_share_diagnostics_default()
 	_test_diagnostics_endpoint()
@@ -720,10 +721,16 @@ func _run() -> void:
 	await _test_relay_only_start()
 	# The slider's release preview with the config reopened mid-stream.
 	await _test_effects_volume_preview_mid_stream()
-	# PR #74 low: a client ID change mid-stream keeps the live sign-in.
-	await _test_twitch_client_id_mid_stream()
-	# #76 low: a failed marker write keeps the pending reset for the next save.
-	_test_sign_in_reset_marker_retry()
+	# Everything the overlay does on Twitch goes through nivek (RSTwitchApi),
+	# here with a scripted transport.
+	_test_twitch_api_urls()
+	await _test_twitch_api_requests()
+	await _test_twitch_api_lookups()
+	await _test_twitch_api_failures()
+	await _test_twitch_api_problem_text()
+	await _test_twitch_api_no_token()
+	await _test_twitch_api_callers()
+	await _test_twitch_api_panels()
 	await _test_overlay_mode()
 	await _test_panels()
 	_test_chat_panel_removed()
@@ -740,11 +747,10 @@ func _run() -> void:
 	await _test_kevin_chat_commands_gated()
 	await _test_obs_names_configurable()
 	await _test_kevin_extras_generic_commands()
-	# --- Chat commands come from nivek as live `command` frames (issue #108);
-	# the same commands in the chat Twitcher reads run nothing ---
+	# --- Chat commands come from nivek as live `command` frames (issue #108) ---
 	await _test_relay_commands_dispatch()
 	_test_relay_commands_ignored()
-	await _test_relay_commands_no_double_fire()
+	_test_relay_commands_counted()
 	# --- Interactions toggles: each of the six blocks its triggers when off and
 	# allows them when on; the two Power-ups are not Kevin extras ---
 	await _test_interactions_toggles()
@@ -772,25 +778,16 @@ func _run() -> void:
 	await _test_relay_cursor_ahead()
 	await _test_relay_cursor_tmp()
 	await _test_paid_dedupe_cheer()
-	# Channel-point redemptions through the relay (#80 step 1).
+	# Channel-point redemptions and follows.
 	await _test_relay_redemption()
-	# Follows through the relay (#80, next step); relay subs and raids counted
-	# once against Twitcher's copies.
 	await _test_relay_follow()
-	# Relay / Twitcher ownership of follows from the ready frame's
-	# enabled_subscription_types (nivek PR #315; older nivek omits it).
-	await _test_relay_follow_gating()
-	# Live `subscriptions` frames (revoke / enable channel.follow mid-stream).
-	await _test_relay_subscriptions_frame()
-	# Cross-source dedupe and handover of follows around an ownership switch.
-	await _test_relay_follow_handover()
-	# Follows keyed by followed_at: two follows by one user never pair.
-	await _test_relay_follow_key()
+	# enabled_subscription_types in ready and live `subscriptions` frames.
+	_test_relay_subscriptions_frame()
 	# The streamer's identity from nivek's ready frame fills only a blank
-	# broadcaster_id / broadcaster_name (device token only, no Twitcher).
+	# broadcaster_id / broadcaster_name.
 	await _test_relay_identity()
-	# All seven kinds through the relay without Twitcher; subs, gift batches,
-	# resubs and raids routed once across both sources, repeats still shown.
+	# All seven kinds; subs, gift batches, resubs and raids once per envelope,
+	# repeated real events still shown.
 	await _test_relay_sub_raid()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
 	await _test_slots_result("slots_win", "win", ["star", "star", "star"])
@@ -915,7 +912,9 @@ func _test_config_window() -> void:
 	var shown: bool = wc.visible
 	# The relay status is the device token field's tooltip (no label under it).
 	var relay_text: String = wc.ln_device_token.tooltip_text
-	var twitch_text: String = wc.btn_connect_twitch.text
+	# Chat notifications can't be shown (nivek sends no chat messages): the
+	# toggle is greyed out and says why, the saved choice is kept.
+	var notif_greyed: bool = wc.ck_chat_notifications.disabled and not wc.ck_chat_notifications.tooltip_text.is_empty()
 	# Toggles write straight into RS.settings.
 	wc._on_ck_chat_notifications_toggled(false)
 	var notif_off: bool = RS.settings.chat_notifications_enabled == false
@@ -935,20 +934,18 @@ func _test_config_window() -> void:
 	var extras_toggle: bool = extras_default_off and extras_on and RS.settings.kevin_channel_extras == false
 	# Device token applied (Enter in the field) with an empty token, before the
 	# overlay is started: saves settings (to the throwaway data dir) and neither
-	# starts the relay nor binds the cheer consumers (they bind at Start, see
+	# starts the relay nor binds the consumers (they bind at Start, see
 	# startup_after_start).
 	wc.ln_device_token.text = ""
 	wc.apply_device_token()
 	await _physics_frames(2)
 	var still_off: bool = not RS.nivek_relay.is_enabled() and not RS.nivek_relay.started
-	var cheer_bound: bool = RS.cheer_source() == RS.twitcher \
-		and not RS.twitcher.cheered.is_connected(RS.custom.on_cheered) \
-		and not RS.nivek_relay.cheered.is_connected(RS.custom.on_cheered)
+	var unbound: bool = not RS.nivek_relay.cheered.is_connected(RS.custom.on_cheered)
 	var saved: bool = FileAccess.file_exists(RSSettings.get_settings_filepath())
-	var ok: bool = shown and relay_text.begins_with("No device token") and twitch_text == RSWinConfig.TWITCH_CONNECT_TEXT \
-		and notif_off and names_off and alerts_off and extras_toggle and still_off and cheer_bound and saved
-	_report("config_window", ok, "shown_at_boot=%s relay_tooltip='%s' twitch_button='%s' toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_not_started=%s cheer_source_twitcher_unbound=%s settings_saved=%s" % [
-		shown, relay_text.left(40), twitch_text, notif_off, names_off, alerts_off, extras_toggle, still_off, cheer_bound, saved])
+	var ok: bool = shown and relay_text.begins_with("No device token") and notif_greyed \
+		and notif_off and names_off and alerts_off and extras_toggle and still_off and unbound and saved
+	_report("config_window", ok, "shown_at_boot=%s relay_tooltip='%s' chat_notifications_greyed=%s toggles=%s/%s/%s kevin_extras_default_off+toggle=%s relay_not_started=%s consumers_unbound=%s settings_saved=%s" % [
+		shown, relay_text.left(40), notif_greyed, notif_off, names_off, alerts_off, extras_toggle, still_off, unbound, saved])
 
 
 ## "Discord invite" field in the config window (RSSettings.discord_url), on the
@@ -1064,7 +1061,7 @@ func _test_discord_url_old_settings() -> void:
 	var check := func(r: RSSettings) -> bool:
 		return r != null and r.kevin_channel_extras == true and r.cheer_reward_title == "Old Cheer" \
 			and r.thanks_min_bits == 12 and r.nivek_device_token == "smoke-old-token-not-real" \
-			and r.broadcaster_name == "smoke_old_broadcaster" and r.redirect_port == 7171
+			and r.broadcaster_name == "smoke_old_broadcaster" and r.get("redirect_port") == 7171
 	var old: RSSettings = ResourceLoader.load(probe, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
 	var loaded_ok: bool = check.call(old) and old.discord_url == RSSettings.DISCORD_URL_DEFAULT
 	var resaved_ok := false
@@ -1625,7 +1622,7 @@ func _test_audio_buses_runtime() -> void:
 
 
 ## Global rect of every visible Control under the config panel, by path, plus
-## "window" (the window's own rect at 0,0) (config_twitch_button). Hidden
+## "window" (the window's own rect at 0,0). Hidden
 ## Controls are left out: containers don't lay them out, so they keep stale
 ## rects.
 func _config_rects(wc: RSWinConfig) -> Dictionary:
@@ -1652,307 +1649,6 @@ func _rects_problem(before: Dictionary, now: Dictionary) -> String:
 		if not n.position.is_equal_approx(b.position) or not n.size.is_equal_approx(b.size):
 			return "%s %s -> %s" % [k, b, n]
 	return ""
-
-
-## True when every channel of `a` and `b` is within `tol`.
-static func _color_near(a: Color, b: Color, tol: float = 0.01) -> bool:
-	return absf(a.r - b.r) <= tol and absf(a.g - b.g) <= tol and absf(a.b - b.b) <= tol and absf(a.a - b.a) <= tol
-
-
-## "" when the config window and the Twitch button are laid out as in the
-## reference (config_twitch_button): the window still `size0`, the button's
-## minimum size still `min0`, every Control's rect as in `before`. Adds the
-## window size to `sizes` (every size seen while shown).
-func _twitch_layout_problem(wc: RSWinConfig, size0: Vector2i, min0: Vector2, before: Dictionary, sizes: Array) -> String:
-	sizes.append(wc.size)
-	if wc.size != size0:
-		return "window %s -> %s" % [size0, wc.size]
-	var m: Vector2 = wc.btn_connect_twitch.get_combined_minimum_size()
-	if not m.is_equal_approx(min0):
-		return "button minimum size %s -> %s" % [min0, m]
-	return _rects_problem(before, _config_rects(wc))
-
-
-## True when the button has none of the result's font colour overrides.
-static func _twitch_no_overrides(btn: Button) -> bool:
-	for n: StringName in RSWinConfig.TWITCH_RESULT_COLOR_NAMES:
-		if btn.has_theme_color_override(n):
-			return false
-	return not btn.has_theme_color_override(&"font_disabled_color")
-
-
-## Steps the connect result that was just shown through its fade
-## (config_twitch_button), deterministically: its tween is paused and stepped
-## with custom_step, never left to run. At once the button reads `text`
-## (exactly, or starting with it and longer when `prefix_only`) in `color`
-## (hover/pressed/focus colours too, the disabled colour left to the theme);
-## half way the colour is half way to the theme's `theme_font`; at the end the
-## button reads `settled` in the theme's colours (no overrides, no tween). The
-## layout is checked after every step. Returns what is wrong, one entry per
-## failed sub-check.
-func _twitch_fade_problems(wc: RSWinConfig, label: String, text: String, prefix_only: bool, color: Color,
-		theme_font: Color, settled: String, size0: Vector2i, min0: Vector2, before: Dictionary, sizes: Array) -> PackedStringArray:
-	var why: PackedStringArray = []
-	var btn: Button = wc.btn_connect_twitch
-	var tween: Tween = wc.twitch_result_tween
-	if tween == null or not tween.is_valid():
-		why.append("%s: no fade tween" % label)
-		return why
-	tween.pause()
-	var shown: String = btn.text
-	var text_ok: bool = (shown.begins_with(text) and shown.length() > text.length()) if prefix_only else shown == text
-	if not text_ok or not wc.is_twitch_result_showing() or btn.disabled:
-		why.append("%s: button '%s' (want '%s%s') showing=%s disabled=%s" % [label, shown, text, "..." if prefix_only else "",
-			wc.is_twitch_result_showing(), btn.disabled])
-	for n: StringName in RSWinConfig.TWITCH_RESULT_COLOR_NAMES:
-		if not _color_near(btn.get_theme_color(n), color):
-			why.append("%s: %s %s, want %s" % [label, n, btn.get_theme_color(n).to_html(), color.to_html()])
-	if btn.has_theme_color_override(&"font_disabled_color"):
-		why.append("%s: disabled colour overridden" % label)
-	await _physics_frames(1)
-	var p := _twitch_layout_problem(wc, size0, min0, before, sizes)
-	if not p.is_empty():
-		why.append("%s shown: %s" % [label, p])
-	# Half way.
-	tween.custom_step(RSWinConfig.TWITCH_RESULT_FADE_S * 0.5)
-	await _physics_frames(1)
-	var mid: Color = btn.get_theme_color(&"font_color")
-	var want_mid: Color = color.lerp(theme_font, 0.5)
-	if not _color_near(mid, want_mid, 0.03) or _color_near(mid, color) or _color_near(mid, theme_font) \
-			or btn.text != shown or wc.twitch_result_tween != tween:
-		why.append("%s mid-fade: colour %s (want %s) text '%s' fade=%.2f" % [label, mid.to_html(), want_mid.to_html(), btn.text, wc.twitch_result_fade])
-	p = _twitch_layout_problem(wc, size0, min0, before, sizes)
-	if not p.is_empty():
-		why.append("%s mid-fade: %s" % [label, p])
-	# The end: the tween's callback puts the normal label back.
-	tween.custom_step(RSWinConfig.TWITCH_RESULT_FADE_S * 0.5 + 0.1)
-	await _physics_frames(1)
-	if wc.twitch_result_tween != null or tween.is_running() or wc.is_twitch_result_showing() or btn.text != settled \
-			or not _twitch_no_overrides(btn) or not _color_near(btn.get_theme_color(&"font_color"), theme_font):
-		why.append("%s settled: button '%s' (want '%s') tween=%s showing=%s overrides_gone=%s colour %s" % [label, btn.text, settled,
-			wc.twitch_result_tween, wc.is_twitch_result_showing(), _twitch_no_overrides(btn), btn.get_theme_color(&"font_color").to_html()])
-	p = _twitch_layout_problem(wc, size0, min0, before, sizes)
-	if not p.is_empty():
-		why.append("%s settled: %s" % [label, p])
-	return why
-
-
-## The Twitch button and the connect result shown inside it (no network:
-## RSTwitcher's test seams authorize_hook / saved_sign_in_hook stand in for the
-## OAuth sign-in and the auth.conf check). Before Start, nothing here starts
-## Twitch. Every fade is driven deterministically (tween paused and stepped,
-## _twitch_fade_problems).
-## - Label: "Connect with Twitcher" with no saved sign-in; "Reconnect with
-##   Twitcher" with a saved one at launch (refresh_twitch_button, what start()
-##   runs). RSTwitcher.cache_has_sign_in reads a fake cache file (throwaway dir,
-##   fake section, no real token).
-## - Fixed size: one line, clip_text + ellipsis, a minimum width that fits the
-##   longest normal label (twitch_button_min_width). No under-button note or
-##   spacer: no lb_twitch_note / sp_twitch_note node or property, no
-##   twitch_note_grow / twitch_note_resizes, hs_twitch right under the button.
-## - Success: "Connected!" in green, half way through the fade half way to the
-##   theme's font colour, then "Reconnect with Twitcher" in the theme's colours.
-## - Failure: red "Connect failed: <reason>" (full text in the tooltip), same
-##   fade, then "Connect with Twitcher"; with a saved sign-in, "Reconnect with
-##   Twitcher".
-## - A long error is wider than the button and cut with an ellipsis; the
-##   button's minimum size and every rect stay the same.
-## - Pressing the button while a result shows drops it: while the sign-in runs
-##   the button is disabled, reads its normal label, theme colours.
-## - Hidden window: hiding drops the result; none shows while hidden.
-## - Throughout, the window keeps its size (sampled after every step and on
-##   every size_changed) and every Control under the panel keeps its rect (the
-##   button and its neighbouring rows).
-## - The old status labels are gone: no lb_twitch_status / lb_relay_status
-##   node or property, no node showing their texts.
-func _test_config_twitch_button() -> void:
-	_begin()
-	var wc: RSWinConfig = RS.win_config
-	var tw: RSTwitcher = RS.twitcher
-	var btn: Button = wc.btn_connect_twitch
-	await _physics_frames(2)
-	var bad: PackedStringArray = []
-
-	# --- label at launch ---
-	tw.saved_sign_in_hook = Callable()
-	wc.refresh_twitch_button()
-	var fresh_ok: bool = not tw.has_saved_sign_in() and btn.text == RSWinConfig.TWITCH_CONNECT_TEXT
-	if not fresh_ok:
-		bad.append("fresh button '%s'" % btn.text)
-	var fake_cache := "user://rso_smoke_sign_in.conf"
-	var cfg := ConfigFile.new()
-	cfg.set_value("RSO-Smoke", "access_token", "not-a-token")
-	cfg.set_value("RSO-Smoke", "expire_date", 1)
-	cfg.save(fake_cache)
-	var cache_ok: bool = RSTwitcher.cache_has_sign_in(fake_cache, "RSO-Smoke") \
-		and not RSTwitcher.cache_has_sign_in(fake_cache, "RSO-Other") \
-		and not RSTwitcher.cache_has_sign_in("user://rso_smoke_missing.conf", "RSO-Smoke")
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(fake_cache))
-	if not cache_ok:
-		bad.append("cache_has_sign_in")
-	tw.saved_sign_in_hook = func() -> bool: return true
-	wc.refresh_twitch_button()
-	var saved_ok: bool = btn.text == RSWinConfig.TWITCH_RECONNECT_TEXT
-	if not saved_ok:
-		bad.append("saved button '%s'" % btn.text)
-	tw.saved_sign_in_hook = func() -> bool: return false
-	wc.refresh_twitch_button()
-
-	# --- fixed size, no note ---
-	var font: Font = btn.get_theme_font(&"font")
-	var font_size: int = btn.get_theme_font_size(&"font_size")
-	var longest: float = 0.0
-	for t: String in [RSWinConfig.TWITCH_CONNECT_TEXT, RSWinConfig.TWITCH_RECONNECT_TEXT, RSWinConfig.TWITCH_RESULT_OK_TEXT]:
-		longest = maxf(longest, font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
-	var fixed_ok: bool = btn.clip_text and btn.text_overrun_behavior == TextServer.OVERRUN_TRIM_ELLIPSIS \
-		and btn.autowrap_mode == TextServer.AUTOWRAP_OFF and btn.custom_minimum_size.x >= longest \
-		and is_equal_approx(btn.custom_minimum_size.x, float(wc.twitch_button_min_width())) \
-		and btn.size.x >= btn.custom_minimum_size.x
-	if not fixed_ok:
-		bad.append("fixed size: clip=%s overrun=%d autowrap=%d min_w=%.1f (longest label %.1f, want %d) width %.1f" % [
-			btn.clip_text, btn.text_overrun_behavior, btn.autowrap_mode, btn.custom_minimum_size.x, longest,
-			wc.twitch_button_min_width(), btn.size.x])
-	var vb := btn.get_parent() as Container
-	var below: Node = vb.get_child(btn.get_index() + 1) if btn.get_index() + 1 < vb.get_child_count() else null
-	var no_note: bool = wc.find_child("lb_twitch_note", true, false) == null \
-		and wc.find_child("sp_twitch_note", true, false) == null \
-		and not ("lb_twitch_note" in wc) and not ("sp_twitch_note" in wc) \
-		and not ("twitch_note_grow" in wc) and not ("twitch_note_resizes" in wc) \
-		and below != null and below.name == &"hs_twitch"
-	if not no_note:
-		bad.append("under-button note/spacer left (row below the button: %s)" % (below.name if below != null else "none"))
-
-	# --- reference layout; every window size from here on ---
-	await _physics_frames(2)
-	var size0: Vector2i = wc.size
-	var min0: Vector2 = btn.get_combined_minimum_size()
-	var before := _config_rects(wc)
-	var sizes: Array = [size0]
-	var on_size := func() -> void: sizes.append(wc.size)
-	wc.size_changed.connect(on_size)
-	var theme_ok: bool = _twitch_no_overrides(btn)
-	var theme_font: Color = btn.get_theme_color(&"font_color")
-	var theme_disabled: Color = btn.get_theme_color(&"font_disabled_color")
-	if not theme_ok:
-		bad.append("result colour overrides set before any result")
-
-	# --- stubbed success ---
-	tw.authorize_hook = func() -> bool: return true
-	await wc._on_btn_connect_twitch_pressed()
-	var not_started: bool = not tw.started and not tw.is_connected_to_twitch
-	var ok_why: PackedStringArray = await _twitch_fade_problems(wc, "success", RSWinConfig.TWITCH_RESULT_OK_TEXT, false,
-		RSWinConfig.TWITCH_RESULT_OK_COLOR, theme_font, RSWinConfig.TWITCH_RECONNECT_TEXT, size0, min0, before, sizes)
-	var success_ok: bool = ok_why.is_empty() and not_started
-	if not success_ok:
-		bad.append("success: started=%s %s" % [not not_started, "; ".join(ok_why)])
-
-	# --- stubbed failure, no saved sign-in ---
-	tw.is_authorized = false
-	wc.refresh_twitch_button()
-	tw.authorize_hook = func() -> bool: return false
-	await wc._on_btn_connect_twitch_pressed()
-	var err_text: String = btn.text
-	var err_tip_ok: bool = btn.tooltip_text.begins_with(err_text) and not tw.last_connect_error.is_empty()
-	var err_why: PackedStringArray = await _twitch_fade_problems(wc, "error", RSWinConfig.TWITCH_RESULT_ERROR_PREFIX, true,
-		RSWinConfig.TWITCH_RESULT_ERROR_COLOR, theme_font, RSWinConfig.TWITCH_CONNECT_TEXT, size0, min0, before, sizes)
-	var error_ok: bool = err_why.is_empty() and err_tip_ok and not btn.tooltip_text.begins_with(RSWinConfig.TWITCH_RESULT_ERROR_PREFIX)
-	if not error_ok:
-		bad.append("error: tooltip_ok=%s tooltip now '%s' %s" % [err_tip_ok, btn.tooltip_text.left(40), "; ".join(err_why)])
-
-	# --- stubbed failure with a saved sign-in: settles to Reconnect ---
-	tw.saved_sign_in_hook = func() -> bool: return true
-	await wc._on_btn_connect_twitch_pressed()
-	var err_saved_why: PackedStringArray = await _twitch_fade_problems(wc, "error_saved", RSWinConfig.TWITCH_RESULT_ERROR_PREFIX, true,
-		RSWinConfig.TWITCH_RESULT_ERROR_COLOR, theme_font, RSWinConfig.TWITCH_RECONNECT_TEXT, size0, min0, before, sizes)
-	var error_saved_ok: bool = err_saved_why.is_empty()
-	if not error_saved_ok:
-		bad.append("error with saved sign-in: %s" % "; ".join(err_saved_why))
-	tw.saved_sign_in_hook = func() -> bool: return false
-
-	# --- a long error: cut with an ellipsis, nothing moves ---
-	var long_text: String = RSWinConfig.twitch_error_text(
-		"the browser window was closed before the Twitch sign-in had finished, please try again")
-	wc.show_twitch_result(long_text, false)
-	if wc.twitch_result_tween != null:
-		wc.twitch_result_tween.pause()
-	await _physics_frames(2)
-	var long_w: float = font.get_string_size(long_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var long_layout := _twitch_layout_problem(wc, size0, min0, before, sizes)
-	var long_ok: bool = btn.text == long_text and long_w > btn.size.x and long_layout.is_empty() \
-		and btn.clip_text and btn.text_overrun_behavior == TextServer.OVERRUN_TRIM_ELLIPSIS
-	if not long_ok:
-		bad.append("long error: text %.1f px in a %.1f px button, %s" % [long_w, btn.size.x, long_layout])
-
-	# --- pressed while a result shows: disabled, normal label, theme colours ---
-	tw.authorize_hook = func() -> bool:
-		await get_tree().process_frame
-		return true
-	wc._on_btn_connect_twitch_pressed() # not awaited: stops in the hook
-	var busy_ok: bool = btn.disabled and btn.text == RSWinConfig.TWITCH_CONNECT_TEXT and not wc.is_twitch_result_showing() \
-		and wc.twitch_result_tween == null and _twitch_no_overrides(btn) \
-		and _color_near(btn.get_theme_color(&"font_disabled_color"), theme_disabled)
-	var busy_layout := _twitch_layout_problem(wc, size0, min0, before, sizes)
-	var busy_done: bool = await _until(func() -> bool: return not wc._twitch_connecting, 2.0)
-	busy_ok = busy_ok and busy_done and busy_layout.is_empty() and not btn.disabled \
-		and btn.text == RSWinConfig.TWITCH_RESULT_OK_TEXT
-	if not busy_ok:
-		bad.append("busy: disabled=%s text '%s' done=%s %s" % [btn.disabled, btn.text, busy_done, busy_layout])
-	wc.clear_twitch_result()
-
-	# --- hidden window: hiding drops the result, none shows while hidden ---
-	wc.show_twitch_result(RSWinConfig.TWITCH_RESULT_OK_TEXT, true)
-	var hide_tween: Tween = wc.twitch_result_tween
-	var shown_again: bool = wc.is_twitch_result_showing() and btn.text == RSWinConfig.TWITCH_RESULT_OK_TEXT
-	wc.hide()
-	var dropped: bool = not wc.is_twitch_result_showing() and wc.twitch_result_tween == null and hide_tween != null \
-		and not hide_tween.is_running() and btn.text == RSWinConfig.TWITCH_RECONNECT_TEXT and _twitch_no_overrides(btn)
-	wc.show_twitch_result(RSWinConfig.TWITCH_RESULT_OK_TEXT, true)
-	var none_hidden: bool = not wc.is_twitch_result_showing() and wc.twitch_result_tween == null and _twitch_no_overrides(btn)
-	wc.show()
-	await _physics_frames(2)
-	var hide_layout := _twitch_layout_problem(wc, size0, min0, before, sizes)
-	var hide_ok: bool = shown_again and dropped and none_hidden and wc.visible and hide_layout.is_empty()
-	if not hide_ok:
-		bad.append("hidden window shown_again=%s dropped=%s none_while_hidden=%s %s" % [shown_again, dropped, none_hidden, hide_layout])
-
-	# --- old labels gone ---
-	var old_texts := ["Not connected.", "Signed in. Chat and events connect when the overlay starts.",
-		"Connects when the overlay starts.", "Connected.", "Connecting..."]
-	var gone: bool = wc.find_child("lb_twitch_status", true, false) == null \
-		and wc.find_child("lb_relay_status", true, false) == null \
-		and not ("lb_twitch_status" in wc) and not ("lb_relay_status" in wc)
-	var stack: Array[Node] = [wc]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		if (n is Label and (n as Label).text in old_texts) or (n is Button and (n as Button).text in old_texts):
-			gone = false
-			bad.append("old text on %s" % wc.get_path_to(n))
-		stack.append_array(n.get_children())
-	if not gone:
-		bad.append("old labels present")
-
-	# Restore: no seams, not signed in, plain button, no result.
-	tw.authorize_hook = Callable()
-	tw.saved_sign_in_hook = Callable()
-	tw.is_authorized = false
-	tw.last_connect_error = ""
-	wc.clear_twitch_result()
-	wc.refresh_twitch_button()
-	await _physics_frames(1)
-	var restore_layout := _twitch_layout_problem(wc, size0, min0, before, sizes)
-	wc.size_changed.disconnect(on_size)
-	var restored: bool = btn.text == RSWinConfig.TWITCH_CONNECT_TEXT and _twitch_no_overrides(btn) and restore_layout.is_empty()
-	# Every window size seen while this ran (sampled and size_changed).
-	var other_sizes: Array = sizes.filter(func(s: Vector2i) -> bool: return s != size0)
-	var size_ok: bool = other_sizes.is_empty()
-	if not size_ok:
-		bad.append("window sizes other than %s: %s" % [size0, other_sizes])
-	var ok: bool = bad.is_empty() and fresh_ok and cache_ok and saved_ok and fixed_ok and no_note and theme_ok \
-		and success_ok and error_ok and error_saved_ok and long_ok and busy_ok and hide_ok and gone and restored and size_ok
-	_report("config_twitch_button", ok, "fresh=%s cache=%s saved_at_launch=%s fixed_size=%s(min_w %.0f, longest label %.1f) no_note=%s success=%s error=%s('%s') error_saved=%s long_error_clipped=%s(%.0f px in %.0f) busy=%s hidden_window=%s old_labels_gone=%s restored=%s window=%s sizes_seen=%d all_same=%s%s" % [
-		fresh_ok, cache_ok, saved_ok, fixed_ok, btn.custom_minimum_size.x, longest, no_note, success_ok, error_ok, err_text,
-		error_saved_ok, long_ok, long_w, btn.size.x, busy_ok, hide_ok, gone, restored, size0, sizes.size(), size_ok,
-		"" if bad.is_empty() else " | " + "; ".join(bad)])
 
 
 ## A config-window toggle is written to settings.tres (the throwaway one) after
@@ -2382,7 +2078,7 @@ func _test_settings_cut_off_detection() -> void:
 	_begin()
 	const NAME := "settings_cut_off_detection"
 	const MARK_BITS := 4321
-	const MARK_ID := "smoke-cut-client-id-not-real"
+	const MARK_NAME := "smoke_cut_channel"
 	var full_path := ProjectSettings.globalize_path("user://smoke_cut_off_full.tres")
 	var probe_path := ProjectSettings.globalize_path("user://smoke_cut_off_probe.tres")
 	if not (_in_smoke_dir(full_path) and _in_smoke_dir(probe_path)):
@@ -2393,8 +2089,8 @@ func _test_settings_cut_off_detection() -> void:
 	src.kevin_channel_extras = true
 	src.cheer_reward_title = "Smoke Cut Cheer"
 	src.obs_websocket_port = 4466
-	src.client_id = MARK_ID
-	src.redirect_port = 7272
+	src.broadcaster_name = MARK_NAME
+	src.roulette_widget_enabled = false
 	var saved: bool = ResourceSaver.save(src, full_path) == OK
 	var text := FileAccess.get_file_as_string(full_path) if saved else ""
 	var lines: PackedStringArray = text.split("\n")
@@ -2422,7 +2118,7 @@ func _test_settings_cut_off_detection() -> void:
 		var s := res as RSSettings
 		if s.is_cut_off():
 			return "cut_off"
-		return "ok" if s.thanks_min_bits == MARK_BITS and s.client_id == MARK_ID and s.redirect_port == 7272 else "ok_partial"
+		return "ok" if s.thanks_min_bits == MARK_BITS and s.broadcaster_name == MARK_NAME and not s.roulette_widget_enabled else "ok_partial"
 	# The first k lines, each with its newline.
 	var head := func(src_lines: PackedStringArray, k: int) -> String:
 		return "\n".join(src_lines.slice(0, k)) + "\n"
@@ -2599,6 +2295,69 @@ func _test_settings_unknown_keys_kept() -> void:
 	_report(NAME, load_ok and save_ok and again_ok and stable and cleaned,
 		"load_ok=%s (%s) save_ok=%s (%s) reload_ok=%s resave_same_lines=%s cleaned=%s" % [
 		load_ok, load_detail, save_ok, detail, again_ok, stable, cleaned])
+
+
+## settings_old_twitch_keys_kept: an old settings.tres with the keys of the
+## direct Twitch sign-in (RSSettings.LEGACY_TWITCH_KEYS, dummy values) loads with
+## no error or warning, isn't listed as unknown, leaves the channel and device
+## token alone, and a save writes every key back unchanged, so an earlier version
+## still finds them. legacy_secret_values() gives diagnostics the two values to
+## redact; a fresh RSSettings has none and writes none of the keys.
+func _test_settings_old_twitch_keys_kept() -> void:
+	_begin()
+	const NAME := "settings_old_twitch_keys_kept"
+	var path := ProjectSettings.globalize_path("user://smoke_old_twitch_keys.tres")
+	var resaved_path := ProjectSettings.globalize_path("user://smoke_old_twitch_keys_resaved.tres")
+	if not (_in_smoke_dir(path) and _in_smoke_dir(resaved_path)):
+		_report(NAME, false, "temp path not in the smoke data dir: %s" % path)
+		return
+	var old := {
+		"twitch_features_enabled": "false",
+		"twitch_scopes": 'Array[String](["chat:read", "bits:read"])',
+		"auto_connect": "false",
+		"client_id": '"smoke-old-id-not-real"',
+		"client_secret": '"smoke-old-secret-not-real"',
+		"redirect_url": '"http://localhost:7171"',
+		"redirect_port": "7171",
+	}
+	var text := '[gd_resource type="Resource" script_class="RSSettings" format=3]\n\n' \
+		+ '[ext_resource type="Script" uid="uid://dnej81t16ud80" path="res://classes/RSSettings.gd" id="1_rsset"]\n\n' \
+		+ '[resource]\nscript = ExtResource("1_rsset")\nbroadcaster_id = "42"\nbroadcaster_name = "rso_smoke_old"\n'
+	for key: String in old:
+		text += "%s = %s\n" % [key, old[key]]
+	text += 'nivek_device_token = "smoke-old-device-token"\n'
+	_write_test_file(path, text)
+	var bad := PackedStringArray()
+	for key: StringName in RSSettings.LEGACY_TWITCH_KEYS:
+		if not old.has(String(key)):
+			bad.append("%s not covered" % key)
+	var check := func(s: RSSettings, what: String) -> void:
+		if s == null:
+			bad.append("%s did not load" % what)
+			return
+		for key: String in old:
+			if var_to_str(s.get(key)) != var_to_str(str_to_var(old[key])):
+				bad.append("%s: %s changed" % [what, key])
+		if not s.unknown_keys().is_empty() or s.broadcaster_id != "42" or s.broadcaster_name != "rso_smoke_old" \
+				or s.nivek_device_token != "smoke-old-device-token" or s.is_cut_off() \
+				or s.legacy_secret_values() != PackedStringArray(["smoke-old-id-not-real", "smoke-old-secret-not-real"]):
+			bad.append("%s: other values" % what)
+	_logger.take_all()
+	_logger.capture_all = true
+	var loaded := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
+	_logger.capture_all = false
+	var logged := _logger.take_all()
+	check.call(loaded, "loaded")
+	if loaded != null and ResourceSaver.save(loaded, resaved_path) == OK:
+		check.call(ResourceLoader.load(resaved_path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings, "resaved")
+	else:
+		bad.append("not saved")
+	var fresh := RSSettings.new()
+	if not fresh.legacy_secret_values().is_empty() or "client_id" in fresh:
+		bad.append("fresh settings have old keys")
+	_remove_test_file(path)
+	_remove_test_file(resaved_path)
+	_report(NAME, bad.is_empty() and logged.is_empty(), "keys=%d logged=%d problems=%s" % [old.size(), logged.size(), bad])
 
 
 ## Property lines of a .tres's [resource] section (blank lines and "; comments"
@@ -2987,788 +2746,57 @@ func _test_obs_names_configurable() -> void:
 		off_silent, on_custom, joined, menu_names])
 
 
-## Dummy Twitch app credentials for config_twitch_credentials_drawer (never
-## real ones). The check fails if any of them shows up in the log.
-const SMOKE_TWITCH_CLIENT_ID := "smoke-twitch-client-id-not-real"
-const SMOKE_TWITCH_CLIENT_ID_2 := "smoke-twitch-client-id-2-not-real"
-const SMOKE_TWITCH_CLIENT_SECRET := "smoke-twitch-client-secret-not-real"
-const SMOKE_TWITCH_UNSAVED := "smoke-twitch-unsaved-not-real"
-
-
-## Twitch app credentials drawer in the config window (M3), on the shown window
-## before Start:
-## - placed right above "Connect with Twitcher" (hs_twitch is still the row
-##   under that button), collapsed by default, the secret field secret and
-##   blank;
-## - opening then closing it (as a click does) never changes the window size or
-##   natural_height and records no shown resize (config_shown_once covers the
-##   whole run too); open, the rows fit the width;
-## - Enter saves: settings.tres re-read from disk holds the entered (trimmed)
-##   dummy credentials and every other stored setting unchanged; blank fields
-##   keep the saved values; a new ID alone replaces only the ID; an unsaved
-##   edit is dropped by discard_unsaved (X while running); "Forget saved" clears
-##   both on the next save, again with every other setting unchanged (this also
-##   leaves client_id/client_secret empty, as _stub_network set them, so
-##   RSTwitcher.start still aborts at Start);
-## - nothing logged or printed meanwhile contains any of the dummy values.
-## Details print booleans and key names only, never values.
-func _test_config_twitch_credentials_drawer() -> void:
-	_begin()
-	var wc: RSWinConfig = RS.win_config
-	var s: RSSettings = RS.settings
-	await _physics_frames(2)
-	var shown: bool = wc.visible
-	var btn: Button = wc.btn_twitch_credentials_drawer
-	var built: bool = btn != null and wc.gc_twitch_credentials != null and wc.ln_twitch_client_id != null \
-		and wc.ln_twitch_client_secret != null and wc.btn_twitch_credentials_forget != null \
-		and btn.is_inside_tree() and wc.ln_twitch_client_secret.is_inside_tree()
-	if not built:
-		_report("config_twitch_credentials_drawer", false, "Twitch credentials drawer missing from the config window")
-		return
-	var vb := wc.btn_connect_twitch.get_parent() as Container
-	var connect_i: int = wc.btn_connect_twitch.get_index()
-	var below: Node = vb.get_child(connect_i + 1) if connect_i + 1 < vb.get_child_count() else null
-	var placed: bool = btn.get_parent() == vb and wc.gc_twitch_credentials.get_parent() == vb \
-		and wc.gc_twitch_credentials.get_index() == btn.get_index() + 1 \
-		and connect_i == wc.gc_twitch_credentials.get_index() + 1 \
-		and below != null and below.name == &"hs_twitch"
-	var collapsed: bool = not wc.is_twitch_credentials_drawer_open() and not wc.gc_twitch_credentials.visible \
-		and not btn.button_pressed and btn.toggle_mode and btn.text == RSWinConfig.TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
-	var secret: bool = wc.ln_twitch_client_secret.secret == true and wc.ln_twitch_client_id.secret == false
-	var secret_blank: bool = wc.ln_twitch_client_secret.text.is_empty()
-	var size0: Vector2i = wc.size
-	var natural0: int = wc.natural_height
-	var resizes0: int = _config_resized_shown.size()
-
-	# Click: open.
-	btn.button_pressed = true
-	await _physics_frames(3)
-	await get_tree().process_frame
-	var opened: bool = wc.is_twitch_credentials_drawer_open() and wc.ln_twitch_client_secret.is_visible_in_tree() \
-		and wc.btn_twitch_credentials_forget.is_visible_in_tree() and btn.text == RSWinConfig.TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT
-	var size_open: Vector2i = wc.size
-	var fits_w: bool = wc.content_min_width() <= wc.scroll_viewport_width()
-
-	# --- save and reload (Enter in a field), logs captured ---
-	var path := RSSettings.get_settings_filepath()
-	RS.save_settings()
-	var base := _settings_storage_snapshot(_reload_settings(path))
-	_logger.take_all()
-	_logger.take_prints()
-	_logger.capture_all = true
-	_logger.capture_prints = true
-	wc.ln_twitch_client_id.text = "  %s " % SMOKE_TWITCH_CLIENT_ID
-	wc.ln_twitch_client_secret.text = SMOKE_TWITCH_CLIENT_SECRET
-	wc.apply_twitch_credentials()
-	var disk1 := _reload_settings(path)
-	var saved: bool = disk1 != null and disk1.client_id == SMOKE_TWITCH_CLIENT_ID \
-		and disk1.client_secret == SMOKE_TWITCH_CLIENT_SECRET \
-		and s.client_id == SMOKE_TWITCH_CLIENT_ID and s.client_secret == SMOKE_TWITCH_CLIENT_SECRET
-	var others1 := _settings_snapshot_differs(base, _settings_storage_snapshot(disk1))
-	var ui1: bool = wc.ln_twitch_client_id.text == SMOKE_TWITCH_CLIENT_ID and wc.ln_twitch_client_secret.text.is_empty() \
-		and wc.has_saved_twitch_secret() \
-		and wc.ln_twitch_client_secret.placeholder_text == RSWinConfig.TWITCH_SECRET_SAVED_PLACEHOLDER
-	# Blank fields keep the saved values.
-	wc.ln_twitch_client_id.text = ""
-	wc.ln_twitch_client_secret.text = "   "
-	wc.apply_twitch_credentials()
-	var disk2 := _reload_settings(path)
-	var blank_keeps: bool = disk2 != null and disk2.client_id == SMOKE_TWITCH_CLIENT_ID \
-		and disk2.client_secret == SMOKE_TWITCH_CLIENT_SECRET and wc.ln_twitch_client_id.text == SMOKE_TWITCH_CLIENT_ID
-	# A new ID alone replaces only the ID.
-	wc.ln_twitch_client_id.text = SMOKE_TWITCH_CLIENT_ID_2
-	wc.apply_twitch_credentials()
-	var disk3 := _reload_settings(path)
-	var id_replaced: bool = disk3 != null and disk3.client_id == SMOKE_TWITCH_CLIENT_ID_2 \
-		and disk3.client_secret == SMOKE_TWITCH_CLIENT_SECRET
-	# Unsaved edit, then X while running (discard_unsaved): dropped.
-	wc.ln_twitch_client_id.text = SMOKE_TWITCH_UNSAVED
-	wc.ln_twitch_client_secret.text = SMOKE_TWITCH_UNSAVED
-	wc.discard_unsaved()
-	var disk3b := _reload_settings(path)
-	var discarded: bool = wc.ln_twitch_client_id.text == SMOKE_TWITCH_CLIENT_ID_2 and wc.ln_twitch_client_secret.text.is_empty() \
-		and s.client_id == SMOKE_TWITCH_CLIENT_ID_2 and s.client_secret == SMOKE_TWITCH_CLIENT_SECRET \
-		and disk3b != null and disk3b.client_id == SMOKE_TWITCH_CLIENT_ID_2
-	# "Forget saved": both cleared on the next save, nothing else touched.
-	wc.forget_twitch_credentials()
-	var pending: bool = wc.twitch_credentials_forget_pending and wc.ln_twitch_client_id.text.is_empty() \
-		and wc.ln_twitch_client_secret.placeholder_text == RSWinConfig.TWITCH_FORGET_PENDING_PLACEHOLDER \
-		and s.client_id == SMOKE_TWITCH_CLIENT_ID_2
-	wc.apply_twitch_credentials()
-	var disk4 := _reload_settings(path)
-	var forgotten: bool = pending and disk4 != null and disk4.client_id.is_empty() and disk4.client_secret.is_empty() \
-		and s.client_id.is_empty() and s.client_secret.is_empty() and not wc.twitch_credentials_forget_pending \
-		and not wc.has_saved_twitch_secret() \
-		and wc.ln_twitch_client_secret.placeholder_text == RSWinConfig.TWITCH_SECRET_PLACEHOLDER
-	var others4 := _settings_snapshot_differs(base, _settings_storage_snapshot(disk4))
-	_logger.capture_all = false
-	_logger.capture_prints = false
-	var logged := _logger.take_all()
-	logged.append_array(_logger.take_prints())
-	var leaks := 0
-	for line: String in logged:
-		for v: String in [SMOKE_TWITCH_CLIENT_ID, SMOKE_TWITCH_CLIENT_ID_2, SMOKE_TWITCH_CLIENT_SECRET, SMOKE_TWITCH_UNSAVED]:
-			if line.contains(v):
-				leaks += 1
-	var not_logged: bool = leaks == 0
-
-	# Click again: closed.
-	btn.button_pressed = false
-	await _physics_frames(3)
-	await get_tree().process_frame
-	var closed: bool = not wc.is_twitch_credentials_drawer_open() and not wc.gc_twitch_credentials.visible \
-		and btn.text == RSWinConfig.TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
-	var same_size: bool = size_open == size0 and wc.size == size0 and wc.natural_height == natural0 \
-		and _config_resized_shown.size() == resizes0
-	var others_kept: bool = not base.is_empty() and others1.is_empty() and others4.is_empty()
-	_report("config_twitch_credentials_drawer", shown and placed and collapsed and secret and secret_blank and opened \
-			and fits_w and saved and others_kept and ui1 and blank_keeps and id_replaced and discarded and forgotten \
-			and not_logged and closed and same_size,
-		"shown=%s placed_above_connect=%s collapsed_by_default=%s secret=%s secret_field_blank=%s opened=%s fits_width=%s saved_and_reloaded=%s others_kept=%s(differs after save: [%s] after forget: [%s]) ui_after_save=%s blank_keeps=%s id_replaced=%s unsaved_discarded=%s forget_clears=%s not_logged=%s(%d hit(s) in %d line(s)) closed=%s same_size=%s(%s open %s closed %s natural %d -> %d shown_resizes +%d)" % [
-		shown, placed, collapsed, secret, secret_blank, opened, fits_w, saved, others_kept,
-		", ".join(others1), ", ".join(others4), ui1, blank_keeps, id_replaced, discarded, forgotten,
-		not_logged, leaks, logged.size(), closed, same_size,
-		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
-
-
-## Dummy values for twitch_zero_setup / relay_only_start (never real ones). The
-## checks fail if any of them shows up in the log.
-const SMOKE_ZERO_CLIENT_ID_A := "smoke-zero-client-id-a-not-real"
-const SMOKE_ZERO_CLIENT_ID_B := "smoke-zero-client-id-b-not-real"
-const SMOKE_ZERO_SECRET := "smoke-zero-secret-not-real"
-const SMOKE_ZERO_SECRET_2 := "smoke-zero-secret-2-not-real"
-const SMOKE_ZERO_DEVICE_TOKEN := "smoke-zero-device-token-not-real"
+## A dummy device token (never a real one). The checks that read the log fail if
+## it shows up there.
+const SMOKE_DEVICE_TOKEN := "smoke-device-token-not-real"
 ## Every EventSub type nivek can confirm in its ready frame
 ## (enabled_subscription_types, nivek PR #315).
 const SMOKE_ALL_SUB_TYPES: Array = ["channel.cheer", "channel.channel_points_custom_reward_redemption.add",
 	"channel.custom_power_up_redemption.add", "channel.follow", "channel.subscribe",
 	"channel.subscription.gift", "channel.subscription.message", "channel.raid"]
-const SMOKE_ZERO_BROADCASTER_ID := "900000001"
-const SMOKE_ZERO_BROADCASTER_LOGIN := "rso_smoke_signed_in"
 
 
-## M3 Task 2, zero hand-editing of Twitch settings, on the shown config window
-## before Start (nothing here signs in for real or opens a connection; the
-## RSTwitcher seams authorize_hook / current_user_hook stand in for the OAuth
-## sign-in and the Get Users lookup). Reports twitch_zero_setup with one flag
-## per part:
-## - redirect_default: a fresh RSSettings has a blank redirect_url whose
-##   effective value is RSSettings.TWITCH_REDIRECT_URL_DEFAULT, which is the
-##   redirect URL of rs_main.tscn's OAuthSetting (what the sign-in uses); a
-##   saved non-blank value is kept as it is; is_twitcher_setup() is true with
-##   the redirect URL blank; the drawer shows the URL read-only.
-## - broadcaster: a stubbed sign-in with a blank broadcaster_id fills id and
-##   login from the signed-in account and saves them (re-read from disk); a
-##   saved id is never replaced (no lookup made); a saved name is kept when only
-##   the id was blank; a failed lookup fails the sign-in with a reason and
-##   leaves the id blank; a stubbed sign-in without current_user_hook makes no
-##   lookup.
-## - forget_in_memory: credentials typed into the drawer reach Twitcher's
-##   OAuthSetting at once; "Forget saved" + save clears them there at once (no
-##   restart, no sign-in), and the sign-in failure reason says so.
-## - client_switch: a fake saved sign-in (a fake section under the real token's
-##   identifier in the throwaway user://auth.conf, no real token) is cleared
-##   when the saved client ID changes, before "Connect with Twitcher" signs in
-##   (the stubbed sign-in sees no saved sign-in); a secret-only change and
-##   re-entering the same ID keep it.
-## - skip_reasons: RSTwitcher.start_skip_reason for a device-token-only
-##   install (relay-only), an app with no broadcaster and no connect coming,
-##   one with a connect coming, and a complete setup.
-## - same_size: the drawer opened (as a click does) and closed through all of
-##   this: the window size, natural_height and recorded shown resizes do not
-##   change (config_shown_once covers the whole run too).
-## - not_logged: no dummy value appears in anything logged or printed.
-## Everything is restored: settings as before (saved), seams cleared, not
-## signed in, the auth.conf as it was.
-func _test_twitch_zero_setup() -> void:
-	_begin()
-	var wc: RSWinConfig = RS.win_config
-	var tw: RSTwitcher = RS.twitcher
-	var s: RSSettings = RS.settings
-	var path := RSSettings.get_settings_filepath()
-	await _physics_frames(2)
-	var bad: PackedStringArray = []
-	var shown: bool = wc.visible
-	var size0: Vector2i = wc.size
-	var natural0: int = wc.natural_height
-	var resizes0: int = _config_resized_shown.size()
-	var saved := {"broadcaster_id": s.broadcaster_id, "broadcaster_name": s.broadcaster_name,
-		"client_id": s.client_id, "client_secret": s.client_secret, "redirect_url": s.redirect_url}
-	var chat_broadcaster: TwitchUser = tw.twitch_chat.broadcaster_user
-	var chat_sender: TwitchUser = tw.twitch_chat.sender_user
-	_logger.take_all()
-	_logger.take_prints()
-	_logger.capture_all = true
-	_logger.capture_prints = true
-	wc.set_twitch_credentials_drawer_open(true)
-	await _physics_frames(2)
-
-	# --- redirect_default ---
-	var fresh := RSSettings.new()
-	var scene_url: String = tw.auth.oauth_setting.redirect_url if tw.auth != null and tw.auth.oauth_setting != null else ""
-	var kept := RSSettings.new()
-	kept.redirect_url = "http://localhost:7777/custom"
-	var full := RSSettings.new()
-	full.client_id = SMOKE_ZERO_CLIENT_ID_A
-	full.client_secret = SMOKE_ZERO_SECRET
-	full.broadcaster_id = SMOKE_ZERO_BROADCASTER_ID
-	var redirect_ok: bool = fresh.redirect_url.is_empty() \
-		and fresh.effective_redirect_url() == RSSettings.TWITCH_REDIRECT_URL_DEFAULT \
-		and scene_url == RSSettings.TWITCH_REDIRECT_URL_DEFAULT \
-		and kept.effective_redirect_url() == "http://localhost:7777/custom" \
-		and full.is_twitcher_setup() and full.redirect_url.is_empty() \
-		and wc.ln_twitch_redirect_url != null and wc.ln_twitch_redirect_url.is_visible_in_tree() \
-		and not wc.ln_twitch_redirect_url.editable \
-		and wc.ln_twitch_redirect_url.text == RSSettings.TWITCH_REDIRECT_URL_DEFAULT
-	if not redirect_ok:
-		bad.append("redirect: fresh_blank=%s effective_default=%s scene_matches=%s kept=%s setup_with_blank=%s drawer_row=%s" % [
-			fresh.redirect_url.is_empty(), fresh.effective_redirect_url() == RSSettings.TWITCH_REDIRECT_URL_DEFAULT,
-			scene_url == RSSettings.TWITCH_REDIRECT_URL_DEFAULT,
-			kept.effective_redirect_url() == "http://localhost:7777/custom", full.is_twitcher_setup(),
-			wc.ln_twitch_redirect_url != null and wc.ln_twitch_redirect_url.text == RSSettings.TWITCH_REDIRECT_URL_DEFAULT])
-
-	# --- broadcaster ---
-	var lookups := [0]
-	var who := [{"id": SMOKE_ZERO_BROADCASTER_ID, "login": SMOKE_ZERO_BROADCASTER_LOGIN}]
-	tw.authorize_hook = func() -> bool: return true
-	tw.current_user_hook = func() -> Dictionary:
-		lookups[0] += 1
-		return who[0]
-	s.broadcaster_id = ""
-	s.broadcaster_name = ""
-	var resolved0: int = tw.broadcaster_ids_resolved
-	var ok1: bool = await tw.authorize()
-	var disk1 := _reload_settings(path)
-	var filled: bool = ok1 and lookups[0] == 1 and s.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
-		and s.broadcaster_name == SMOKE_ZERO_BROADCASTER_LOGIN and tw.broadcaster_ids_resolved == resolved0 + 1 \
-		and disk1 != null and disk1.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
-		and disk1.broadcaster_name == SMOKE_ZERO_BROADCASTER_LOGIN \
-		and tw.twitch_chat.broadcaster_user != null and tw.twitch_chat.broadcaster_user.id == SMOKE_ZERO_BROADCASTER_ID
-	# A saved id is never replaced: no lookup at all.
-	who[0] = {"id": "900000002", "login": "rso_smoke_other"}
-	var ok2: bool = await tw.authorize()
-	var never_replaced: bool = ok2 and lookups[0] == 1 and s.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
-		and s.broadcaster_name == SMOKE_ZERO_BROADCASTER_LOGIN
-	# Only the id blank: the saved name stays.
-	s.broadcaster_id = ""
-	s.broadcaster_name = "rso_smoke_kept_name"
-	var ok3: bool = await tw.authorize()
-	var name_kept: bool = ok3 and s.broadcaster_id == "900000002" and s.broadcaster_name == "rso_smoke_kept_name"
-	# The lookup fails: the sign-in fails with a reason, the id stays blank.
-	s.broadcaster_id = ""
-	who[0] = {}
-	var ok4: bool = await tw.authorize()
-	var lookup_fail: bool = not ok4 and s.broadcaster_id.is_empty() and not tw.last_connect_error.is_empty()
-	# Stubbed sign-in without current_user_hook: no lookup, the sign-in succeeds.
-	tw.current_user_hook = Callable()
-	var lookups_before: int = lookups[0]
-	var ok5: bool = await tw.authorize()
-	var no_lookup: bool = ok5 and lookups[0] == lookups_before and s.broadcaster_id.is_empty() \
-		and tw.last_connect_error.is_empty()
-	var broadcaster_ok: bool = filled and never_replaced and name_kept and lookup_fail and no_lookup
-	if not broadcaster_ok:
-		bad.append("broadcaster: filled=%s never_replaced=%s name_kept=%s lookup_fail=%s no_lookup=%s" % [
-			filled, never_replaced, name_kept, lookup_fail, no_lookup])
-	s.broadcaster_id = str(saved["broadcaster_id"])
-	s.broadcaster_name = str(saved["broadcaster_name"])
-	wc.clear_twitch_result()
-
-	# --- forget_in_memory ---
-	var setting: OAuthSetting = tw.auth.oauth_setting
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
-	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET
-	wc.apply_twitch_credentials()
-	var applied_now: bool = setting.client_id == SMOKE_ZERO_CLIENT_ID_A and setting.get_client_secret() == SMOKE_ZERO_SECRET
-	wc.forget_twitch_credentials()
-	wc.apply_twitch_credentials()
-	var cleared_now: bool = s.client_id.is_empty() and s.client_secret.is_empty() \
-		and setting.client_id.is_empty() and setting.client_secret.is_empty() and setting.get_client_secret().is_empty() \
-		and tw.sign_in_failure_reason() == "no Twitch client ID in settings"
-	# apply_credentials itself (what every sign-in/connect runs) with blank settings.
-	setting.client_id = SMOKE_ZERO_CLIENT_ID_B
-	setting.set_client_secret(SMOKE_ZERO_SECRET_2)
-	tw.apply_credentials()
-	var apply_clears: bool = setting.client_id.is_empty() and setting.client_secret.is_empty()
-	var forget_ok: bool = applied_now and cleared_now and apply_clears
-	if not forget_ok:
-		bad.append("forget_in_memory: applied_now=%s cleared_now=%s apply_clears=%s" % [applied_now, cleared_now, apply_clears])
-
-	# --- client_switch ---
-	var token: OAuthToken = tw.auth.token
-	var cache: String = token._cache_path
-	var ident: String = token._identifier
-	var cache_abs: String = ProjectSettings.globalize_path(cache)
-	var cache_existed: bool = FileAccess.file_exists(cache)
-	var cache_before: PackedByteArray = FileAccess.get_file_as_bytes(cache) if cache_existed else PackedByteArray()
-	var fake_sign_in := func() -> void:
-		var cfg := ConfigFile.new()
-		cfg.load(cache)
-		cfg.set_value(ident, "access_token", "not-a-token")
-		cfg.set_value(ident, "expire_date", 1)
-		cfg.save(cache)
-	var forgotten0: int = tw.sign_ins_forgotten
-	fake_sign_in.call()
-	var faked: bool = RSTwitcher.cache_has_sign_in(cache, ident)
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
-	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET
-	wc.apply_twitch_credentials()
-	var first_cleared: bool = faked and not RSTwitcher.cache_has_sign_in(cache, ident) and tw.sign_ins_forgotten == forgotten0 + 1
-	fake_sign_in.call()
-	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET_2
-	wc.apply_twitch_credentials()
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
-	wc.apply_twitch_credentials()
-	var kept_same: bool = RSTwitcher.cache_has_sign_in(cache, ident) and tw.sign_ins_forgotten == forgotten0 + 1 \
-		and s.client_secret == SMOKE_ZERO_SECRET_2
-	# Another ID typed, then "Connect with Twitcher": cleared before the sign-in.
-	var seen_at_sign_in := [true]
-	tw.authorize_hook = func() -> bool:
-		seen_at_sign_in[0] = RSTwitcher.cache_has_sign_in(cache, ident) or tw.has_saved_sign_in()
-		return false
-	tw.is_authorized = true
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
-	await wc._on_btn_connect_twitch_pressed()
-	var switch_cleared: bool = not seen_at_sign_in[0] and tw.sign_ins_forgotten == forgotten0 + 2 \
-		and s.client_id == SMOKE_ZERO_CLIENT_ID_B and setting.client_id == SMOKE_ZERO_CLIENT_ID_B \
-		and not RSTwitcher.cache_has_sign_in(cache, ident)
-	var switch_ok: bool = first_cleared and kept_same and switch_cleared
-	if not switch_ok:
-		bad.append("client_switch: first_cleared=%s secret_only_and_same_id_keep=%s cleared_before_sign_in=%s" % [
-			first_cleared, kept_same, switch_cleared])
-	wc.clear_twitch_result()
-	if cache_existed:
-		var f := FileAccess.open(cache, FileAccess.WRITE)
-		if f != null:
-			f.store_buffer(cache_before)
-			f.close()
-	elif FileAccess.file_exists(cache):
-		DirAccess.remove_absolute(cache_abs)
-
-	# --- skip_reasons ---
-	var relay_only := RSSettings.new()
-	relay_only.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
-	var no_bc := RSSettings.new()
-	no_bc.client_id = SMOKE_ZERO_CLIENT_ID_A
-	no_bc.client_secret = SMOKE_ZERO_SECRET
-	var r_relay: String = RSTwitcher.start_skip_reason(relay_only, true)
-	var r_wait: String = RSTwitcher.start_skip_reason(no_bc, false)
-	var skip_ok: bool = r_relay.contains("relay-only") and not relay_only.is_twitcher_setup() \
-		and not r_wait.is_empty() and not r_wait.contains("relay-only") \
-		and RSTwitcher.start_skip_reason(no_bc, true).is_empty() \
-		and RSTwitcher.start_skip_reason(full, false).is_empty()
-	if not skip_ok:
-		bad.append("skip_reasons: relay='%s' wait='%s'" % [r_relay, r_wait])
-
-	# --- restore ---
-	tw.authorize_hook = Callable()
-	tw.current_user_hook = Callable()
-	tw.is_authorized = false
-	tw.last_connect_error = ""
-	for k: String in saved:
-		s.set(k, saved[k])
-	tw.twitch_chat.broadcaster_user = chat_broadcaster
-	tw.twitch_chat.sender_user = chat_sender
-	tw.apply_broadcaster_id(str(saved["broadcaster_id"]))
-	tw.apply_credentials()
-	RS.save_settings()
-	wc.load_twitch_credential_fields()
-	wc.clear_twitch_result()
-	wc.refresh_twitch_button()
-	wc.set_twitch_credentials_drawer_open(false)
-	await _physics_frames(3)
-	await get_tree().process_frame
-	_logger.capture_all = false
-	_logger.capture_prints = false
-	var logged := _logger.take_all()
-	logged.append_array(_logger.take_prints())
-	var leaks := 0
-	for line: String in logged:
-		for v: String in [SMOKE_ZERO_CLIENT_ID_A, SMOKE_ZERO_CLIENT_ID_B, SMOKE_ZERO_SECRET, SMOKE_ZERO_SECRET_2,
-				SMOKE_ZERO_DEVICE_TOKEN, "not-a-token"]:
-			if line.contains(v):
-				leaks += 1
-	var not_logged: bool = leaks == 0
-	var restored: bool = s.client_id == str(saved["client_id"]) and s.broadcaster_id == str(saved["broadcaster_id"]) \
-		and not wc.is_twitch_credentials_drawer_open() and not tw.started and not tw.is_connected_to_twitch
-	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
-	_report("twitch_zero_setup", shown and redirect_ok and broadcaster_ok and forget_ok and switch_ok and skip_ok \
-			and not_logged and restored and same_size,
-		"shown=%s redirect_default=%s broadcaster=%s forget_in_memory=%s client_switch=%s skip_reasons=%s not_logged=%s(%d hit(s) in %d line(s)) restored=%s same_size=%s(%s -> %s natural %d -> %d shown_resizes +%d)%s" % [
-		shown, redirect_ok, broadcaster_ok, forget_ok, switch_ok, skip_ok, not_logged, leaks, logged.size(), restored,
-		same_size, size0, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0,
-		"" if bad.is_empty() else " | " + "; ".join(bad)])
-
-
-## PR #74 low (fetch_signed_in_user could hang): a Get Users lookup that
-## stalls (a 403 the add-on retries, a hang) must fail the sign-in after
-## RSTwitcher.signed_in_user_timeout_s instead of leaving "Connect with
-## Twitcher" busy (_twitch_connecting) until restart. Pre-Start, on the shown
-## config window; the sign-in and the lookup are stubbed (authorize_hook /
-## current_user_hook, no network) and the timeout is cut to 0.2 s so this
-## stays fast. Reports twitch_user_lookup_timeout:
-## - fails_cleanly: the button press returns before the lookup answers, the
-##   button is enabled again, its result is "Connect failed: signed in, but
-##   could not read your Twitch account", broadcaster_id stays blank, one
-##   timeout counted.
-## - late_ignored: the lookup's answer, arriving after the timeout, changes
-##   nothing (no broadcaster_id, nothing resolved, no connect signal, same
-##   error).
-## - fast_ok: a lookup that answers in time still fills the (dummy) id and
-##   counts no timeout.
-## - same_size: no resize of the shown window. Everything is restored.
-func _test_twitch_user_lookup_timeout() -> void:
-	_begin()
-	var wc: RSWinConfig = RS.win_config
-	var tw: RSTwitcher = RS.twitcher
-	var s: RSSettings = RS.settings
-	await _physics_frames(2)
-	const TIMEOUT_S := 0.2
-	const LATE_S := 0.8
-	var shown: bool = wc.visible
-	var size0: Vector2i = wc.size
-	var natural0: int = wc.natural_height
-	var resizes0: int = _config_resized_shown.size()
-	var saved_bid: String = s.broadcaster_id
-	var saved_bname: String = s.broadcaster_name
-	var saved_timeout: float = tw.signed_in_user_timeout_s
-	var chat_broadcaster: TwitchUser = tw.twitch_chat.broadcaster_user
-	var chat_sender: TwitchUser = tw.twitch_chat.sender_user
-	s.broadcaster_id = ""
-	s.broadcaster_name = ""
-	tw.signed_in_user_timeout_s = TIMEOUT_S
-	var answered := [0]
-	var connected := [0]
-	var failed := [0]
-	var on_connected := func() -> void: connected[0] += 1
-	var on_failed := func(_reason: String) -> void: failed[0] += 1
-	tw.authorize_hook = func() -> bool: return true
-	tw.current_user_hook = func() -> Dictionary:
-		await get_tree().create_timer(LATE_S).timeout
-		answered[0] += 1
-		return {"id": SMOKE_ZERO_BROADCASTER_ID, "login": SMOKE_ZERO_BROADCASTER_LOGIN}
-	var timeouts0: int = tw.signed_in_user_timeouts
-	var resolved0: int = tw.broadcaster_ids_resolved
-	var t0 := Time.get_ticks_msec()
-	await wc._on_btn_connect_twitch_pressed()
-	var took_s: float = (Time.get_ticks_msec() - t0) / 1000.0
-	var err0: String = tw.last_connect_error
-	var fails_cleanly: bool = took_s < LATE_S and answered[0] == 0 and not wc._twitch_connecting \
-		and not wc.btn_connect_twitch.disabled and err0 == "signed in, but could not read your Twitch account" \
-		and wc.twitch_result_text == RSWinConfig.twitch_error_text(err0) and not wc.twitch_result_ok \
-		and s.broadcaster_id.is_empty() and tw.signed_in_user_timeouts == timeouts0 + 1
-
-	# The stalled lookup answers late: dropped.
-	tw.connected_to_twitch.connect(on_connected)
-	tw.connect_failed.connect(on_failed)
-	var late_arrived: bool = await _until(func(): return answered[0] == 1, LATE_S + 2.0)
-	await _physics_frames(3)
-	var late_ignored: bool = late_arrived and s.broadcaster_id.is_empty() and s.broadcaster_name.is_empty() \
-		and tw.broadcaster_ids_resolved == resolved0 \
-		and connected[0] == 0 and failed[0] == 0 and tw.last_connect_error == err0 \
-		and tw.signed_in_user_timeouts == timeouts0 + 1 and not wc._twitch_connecting
-	tw.connected_to_twitch.disconnect(on_connected)
-	tw.connect_failed.disconnect(on_failed)
-
-	# A lookup that answers in time still works.
-	tw.current_user_hook = func() -> Dictionary:
-		return {"id": SMOKE_ZERO_BROADCASTER_ID, "login": SMOKE_ZERO_BROADCASTER_LOGIN}
-	var ok_fast: bool = await tw.authorize()
-	await _wait(TIMEOUT_S + 0.1) # its timer fires after the answer: ignored
-	var fast_ok: bool = ok_fast and s.broadcaster_id == SMOKE_ZERO_BROADCASTER_ID \
-		and tw.broadcaster_ids_resolved == resolved0 + 1 and tw.signed_in_user_timeouts == timeouts0 + 1 \
-		and tw.last_connect_error.is_empty()
-
-	# --- restore ---
-	tw.authorize_hook = Callable()
-	tw.current_user_hook = Callable()
-	tw.signed_in_user_timeout_s = saved_timeout
-	tw.is_authorized = false
-	tw.last_connect_error = ""
-	s.broadcaster_id = saved_bid
-	s.broadcaster_name = saved_bname
-	tw.twitch_chat.broadcaster_user = chat_broadcaster
-	tw.twitch_chat.sender_user = chat_sender
-	tw.apply_broadcaster_id(saved_bid)
-	RS.save_settings()
-	wc.clear_twitch_result()
-	wc.refresh_twitch_button()
-	await _physics_frames(2)
-	var restored: bool = s.broadcaster_id == saved_bid and tw.signed_in_user_timeout_s == RSTwitcher.SIGNED_IN_USER_TIMEOUT_S \
-		and not tw.started and not tw.is_connected_to_twitch
-	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
-	_report("twitch_user_lookup_timeout", shown and fails_cleanly and late_ignored and fast_ok and restored and same_size,
-		"shown=%s fails_cleanly=%s(took %.2f s, timeout %.1f s, error '%s') late_ignored=%s(arrived=%s) fast_ok=%s restored=%s same_size=%s(%s -> %s shown_resizes +%d)" % [
-		shown, fails_cleanly, took_s, TIMEOUT_S, err0, late_ignored, late_arrived, fast_ok, restored,
-		same_size, size0, wc.size, _config_resized_shown.size() - resizes0])
-
-
-## Dummy live sign-in for twitch_client_id_mid_stream (never a real value).
-## Only the refresh token and expiry are faked: assigning OAuthToken's access
-## token emits `authorized`, which TwitchIRC answers by (re)connecting.
-const SMOKE_LIVE_REFRESH := "smoke-live-refresh-not-real"
-
-
-## PR #74 low (client ID changed while RS.overlay_active): a client ID change
-## saved while the overlay runs must not wipe the live sign-in under the
-## running EventSub/chat session; it is applied at the next "Reconnect with
-## Twitcher" or restart (RSTwitcher.defer_sign_in_reset). After Start, on the
-## config window reopened mid-stream, with application A "signed in" (dummy
-## refresh token + expiry in memory, a fake section in the throwaway
-## user://auth.conf).
-## Reports twitch_client_id_mid_stream:
-## - deferred: B typed + Enter is saved (on disk too) but the in-memory token,
-##   the in-memory application (A, its secret) and the saved sign-in are kept;
-##   a reset is pending (marker file written); the connect button's tooltip and
-##   the drawer's tooltips say so.
-## - secret_deferred: a secret change while pending applies nothing either.
-## - cancelled: back to A cancels the pending reset (marker gone), live kept.
-## - save_failed (#75 low): B typed + Enter while settings saves are refused:
-##   the reset is pending in memory but no marker is written (disk still holds
-##   A); the next good save writes it; back to A removes it again.
-## - save_return: "Save & Return" with B defers the same way.
-## - reconnect: "Reconnect with Twitcher" (stubbed sign-in, fails, no network)
-##   clears the old sign-in and applies B before the sign-in runs; nothing
-##   pending afterwards, the button is free again.
-## - restart: a marker left by a previous run clears the saved sign-in at
-##   launch (RSTwitcher._ready).
-## - same_size: no resize of the shown window (shown_resizes +0).
-## - not_logged: no dummy value logged. Everything is restored.
-func _test_twitch_client_id_mid_stream() -> void:
-	_begin()
-	var wc: RSWinConfig = RS.win_config
-	var tw: RSTwitcher = RS.twitcher
-	var s: RSSettings = RS.settings
-	var path := RSSettings.get_settings_filepath()
-	var setting: OAuthSetting = tw.auth.oauth_setting
-	var token: OAuthToken = tw.auth.token
-	var cache: String = token._cache_path
-	var ident: String = token._identifier
-	var marker: String = RSTwitcher.SIGN_IN_RESET_MARKER
-	var cache_existed: bool = FileAccess.file_exists(cache)
-	var cache_before: PackedByteArray = FileAccess.get_file_as_bytes(cache) if cache_existed else PackedByteArray()
-	var saved := {"broadcaster_id": s.broadcaster_id, "broadcaster_name": s.broadcaster_name,
-		"client_id": s.client_id, "client_secret": s.client_secret}
-	var saved_tok := [token._refresh_token, token._expire_date]
-	var chat_broadcaster: TwitchUser = tw.twitch_chat.broadcaster_user
-	var chat_sender: TwitchUser = tw.twitch_chat.sender_user
-	var fake_sign_in := func() -> void:
-		var cfg := ConfigFile.new()
-		cfg.load(cache)
-		cfg.set_value(ident, "access_token", "not-a-token")
-		cfg.set_value(ident, "expire_date", 1)
-		cfg.save(cache)
-	_logger.take_all()
-	_logger.take_prints()
-	_logger.capture_all = true
-	_logger.capture_prints = true
-
-	RS.btn_floating_menu._on_btn_settings_v2_pressed()
-	await _physics_frames(2)
-	var active: bool = RS.overlay_active and wc.visible and wc.btn_primary.text == RSWinConfig.PRIMARY_RETURN_TEXT
-	var size0: Vector2i = wc.size
-	var resizes0: int = _config_resized_shown.size()
-	# The live session: application A, signed in.
-	s.client_id = SMOKE_ZERO_CLIENT_ID_A
-	s.client_secret = SMOKE_ZERO_SECRET
-	s.broadcaster_id = ""
-	tw.apply_credentials()
-	token._refresh_token = SMOKE_LIVE_REFRESH
-	token._expire_date = int(Time.get_unix_time_from_system()) + 3600
-	fake_sign_in.call()
-	wc.load_twitch_credential_fields()
-	wc.set_twitch_credentials_drawer_open(true)
-	await _physics_frames(2)
-	var forgotten0: int = tw.sign_ins_forgotten
-	var live_kept := func() -> bool:
-		return token._refresh_token == SMOKE_LIVE_REFRESH \
-			and token.is_token_valid() and setting.client_id == SMOKE_ZERO_CLIENT_ID_A \
-			and setting.get_client_secret() == SMOKE_ZERO_SECRET and RSTwitcher.cache_has_sign_in(cache, ident) \
-			and tw.sign_ins_forgotten == forgotten0
-
-	# --- deferred ---
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
-	wc.apply_twitch_credentials()
-	var disk := _reload_settings(path)
-	var deferred: bool = s.client_id == SMOKE_ZERO_CLIENT_ID_B and disk != null and disk.client_id == SMOKE_ZERO_CLIENT_ID_B \
-		and live_kept.call() and tw.sign_in_reset_pending and FileAccess.file_exists(marker) \
-		and wc.btn_connect_twitch.tooltip_text.contains("signs in again") \
-		and wc.ln_twitch_client_id.tooltip_text.contains("Reconnect with Twitcher") \
-		and wc.btn_twitch_credentials_drawer.tooltip_text.contains("restart")
-	# --- secret_deferred ---
-	wc.ln_twitch_client_secret.text = SMOKE_ZERO_SECRET_2
-	wc.apply_twitch_credentials()
-	var secret_deferred: bool = s.client_secret == SMOKE_ZERO_SECRET_2 and live_kept.call() and tw.sign_in_reset_pending
-	# --- cancelled ---
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
-	wc.apply_twitch_credentials()
-	var cancelled: bool = s.client_id == SMOKE_ZERO_CLIENT_ID_A and not tw.sign_in_reset_pending \
-		and not FileAccess.file_exists(marker) and live_kept.call()
-	# --- save_failed (#75 low): a client ID change whose save fails leaves no
-	# marker (settings.tres still holds A, so a restart must keep the sign-in);
-	# the next good save writes it. The block is set on the loader directly
-	# (not block_settings_save) so no warning band enters the shown window. ---
-	var loader: RSLoader = RS.loader
-	var block_was: String = loader.settings_save_block_reason
-	# Errors raised so far in this check are kept (and fail it), not dropped below.
-	var errs_before_block: PackedStringArray = _logger.take()
-	loader.settings_save_block_reason = "smoke save_failed"
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
-	wc.apply_twitch_credentials()
-	var disk_failed := _reload_settings(path)
-	var save_failed: bool = s.client_id == SMOKE_ZERO_CLIENT_ID_B and tw.sign_in_reset_pending \
-		and not FileAccess.file_exists(marker) and disk_failed != null and disk_failed.client_id == SMOKE_ZERO_CLIENT_ID_A \
-		and live_kept.call()
-	loader.settings_save_block_reason = block_was
-	# The refused save's push_error is expected here; drop it so _report doesn't count it.
-	_logger.take()
-	var good_save_ok: bool = RS.save_settings() == OK
-	save_failed = save_failed and good_save_ok and FileAccess.file_exists(marker) and tw.sign_in_reset_pending
-	# Back to A (cancel, marker removed by the good save) so save_return starts as before.
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_A
-	wc.apply_twitch_credentials()
-	save_failed = save_failed and not tw.sign_in_reset_pending and not FileAccess.file_exists(marker)
-	# --- save_return ---
-	wc.ln_twitch_client_id.text = SMOKE_ZERO_CLIENT_ID_B
-	wc.btn_primary.pressed.emit()
-	await _physics_frames(2)
-	var save_return: bool = not wc.visible and RS.overlay_active and s.client_id == SMOKE_ZERO_CLIENT_ID_B \
-		and live_kept.call() and tw.sign_in_reset_pending and FileAccess.file_exists(marker)
-	RS.btn_floating_menu._on_btn_settings_v2_pressed()
-	await _physics_frames(2)
-	var size1: Vector2i = wc.size
-	# --- reconnect ---
-	var seen := [false]
-	tw.authorize_hook = func() -> bool:
-		seen[0] = not token.has_refresh_token() and not token.is_token_valid() and not RSTwitcher.cache_has_sign_in(cache, ident) \
-			and setting.client_id == SMOKE_ZERO_CLIENT_ID_B and not tw.sign_in_reset_pending
-		return false
-	await wc._on_btn_connect_twitch_pressed()
-	var reconnected: bool = wc.visible and seen[0] and tw.sign_ins_forgotten == forgotten0 + 1 \
-		and not tw.sign_in_reset_pending and not FileAccess.file_exists(marker) and not wc._twitch_connecting \
-		and not wc.btn_connect_twitch.disabled and not tw.is_connected_to_twitch
-	# --- restart ---
-	fake_sign_in.call()
-	var mf := FileAccess.open(marker, FileAccess.WRITE)
-	if mf != null:
-		mf.store_line("smoke")
-		mf.close()
-	tw.sign_in_reset_pending = false
-	tw._ready()
-	var restart_ok: bool = not RSTwitcher.cache_has_sign_in(cache, ident) and not FileAccess.file_exists(marker) \
-		and tw.sign_ins_forgotten == forgotten0 + 2 and not tw.sign_in_reset_pending
-
-	# --- restore ---
-	tw.authorize_hook = Callable()
-	tw.is_authorized = false
-	tw.last_connect_error = ""
-	tw.sign_in_reset_pending = false
-	if FileAccess.file_exists(marker):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(marker))
-	token._refresh_token = str(saved_tok[0])
-	token._expire_date = int(saved_tok[1])
-	if cache_existed:
-		var f := FileAccess.open(cache, FileAccess.WRITE)
-		if f != null:
-			f.store_buffer(cache_before)
-			f.close()
-	elif FileAccess.file_exists(cache):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(cache))
-	for k: String in saved:
-		s.set(k, saved[k])
-	tw.twitch_chat.broadcaster_user = chat_broadcaster
-	tw.twitch_chat.sender_user = chat_sender
-	tw.apply_broadcaster_id(str(saved["broadcaster_id"]))
-	tw.apply_credentials()
-	RS.save_settings()
-	wc.load_twitch_credential_fields()
-	wc.clear_twitch_result()
-	wc.refresh_twitch_button()
-	wc.set_twitch_credentials_drawer_open(false)
-	await _physics_frames(2)
-	var resized: int = _config_resized_shown.size() - resizes0
-	RS.enter_overlay_mode()
-	await _physics_frames(2)
-	_logger.capture_all = false
-	_logger.capture_prints = false
-	var logged := _logger.take_all()
-	logged.append_array(_logger.take_prints())
-	var leaks := 0
-	for line: String in logged:
-		for v: String in [SMOKE_ZERO_CLIENT_ID_A, SMOKE_ZERO_CLIENT_ID_B, SMOKE_ZERO_SECRET, SMOKE_ZERO_SECRET_2,
-				SMOKE_LIVE_REFRESH, "not-a-token"]:
-			if line.contains(v):
-				leaks += 1
-	var not_logged: bool = leaks == 0
-	var restored: bool = s.client_id == str(saved["client_id"]) and not wc.visible and RS.overlay_active \
-		and not tw.sign_in_reset_pending and not FileAccess.file_exists(marker)
-	var same_size: bool = resized == 0
-	var no_early_errs: bool = errs_before_block.is_empty()
-	_report("twitch_client_id_mid_stream", active and deferred and secret_deferred and cancelled and save_failed and save_return \
-			and reconnected and restart_ok and not_logged and restored and same_size and no_early_errs,
-		"active=%s deferred=%s secret_deferred=%s cancelled=%s save_failed_no_marker=%s save_return=%s reconnect=%s restart=%s not_logged=%s(%d hit(s) in %d line(s)) restored=%s same_size=%s(%s, reopened %s, shown_resizes +%d)%s" % [
-		active, deferred, secret_deferred, cancelled, save_failed, save_return, reconnected, restart_ok, not_logged, leaks,
-		logged.size(), restored, same_size, size0, size1, resized,
-		"" if no_early_errs else " | error before the save block: %s" % errs_before_block[0]])
-
-
-## Relay-only launch (M3): after "Save & Start Overlay" (startup_after_start)
-## with no Twitch application in the settings, Twitch was told to start but
-## left itself off with no error (no EventSub/chat bound, not connected, no
-## connect error, no reconnect loop: nothing is ready to reconnect). Then the
-## settings of a fresh install with only a peanutbudder device token (dummy,
-## relay url set, no socket opened: RSNivekRelay.start is not called again):
-## the relay becomes the cheer source, RSTwitcher.start() again stays off for
-## the same relay-only reason, and nothing raises an error. Restored after.
+## relay_only_start: after "Save & Start Overlay" (startup_after_start) with no
+## device token the relay was started but opened no socket, and nothing was asked
+## of Twitch. With just a (dummy) device token in the settings, relay and
+## RSTwitchApi both count as configured, still without a socket (start() is not
+## called again). Restored afterwards.
 func _test_relay_only_start() -> void:
 	_begin()
-	var tw: RSTwitcher = RS.twitcher
 	var relay: RSNivekRelay = RS.nivek_relay
+	var api: RSTwitchApi = RS.twitch_api
 	var s: RSSettings = RS.settings
-	var after_start: bool = RS.overlay_active and tw.started and not tw.is_ready and not tw.is_connected_to_twitch \
-		and tw.last_connect_error.is_empty() and not tw.eventsub.event.is_connected(tw.on_event) \
-		and not tw.twitch_chat.message_received.is_connected(tw._on_chat_message_received)
+	var after_start: bool = RS.overlay_active and relay.started and relay._ws == null and not relay.is_enabled() \
+		and not api.is_configured() and api._http == null
 	var saved_token: String = s.nivek_device_token
 	var saved_url: String = s.nivek_relay_url
-	var saved_ws: Variant = relay._ws
-	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_device_token = SMOKE_DEVICE_TOKEN
 	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
-	var reason: String = RSTwitcher.start_skip_reason(s, s.auto_connect or tw.is_authorized)
-	var relay_source: bool = relay.is_enabled() and RS.cheer_source() == relay
-	tw.start()
 	await _physics_frames(2)
-	var stays_off: bool = reason.contains("relay-only") and not tw.is_ready and not tw.is_connected_to_twitch \
-		and not tw.eventsub.event.is_connected(tw.on_event) and relay._ws == saved_ws
+	var configured: bool = relay.is_enabled() and api.is_configured() and relay._ws == null and api._http == null
 	s.nivek_device_token = saved_token
 	s.nivek_relay_url = saved_url
-	var restored: bool = not relay.is_enabled() and RS.cheer_source() == tw
-	_report("relay_only_start", after_start and relay_source and stays_off and restored,
-		"twitch_off_after_start=%s device_token_only:relay_is_cheer_source=%s twitch_stays_off=%s(reason relay-only=%s, no socket opened=%s) restored=%s" % [
-		after_start, relay_source, stays_off, reason.contains("relay-only"), relay._ws == saved_ws, restored])
+	var restored: bool = not relay.is_enabled() and not api.is_configured()
+	_report("relay_only_start", after_start and configured and restored,
+		"no_token_opens_nothing=%s token_configures_both=%s restored=%s" % [after_start, configured, restored])
 
 
-## Channel-point redemptions through the nivek relay (issue #80, step 1), after
+## Channel-point redemptions through the nivek relay (issue #80), after
 ## Start. Uses a probe entry in RSCustom.reward_effects (GATE_NONE, removed
 ## afterwards) to count runs, and the smoke user's RSSummaryMng redeem counts.
-## a) RS.redemption_source(): twitcher with no device token (the smoke default)
-##    and RSCustom / RSSummaryMng bound to it only; with a dummy device token and
-##    relay url (no socket opened: RSNivekRelay.start is not called again) the
-##    relay, and rebind_redemption_source (run twice: idempotent) moves both
-##    consumers to it; cleared again, back on twitcher.
+## a) RSCustom and RSSummaryMng are bound to the relay's signal.
 ## b) A "redemption" frame in nivek's exact RedemptionPayload shape (flat
 ##    user_id, user_login, user_name, reward_id, reward_title, reward_cost,
 ##    user_input, status; envelope id and ts): RSTwitchEventData fields as sent,
-##    field for field the same as RSTwitcher builds from the equivalent Twitch
-##    body, relay ids set; the reward runs once and is counted once. A Twitch
-##    EventSub redemption while the relay is the source runs nothing and counts
-##    nothing (no double firing). Once the relay is off again the Twitch one
-##    runs (fallback).
+##    field for field the same as from the equivalent Twitch EventSub body,
+##    relay ids set; the reward runs once and is counted once.
 ## c) Missing, null and wrongly typed fields: emitted with safe defaults (""/0),
 ##    a numeric user_id and a string cost are read, a non-object payload is
 ##    dropped; no error, and every frame advances the cursor.
 ## e) Replayed (backlog before "ready"), flagged replay and stale (live, ts
 ##    more than RSCustom.REDEMPTION_MAX_AGE_S older than the newest relay
 ##    event) redemptions run no effect (redemptions_skipped + 1 each, also via
-##    RSCustom.redemption_stale_reason directly; a direct-Twitch event is never
+##    RSCustom.redemption_stale_reason directly; one without relay times is never
 ##    refused), are still counted once in RSSummaryMng, and advance the cursor
 ##    (memory and file).
 ## f) Dedupe on relay_event_id: the id from b) again, and the replayed id from
@@ -3776,7 +2804,7 @@ func _test_relay_only_start() -> void:
 ##    counted again (RSSummaryMng.redemption_duplicates); the cursor still
 ##    advances. The id is in the paid ledger file ("seen"/"redemption"), and a
 ##    fresh RSCustom loading a copy of it skips the same id (restart after a
-##    crash). An empty id (direct-Twitch path) runs every time. A ledger
+##    crash). An empty id runs every time. A ledger
 ##    without "redemption" (older file) loads with none; the summary saves the
 ##    counted ids ("counted_redemption_ids") and an older summary without the
 ##    key loads with none.
@@ -3786,10 +2814,8 @@ func _test_relay_only_start() -> void:
 func _test_relay_redemption() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
-	var tw: RSTwitcher = RS.twitcher
 	var c: RSCustom = RS.custom
 	var mng: RSSummaryMng = RS.summary_mng
-	var s: RSSettings = RS.settings
 	const TYPE := "channel.channel_points_custom_reward_redemption.add"
 	const PROBE := "smoke_redemption_probe"
 	const STRANGER := "rso_smoke_redeem_stranger"
@@ -3798,30 +2824,16 @@ func _test_relay_redemption() -> void:
 	var got: Array[RSTwitchEventData] = []
 	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
 	relay.channel_points_redeemed.connect(grab)
-	var bound_to := func(src: Object) -> bool:
-		var other: Object = relay if src == tw else tw
-		return src.is_connected(&"channel_points_redeemed", c.on_channel_points_redeemed) \
-			and src.is_connected(&"channel_points_redeemed", mng._on_channel_points_redeemed) \
-			and not other.is_connected(&"channel_points_redeemed", c.on_channel_points_redeemed) \
-			and not other.is_connected(&"channel_points_redeemed", mng._on_channel_points_redeemed)
 
-	# --- a) relay off: twitcher ---
-	var off_ok: bool = not relay.is_enabled() and RS.redemption_source() == tw and bound_to.call(tw)
-	var saved_token: String = s.nivek_device_token
-	var saved_url: String = s.nivek_relay_url
-	var saved_ws: Variant = relay._ws
+	# --- a) bound ---
+	var bound: bool = relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
+		and relay.channel_points_redeemed.is_connected(mng._on_channel_points_redeemed)
 	# Live delivery, judged only against this test's own frames.
 	var saved_ready: bool = relay._ready_seen
 	relay._ready_seen = true
 	relay._newest_ts = -1.0
-	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
-	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
-	RS.rebind_redemption_source()
-	RS.rebind_redemption_source()
-	var on_ok: bool = relay.is_enabled() and RS.redemption_source() == relay and bound_to.call(relay) \
-		and relay._ws == saved_ws and RS.cheer_source() == relay
 
-	# --- b) nivek's exact shape, relay is the source ---
+	# --- b) nivek's exact shape ---
 	var ts := "2026-12-19T12:00:00Z"
 	var payload := {
 		"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
@@ -3850,13 +2862,10 @@ func _test_relay_redemption() -> void:
 			same_as_twitch = false
 	var counts1: Array = _redeem_counts(PROBE)
 	var counted_once: bool = counts1[0] == counts0[0] + 1 and counts1[1] == counts0[1] + 250
-	# Twitch also delivers it while the relay is the source: nothing runs.
-	_eventsub(TYPE, _reward_body(PROBE))
-	await _physics_frames(3)
-	var no_double: bool = ran and runs[0] == 1 and _redeem_counts(PROBE) == counts1
+	var ran_once: bool = ran and runs[0] == 1
 	var cursor_b: bool = relay._last_seq == seq
 
-	# --- c) missing / null / wrongly typed fields (still the source) ---
+	# --- c) missing / null / wrongly typed fields ---
 	got.clear()
 	var last := _relay_frame("redemption", {})
 	last = _relay_frame("redemption", {"user_id": null, "user_login": null, "user_name": null, "reward_id": null,
@@ -3955,7 +2964,7 @@ func _test_relay_redemption() -> void:
 	_write_test_file(COPY_P, JSON.stringify({"version": 1, "seen": {"paid": ["power_up:x"], "cheer": []}, "pending": []}))
 	var old_ledger_ok: bool = (RSPaidLedger.read_file(COPY_P, COPY_TMP)["seen"]["redemption"] as Array).is_empty()
 	_remove_test_file(COPY_P)
-	# An empty id (direct-Twitch path) is never a duplicate: runs each time.
+	# An empty id is never a duplicate: runs each time.
 	c.on_channel_points_redeemed(RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE)))
 	c.on_channel_points_redeemed(RSTwitchEventData.create_from_event_body(TYPE, _reward_body(PROBE)))
 	var no_id_ok: bool = await _until(func(): return runs[0] == runs_f + 2, 2.0)
@@ -3967,19 +2976,7 @@ func _test_relay_redemption() -> void:
 	var summary_old: bool = RSSummaryMng.RSSummary.from_json(sdict).counted_redemptions.size() == 0
 	var f_ok: bool = dup_ok and ledger_ok and restart_ok and old_ledger_ok and no_id_ok and summary_saved and summary_old
 
-	# --- relay off again: back on twitcher, the Twitch path runs ---
-	s.nivek_device_token = saved_token
-	s.nivek_relay_url = saved_url
-	RS.rebind_redemption_source()
-	var restored: bool = not relay.is_enabled() and RS.redemption_source() == tw and bound_to.call(tw)
-	var runs_fb: int = runs[0]
-	_eventsub(TYPE, _reward_body(PROBE))
-	var fallback: bool = await _until(func(): return runs[0] == runs_fb + 1, 2.0)
-	await _physics_frames(2)
-	var counts3: Array = _redeem_counts(PROBE)
-	fallback = fallback and counts3[0] == counts_e[0] + 1 and counts3[1] == counts_e[1] + 1
-
-	# --- d) no names registered by the relay (it is not the source now) ---
+	# --- d) no names registered by the relay ---
 	var names_ok: bool = true
 	if is_instance_valid(RS.diagnostics):
 		var names0: PackedStringArray = RS.diagnostics.collect_names()
@@ -3988,76 +2985,62 @@ func _test_relay_redemption() -> void:
 			"reward_title": PROBE, "reward_cost": 1})
 		await _physics_frames(2)
 		var names1: PackedStringArray = RS.diagnostics.collect_names()
-		names_ok = got.size() == 1 and runs[0] == runs_fb + 1 and names1.size() == names0.size() \
+		names_ok = got.size() == 1 and names1.size() == names0.size() \
 			and not names1.has(STRANGER) and not names1.has("RsoSmokeStranger")
 
 	relay.channel_points_redeemed.disconnect(grab)
 	c.reward_effects._entries.erase(PROBE)
 	relay._ready_seen = saved_ready
 	relay._newest_ts = -1.0
-	var ok: bool = off_ok and on_ok and fields_ok and same_as_twitch and counted_once and no_double and cursor_b \
-		and ran_c and empty_ok and typed_ok and counted_c and cursor_c and e_ok and f_ok and restored and fallback \
-		and names_ok
+	var ok: bool = bound and fields_ok and same_as_twitch and counted_once and ran_once and cursor_b \
+		and ran_c and empty_ok and typed_ok and counted_c and cursor_c and e_ok and f_ok and names_ok
 	_report("relay_redemption", ok,
-		"source_off=twitcher:%s source_on=relay+rebound:%s fields=%s same_as_twitch=%s counted_once=%s no_double_fire=%s cursor=%s/%s missing_fields_safe=%s typed=%s counted_c=%s replay_skipped(cursor=%s/%s/%s skipped=%s counted_once=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id_runs=%s summary_saved=%s summary_old=%s) restored=%s twitch_fallback=%s no_names=%s runs=%d" % [
-		off_ok, on_ok, fields_ok, same_as_twitch, counted_once, no_double, cursor_b, cursor_c, empty_ok, typed_ok,
+		"bound=%s fields=%s same_as_twitch=%s counted_once=%s ran_once=%s cursor=%s/%s missing_fields_safe=%s typed=%s counted_c=%s replay_skipped(cursor=%s/%s/%s skipped=%s counted_once=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id_runs=%s summary_saved=%s summary_old=%s) no_names=%s runs=%d" % [
+		bound, fields_ok, same_as_twitch, counted_once, ran_once, cursor_b, cursor_c, empty_ok, typed_ok,
 		counted_c, cursor_replay, cursor_flagged, cursor_stale, skipped_ok, counted_e, reason_ok,
 		dup_ok, ledger_ok, restart_ok, old_ledger_ok, no_id_ok, summary_saved, summary_old,
-		restored, fallback, names_ok, runs[0]])
+		names_ok, runs[0]])
 
 
-## Follows through the nivek relay (#80, next step after redemptions), after
+## Follows through the nivek relay (#80), after
 ## Start (subs, gift batches, resubs and raids: _test_relay_sub_raid). Counts
 ## RSCustom.follow_alerted (follows that went on to their alert) and the smoke
 ## user's RSSummaryMng sub / raid counts; alerts and names are off so nothing
 ## renders. Dummy device token and relay url, no socket (_follow_test_setup).
-## a) RS.follow_source(): twitcher with no device token; RSCustom is bound to
-##    RS.followed only and the router to both sources' followed, and subs and
-##    raids to RSMain's sub / raid router (_follow_router_wired). With the
-##    relay configured and a ready frame confirming every type: the relay, with
-##    no rebind and no socket.
+## a) RSCustom is bound to the relay's followed, subs and raids go through
+##    RSMain's filter (_relay_consumers_bound).
 ## b) A follow frame in nivek's exact FollowPayload shape gives RSTwitchEventData
-##    equal field for field to what RSTwitcher builds from the Twitch body, with
-##    the relay ids set; alerted once.
-## c) Twitcher's copy of the same follow while the relay owns follows: paired
-##    with the relay's copy and dropped (follow_cross_dupes), not alerted again.
-## d) With every type confirmed, relay subscribe / raid frames are counted once
-##    and Twitcher's copies of the same sub and raid are dropped by the router
-##    (sub_raid_cross_dupes); sub_gift / resub are emitted by the relay but
-##    alert and count nothing; the cursor advances; no follow is emitted.
-## e) A replayed follow (backlog before "ready") is dropped by the router
-##    (Twitcher owned follows then); flagged replay and stale (> 60 s older than
-##    the newest relay event) ones show no alert (follow_skipped + 2; also
-##    RSCustom.follow_stale_reason directly, a direct-Twitch event is never
-##    refused); the cursor advances (memory and file).
-## f) Dedupe on relay_event_id: the ids from b) and e) again show nothing
+##    equal field for field to the one from Twitch's EventSub body, with the
+##    relay ids set; alerted once.
+## c) Relay subscribe / raid frames are counted once; sub_gift / resub are
+##    emitted by the relay but alert and count nothing; the cursor advances; no
+##    follow is emitted.
+## d) Replayed (backlog before "ready"), flagged replay and stale (> 60 s older
+##    than the newest relay event) follows show no alert (follow_skipped + 3;
+##    also RSCustom.follow_stale_reason directly, one without relay times is
+##    never refused); the cursor advances (memory and file).
+## e) Dedupe on relay_event_id: the ids from b) and d) again show nothing
 ##    (follow_duplicates). The ids are in the paid ledger ("seen"/"follow"); a
 ##    fresh RSCustom on a copy skips them; a ledger without "follow" loads with
-##    none. An empty id (direct-Twitch path) is never a duplicate.
-## g) Malformed: a non-object payload or a nameless follow is dropped
+##    none. An empty id is never a duplicate.
+## f) Malformed: a non-object payload or a nameless follow is dropped
 ##    (follow_invalid, nothing emitted); wrongly typed fields with a name read
 ##    safe defaults; every frame advances the cursor.
-## h) Relay off again: back on twitcher, a Twitch follow is alerted (fallback)
-##    and a relay follow is dropped.
 func _test_relay_follow() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
-	var tw: RSTwitcher = RS.twitcher
 	var c: RSCustom = RS.custom
-	var off_ok: bool = not relay.is_enabled() and RS.follow_source() == tw and _follow_router_wired()
 	var saved := _follow_test_setup()
 	var got: Array[RSTwitchEventData] = []
 	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
 	relay.followed.connect(grab)
 
-	# --- a) relay on, every type confirmed ---
-	var saved_ws: Variant = relay._ws
+	# --- a) bound ---
 	_relay_ready(SMOKE_ALL_SUB_TYPES)
 	relay._newest_ts = -1.0
-	var on_ok: bool = relay.is_enabled() and RS.follow_source() == relay and _follow_router_wired() \
-		and relay._ws == saved_ws
+	var bound: bool = _relay_consumers_bound()
 
-	# --- b) nivek's exact shape, parity with Twitcher ---
+	# --- b) nivek's exact shape, parity with Twitch's body ---
 	var now_t := _slots_time(0)
 	var uid := str(SMOKE_USER_ID)
 	var follow_p := _follow_body("2026-12-19T11:59:58Z")
@@ -4080,17 +3063,10 @@ func _test_relay_follow() -> void:
 		and got[0].user_id == SMOKE_USER_ID
 	var b_ok: bool = parity_bad.is_empty() and b_fields and c.follow_alerted == alerted0 + 1 and relay._last_seq == seq_f
 
-	# --- c) Twitcher's copy of the same follow while the relay owns follows ---
-	var tdup0: int = RS.follow_cross_dupes["twitch"]
-	_eventsub("channel.follow", follow_p)
-	await _physics_frames(2)
-	var no_double: bool = c.follow_alerted == alerted0 + 1 and RS.follow_cross_dupes["twitch"] == tdup0 + 1
-
-	# --- d) subs, gift batches, resubs and raids through the relay ---
+	# --- c) subs, gift batches, resubs and raids through the relay ---
 	got.clear()
 	RS.clear_sub_raid_dedupe()
 	var counts_d0: Array = _sub_raid_counts()
-	var tw_dupes0: int = RS.sub_raid_cross_dupes["twitch"]
 	var alerted_d0: int = c.follow_alerted
 	var sub_p := {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "tier": "1000", "is_gift": true}
 	var raid_p := {"from_broadcaster_user_id": uid, "from_broadcaster_user_login": SMOKE_USER,
@@ -4102,28 +3078,20 @@ func _test_relay_follow() -> void:
 		"message": "two years!", "cumulative_months": 24}, now_t, "smoke-relay-resub")
 	var seq_d := _relay_frame("raid", raid_p, now_t, "smoke-relay-raid")
 	await _physics_frames(2)
-	var no_signals: bool = relay.has_signal("subscribed") and relay.has_signal("raided") \
+	var has_signals: bool = relay.has_signal("subscribed") and relay.has_signal("raided") \
 		and relay.has_signal("sub_gifted") and relay.has_signal("resubscribed")
-	var relay_skipped: bool = got.is_empty() and c.follow_alerted == alerted_d0 \
+	var relay_counted: bool = got.is_empty() and c.follow_alerted == alerted_d0 \
 		and _sub_raid_counts() == [counts_d0[0] + 1, counts_d0[1] + 1] and relay._last_seq == seq_d \
 		and _slots_cursor_file() == str(seq_d)
-	_eventsub("channel.subscribe", sub_p)
-	_eventsub("channel.raid", raid_p)
-	await _physics_frames(2)
-	var twitch_counts: bool = _sub_raid_counts() == [counts_d0[0] + 1, counts_d0[1] + 1] \
-		and RS.sub_raid_cross_dupes["twitch"] == tw_dupes0 + 2
 	RS.clear_sub_raid_dedupe()
-	var d_ok: bool = no_signals and relay_skipped and twitch_counts
+	var c_ok: bool = has_signals and relay_counted
 
-	# --- e) replayed / flagged / stale ---
-	RS.clear_follow_dedupe()
+	# --- d) replayed / flagged / stale ---
 	var skipped0: int = c.follow_skipped
 	var alerted_e0: int = c.follow_alerted
-	var relay_dropped0: int = RS.follow_dropped["relay"]
 	relay._ready_seen = false
 	var seq_replay := _relay_frame("follow", _follow_body("2026-12-19T11:59:40Z"), now_t, "smoke-follow-replay")
 	var cursor_replay: bool = relay._last_seq == seq_replay and _slots_cursor_file() == str(seq_replay)
-	var replay_dropped: bool = RS.follow_dropped["relay"] == relay_dropped0 + 1
 	relay._ready_seen = true
 	var flagged := _follow_body("2026-12-19T11:59:41Z")
 	flagged["backfill"] = true
@@ -4133,7 +3101,7 @@ func _test_relay_follow() -> void:
 	await _physics_frames(2)
 	var cursor_e: bool = cursor_replay and relay._last_seq == seq_stale and _slots_cursor_file() == str(seq_stale) \
 		and seq_flagged < seq_stale
-	var skipped_ok: bool = replay_dropped and c.follow_skipped == skipped0 + 2 and c.follow_alerted == alerted_e0
+	var skipped_ok: bool = c.follow_skipped == skipped0 + 3 and c.follow_alerted == alerted_e0
 	var live_ref := RSTwitchEventData.create_from_event_body("channel.follow", follow_p)
 	var replay_ref := RSTwitchEventData.create_from_event_body("channel.follow", follow_p)
 	replay_ref.relay_replay = true
@@ -4147,10 +3115,9 @@ func _test_relay_follow() -> void:
 		and RSCustom.follow_stale_reason(replay_ref) != "" \
 		and RSCustom.follow_stale_reason(old_ref) != "" \
 		and RSCustom.follow_stale_reason(near_ref) == ""
-	var e_ok: bool = cursor_e and skipped_ok and reason_ok
+	var d_ok: bool = cursor_e and skipped_ok and reason_ok
 
-	# --- f) dedupe on relay_event_id, persisted ---
-	RS.clear_follow_dedupe()
+	# --- e) dedupe on relay_event_id, persisted ---
 	relay._newest_ts = -1.0
 	var cdup0: int = c.follow_duplicates
 	var alerted_f0: int = c.follow_alerted
@@ -4158,13 +3125,11 @@ func _test_relay_follow() -> void:
 	_relay_frame("follow", flagged, now_t, "smoke-follow-flagged")
 	var seq_dup := _relay_frame("follow", _follow_body("2026-12-19T11:59:42Z"), now_t, "smoke-follow-stale")
 	await _physics_frames(2)
-	# The pre-ready replay from e) was dropped by the router, so its id was
-	# never recorded.
 	var dup_ok: bool = c.follow_alerted == alerted_f0 and c.follow_duplicates == cdup0 + 3 and relay._last_seq == seq_dup
 	var on_disk: Dictionary = RSPaidLedger.read_file(c.paid_ledger_path, c.paid_ledger_tmp_path)
 	var follow_ids: Array = on_disk["seen"]["follow"]
 	var ledger_ok: bool = follow_ids.has("follow:smoke-follow-1") and follow_ids.has("follow:smoke-follow-stale") \
-		and not follow_ids.has("follow:smoke-follow-replay")
+		and follow_ids.has("follow:smoke-follow-replay")
 	const COPY_P := "user://smoke_follow_ledger.json"
 	const COPY_TMP := "user://smoke_follow_ledger.json.tmp"
 	_remove_test_file(COPY_P)
@@ -4192,11 +3157,10 @@ func _test_relay_follow() -> void:
 	c.on_followed(RSTwitchEventData.create_from_event_body("channel.follow", follow_p))
 	c.on_followed(RSTwitchEventData.create_from_event_body("channel.follow", follow_p))
 	var no_id_ok: bool = c.follow_alerted == no_id_alerted0 + 2 and c.follow_duplicates == cdup0 + 3
-	var f_ok: bool = dup_ok and ledger_ok and restart_ok and old_ledger_ok and no_id_ok
+	var e_ok: bool = dup_ok and ledger_ok and restart_ok and old_ledger_ok and no_id_ok
 
-	# --- g) malformed payloads ---
+	# --- f) malformed payloads ---
 	got.clear()
-	RS.clear_follow_dedupe()
 	var invalid0: int = relay.follow_invalid
 	var alerted_g0: int = c.follow_alerted
 	var bad_payloads: Array = ["text", [1, 2], null, {"user_id": uid, "followed_at": now_t},
@@ -4220,32 +3184,18 @@ func _test_relay_follow() -> void:
 		and RSNivekRelay.follow_event_body({"user_login": "x"})["followed_at"] == "" \
 		and RSNivekRelay.follow_event_body({"user_name": "X", "user_id": "12"})["user_id"] == "12" \
 		and RSNivekRelay.follow_event_body("x").is_empty()
-	var g_ok: bool = invalid_ok and typed_ok and body_ok and relay._last_seq == seq_typed \
+	var f_ok: bool = invalid_ok and typed_ok and body_ok and relay._last_seq == seq_typed \
 		and c.follow_alerted == alerted_g0 + 2
-
-	# --- h) relay off again: back on twitcher ---
-	RS.clear_follow_dedupe()
-	var s: RSSettings = RS.settings
-	s.nivek_device_token = saved["token"]
-	s.nivek_relay_url = saved["url"]
-	var restored: bool = not relay.is_enabled() and RS.follow_source() == tw and _follow_router_wired()
-	var alerted_h0: int = c.follow_alerted
-	_eventsub("channel.follow", _follow_body("2026-12-19T11:59:59Z"))
-	await _physics_frames(2)
-	var fallback: bool = c.follow_alerted == alerted_h0 + 1
-	var relay_dropped_h: int = RS.follow_dropped["relay"]
-	_relay_frame("follow", _follow_body("2026-12-19T12:00:01Z"), _slots_time(0), "smoke-follow-after-off")
-	await _physics_frames(1)
-	fallback = fallback and c.follow_alerted == alerted_h0 + 1 and RS.follow_dropped["relay"] == relay_dropped_h + 1
 
 	relay.followed.disconnect(grab)
 	_follow_test_restore(saved)
-	var ok: bool = off_ok and on_ok and b_ok and no_double and d_ok and e_ok and f_ok and g_ok and restored and fallback
+	var ok: bool = bound and b_ok and c_ok and d_ok and e_ok and f_ok
 	_report("relay_follow", ok,
-		"source_off=twitcher:%s source_on=relay:%s parity=%s(%s) fields=%s no_double_fire=%s subs_raids(relay_signals=%s relay_counted=%s twitch_copy_dropped=%s) replay_skipped(cursor=%s skipped=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id=%s) malformed(invalid=%s typed=%s body=%s) restored=%s twitch_fallback=%s" % [
-		off_ok, on_ok, parity_bad.is_empty(), ",".join(parity_bad), b_fields, no_double,
-		no_signals, relay_skipped, twitch_counts, cursor_e, skipped_ok, reason_ok,
-		dup_ok, ledger_ok, restart_ok, old_ledger_ok, no_id_ok, invalid_ok, typed_ok, body_ok, restored, fallback])
+		"bound=%s parity=%s(%s) fields=%s subs_raids(signals=%s counted=%s) replay_skipped(cursor=%s skipped=%s reason=%s) dedupe(dup=%s ledger=%s restart=%s old_ledger=%s no_id=%s) malformed(invalid=%s typed=%s body=%s)" % [
+		bound, parity_bad.is_empty(), ",".join(parity_bad), b_fields,
+		has_signals, relay_counted, cursor_e, skipped_ok, reason_ok,
+		dup_ok, ledger_ok, restart_ok, old_ledger_ok, no_id_ok, invalid_ok, typed_ok, body_ok])
+
 
 
 ## The smoke user's follow as a Twitch EventSub body (the relay frames use the
@@ -4255,7 +3205,7 @@ func _follow_body(followed_at: String) -> Dictionary:
 
 
 ## Alerts and names off, a dummy device token and relay url (the relay counts
-## as configured; no socket is opened), a fresh follow dedupe window. Returns
+## as configured; no socket is opened), no remembered sub / raid ids. Returns
 ## what _follow_test_restore puts back.
 func _follow_test_setup() -> Dictionary:
 	var s: RSSettings = RS.settings
@@ -4263,16 +3213,14 @@ func _follow_test_setup() -> Dictionary:
 		"token": s.nivek_device_token, "url": s.nivek_relay_url, "relay": _goal_relay_save()}
 	s.names_on_screen_enabled = false
 	s.event_alerts_enabled = false
-	s.nivek_device_token = SMOKE_ZERO_DEVICE_TOKEN
+	s.nivek_device_token = SMOKE_DEVICE_TOKEN
 	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
-	RS.clear_follow_dedupe()
 	RS.clear_sub_raid_dedupe()
 	return saved
 
 
 func _follow_test_restore(saved: Dictionary) -> void:
 	var s: RSSettings = RS.settings
-	RS.clear_follow_dedupe()
 	RS.clear_sub_raid_dedupe()
 	_goal_relay_restore(saved["relay"])
 	RS.nivek_relay._newest_ts = -1.0
@@ -4280,8 +3228,6 @@ func _follow_test_restore(saved: Dictionary) -> void:
 	s.nivek_relay_url = saved["url"]
 	s.names_on_screen_enabled = saved["names"]
 	s.event_alerts_enabled = saved["alerts"]
-	RS._sync_follow_owner()
-	RS._sync_sub_raid_owners()
 
 
 ## A relay reconnect offline: what _on_open resets, then a ready frame with
@@ -4305,203 +3251,59 @@ func _relay_subscriptions(types: Variant) -> void:
 	RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
 
 
-## True when RSMain's follow router listens to both sources' followed and to
-## the relay's ownership signals, RSCustom is bound to RS.followed only (never
-## to RSTwitcher.followed or RSNivekRelay.followed directly), and subs and
-## raids (alerts and summary counts) are bound to RSMain's sub / raid router,
-## which listens to both sources (_sub_raid_router_wired).
-func _follow_router_wired() -> bool:
-	var tw: RSTwitcher = RS.twitcher
-	var relay: RSNivekRelay = RS.nivek_relay
-	var c: RSCustom = RS.custom
-	var mng: RSSummaryMng = RS.summary_mng
-	return tw.followed.is_connected(RS._on_twitch_followed) and relay.followed.is_connected(RS._on_relay_followed) \
-		and relay.status_changed.is_connected(RS._sync_follow_owner) \
-		and relay.enabled_subscription_types_changed.is_connected(RS._on_relay_subscription_types_changed) \
-		and RS.followed.is_connected(c.on_followed) and not tw.followed.is_connected(c.on_followed) \
-		and not relay.followed.is_connected(c.on_followed) \
-		and RS.subscribed.is_connected(c.on_subscribed) and RS.raided.is_connected(c.on_raided) \
-		and RS.subscribed.is_connected(mng._on_subscribed) and RS.raided.is_connected(mng._on_raided) \
-		and _sub_raid_router_wired()
-
-
-## True when RSMain's sub / raid router listens to all four signals on both
-## sources and to the relay's ownership signals, and no consumer is bound to a
-## source directly (only to RS.subscribed / RS.raided).
-func _sub_raid_router_wired() -> bool:
-	var tw: RSTwitcher = RS.twitcher
+## True when every consumer listens to the relay after Start: RSCustom directly
+## for follows, cheers and redemptions, RSCustom and RSSummaryMng for subs and
+## raids through RSMain's filter (RS.subscribed / RS.raided), never directly.
+func _relay_consumers_bound() -> bool:
 	var relay: RSNivekRelay = RS.nivek_relay
 	var c: RSCustom = RS.custom
 	var mng: RSSummaryMng = RS.summary_mng
 	for sig: StringName in RSNivekRelay.SUB_RAID_SIGNALS.values():
-		if not tw.is_connected(sig, RS._on_twitch_sub_raid) or not relay.is_connected(sig, RS._on_relay_sub_raid):
+		if not relay.is_connected(sig, RS._on_relay_sub_raid):
 			return false
-	return relay.status_changed.is_connected(RS._sync_sub_raid_owners) \
-		and relay.enabled_subscription_types_changed.is_connected(RS._on_relay_types_changed_sub_raid) \
-		and not tw.subscribed.is_connected(c.on_subscribed) and not tw.raided.is_connected(c.on_raided) \
+	return relay.followed.is_connected(c.on_followed) and relay.cheered.is_connected(c.on_cheered) \
+		and relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
+		and RS.subscribed.is_connected(c.on_subscribed) and RS.raided.is_connected(c.on_raided) \
+		and RS.subscribed.is_connected(mng._on_subscribed) and RS.raided.is_connected(mng._on_raided) \
 		and not relay.subscribed.is_connected(c.on_subscribed) and not relay.raided.is_connected(c.on_raided) \
-		and not tw.subscribed.is_connected(mng._on_subscribed) and not relay.raided.is_connected(mng._on_raided)
+		and not relay.subscribed.is_connected(mng._on_subscribed) and not relay.raided.is_connected(mng._on_raided)
 
 
-## Sends the smoke user's follow from both sources (a live relay frame with a
-## fresh id, then the same Twitch EventSub event) in a fresh dedupe window and
-## returns "" when follow_source() was `want` ("relay" / "twitch") and the
-## follow was alerted exactly once, passed on from `want`; else what went wrong.
-func _follow_send_both(tag: String, want: String) -> String:
-	var relay: RSNivekRelay = RS.nivek_relay
-	var c: RSCustom = RS.custom
-	var other := "twitch" if want == "relay" else "relay"
-	var want_src: Object = RS.twitcher
-	if want == "relay":
-		want_src = relay
-	var src_ok: bool = RS.follow_source() == want_src
-	var alerted0: int = c.follow_alerted
-	var routed0: int = RS.follow_routed[want]
-	var routed_other0: int = RS.follow_routed[other]
-	RS.clear_follow_dedupe()
-	relay._newest_ts = -1.0
-	var body := _follow_body("2026-12-19T11:59:58Z")
-	_relay_frame("follow", body, _slots_time(0), "smoke-%s" % tag)
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	var once: bool = c.follow_alerted == alerted0 + 1 and RS.follow_routed[want] == routed0 + 1 \
-		and RS.follow_routed[other] == routed_other0
-	if src_ok and once:
-		return ""
-	return "%s(want=%s src=%s once=%s)" % [tag, want, src_ok, once]
-
-
-## Relay / Twitcher ownership of follows (nivek PR #315), after Start, with a
-## dummy device token and relay url (no socket). Each scenario simulates a
-## reconnect plus a ready frame (_relay_ready), then sends the follow from
-## BOTH sources and checks it is alerted once, from the expected owner
-## (RS.follow_source(), RS.follow_routed):
-## - all: every type confirmed -> relay. A sub and a raid sent from both
-##   sources are counted once (the relay's copy).
-## - follow_only: only channel.follow -> relay.
-## - no_follow: every type but channel.follow (nivek got a 403 on it) ->
-##   Twitcher.
-## - absent: no enabled_subscription_types (older nivek, dbbad0e) -> Twitcher;
-##   an empty list, a string, or junk entries likewise.
-## - lifecycle: before ready (reset), after the socket closes (_on_closed) and
-##   with the relay unconfigured -> Twitcher; the parsed set is cleared on
-##   close and reconnect, and enabled_subscription_types() reports it sorted.
-func _test_relay_follow_gating() -> void:
-	_begin()
-	var relay: RSNivekRelay = RS.nivek_relay
-	var tw: RSTwitcher = RS.twitcher
-	var saved := _follow_test_setup()
-	var wired: bool = _follow_router_wired()
-	var bad: Array[String] = []
-	var note := func(r: String) -> void:
-		if not r.is_empty():
-			bad.append(r)
-
-	# --- all types confirmed; subs and raids from the relay, once ---
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	note.call(await _follow_send_both("gate-all", "relay"))
-	var uid := str(SMOKE_USER_ID)
-	var sub_p := {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "tier": "1000", "is_gift": false}
-	var raid_p := {"from_broadcaster_user_id": uid, "from_broadcaster_user_login": SMOKE_USER,
-		"from_broadcaster_user_name": "RsoSmokeUser", "viewers": 3}
-	var counts0: Array = _sub_raid_counts()
-	var relay_routed0: int = RS.sub_raid_routed["relay"]
-	RS.clear_sub_raid_dedupe()
-	_relay_frame("subscribe", sub_p, _slots_time(0), "smoke-gate-sub")
-	_relay_frame("raid", raid_p, _slots_time(0), "smoke-gate-raid")
-	_eventsub("channel.subscribe", sub_p)
-	_eventsub("channel.raid", raid_p)
-	await _physics_frames(2)
-	var subs_raids_ok: bool = RS.sub_raid_routed["relay"] == relay_routed0 + 2 \
-		and _sub_raid_counts() == [counts0[0] + 1, counts0[1] + 1]
-	RS.clear_sub_raid_dedupe()
-	var all_ok: bool = bad.is_empty() and subs_raids_ok
-
-	# --- only channel.follow ---
-	_relay_ready(["channel.follow"])
-	note.call(await _follow_send_both("gate-follow-only", "relay"))
-	var follow_only_ok: bool = bad.is_empty()
-
-	# --- every type but channel.follow ---
-	var no_follow: Array = SMOKE_ALL_SUB_TYPES.duplicate()
-	no_follow.erase("channel.follow")
-	_relay_ready(no_follow)
-	note.call(await _follow_send_both("gate-no-follow", "twitch"))
-	var no_follow_ok: bool = bad.is_empty() and not relay.handles_follows()
-
-	# --- field absent (older nivek), empty, wrong type, junk ---
-	_relay_ready(null)
-	note.call(await _follow_send_both("gate-absent", "twitch"))
-	var junk_ok := true
-	for junk: Variant in [[], "channel.follow", {"channel.follow": true}, [1, null, " ", ["channel.follow"]]]:
-		_relay_ready(junk)
-		if RS.follow_source() != tw:
-			junk_ok = false
-	var parsed: Dictionary = RSNivekRelay.parse_enabled_subscription_types(
-		{"enabled_subscription_types": [" channel.raid ", 7, "", "channel.follow"]})
-	junk_ok = junk_ok and parsed.size() == 2 and parsed.has("channel.raid") and parsed.has("channel.follow") \
-		and RSNivekRelay.parse_enabled_subscription_types({}).is_empty() \
-		and RSNivekRelay.parse_enabled_subscription_types({"enabled_subscription_types": null}).is_empty()
-	var absent_ok: bool = bad.is_empty() and junk_ok
-
-	# --- lifecycle: helpers, close, reconnect before ready, unconfigured ---
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	var types_ok: bool = relay.enabled_subscription_types().size() == SMOKE_ALL_SUB_TYPES.size() \
-		and relay.enabled_subscription_types()[0] == "channel.channel_points_custom_reward_redemption.add" \
-		and relay.handles_follows()
-	relay._on_closed()
-	var closed_ok: bool = relay.enabled_subscription_types().is_empty() and not relay.handles_follows()
-	note.call(await _follow_send_both("gate-closed", "twitch"))
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	relay._reset_connection_state()
-	var reconnect_ok: bool = relay.enabled_subscription_types().is_empty() and not relay.is_ready()
-	note.call(await _follow_send_both("gate-before-ready", "twitch"))
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	var s: RSSettings = RS.settings
-	s.nivek_device_token = saved["token"]
-	s.nivek_relay_url = saved["url"]
-	var unconfigured_ok: bool = relay.is_enabled() or RS.follow_source() == tw
-	var lifecycle_ok: bool = bad.is_empty() and types_ok and closed_ok and reconnect_ok and unconfigured_ok
-
-	_follow_test_restore(saved)
-	var ok: bool = wired and all_ok and follow_only_ok and no_follow_ok and absent_ok and lifecycle_ok
-	_report("relay_follow_gating", ok,
-		"router_wired=%s all=relay:%s(subs_raids_relay_once=%s) follow_only=relay:%s no_follow=twitch:%s absent=twitch:%s(junk=%s) lifecycle=%s(types=%s closed=%s reconnect=%s unconfigured=%s) bad=[%s]" % [
-		wired, all_ok, subs_raids_ok, follow_only_ok, no_follow_ok, absent_ok, junk_ok, lifecycle_ok,
-		types_ok, closed_ok, reconnect_ok, unconfigured_ok, ",".join(bad)])
-
-
-## Live `subscriptions` frames (nivek PR #315): nivek pushes its complete
-## enabled set (enabled_subscription_types, the same field as the ready frame)
-## whenever it changes mid-stream. Dummy token and relay url, no socket; the
-## relay starts ready with every type.
-## - revoke: a frame without channel.follow -> follows fall back to Twitcher at
-##   once (the next follow, sent from both sources, is alerted once from
-##   Twitcher); enabled_subscription_types_changed fires once with the new set.
-## - enable: a frame with every type again -> follows back on the relay.
-## - untouched: neither frame moves the seq, the cursor (memory and file),
-##   _conn_seq, _newest_ts or ready; subscriptions_updates counts them.
+## relay_subscriptions_frame: which EventSub types nivek delivers, from the ready
+## frame and from live `subscriptions` frames (its complete set whenever it
+## changes). Informational for the overlay; dummy token and relay url, no socket.
+## - parse: junk entries are dropped, a missing / null / wrongly typed field is
+##   an empty set, the list is sorted.
+## - revoke / enable: a live frame replaces the set and
+##   enabled_subscription_types_changed fires once with it.
+## - untouched: no frame moves the seq, the cursor (memory and file), _conn_seq,
+##   _newest_ts or ready; subscriptions_updates counts them.
 ## - same set again: applied (counted) but no changed signal.
-## - invalid: no field / a string -> ignored (subscriptions_invalid), the set
-##   kept.
-## - before ready: a frame on a fresh connection is stored but the relay owns
-##   follows only once ready; a ready frame without the field keeps that set,
-##   one with the field replaces it.
+## - invalid: no field / a string -> ignored (subscriptions_invalid), set kept.
+## - before ready: a frame on a fresh connection is stored, but
+##   handles_subscription says no until ready; a ready frame without the field
+##   keeps that set, one with the field replaces it; a close clears it.
 func _test_relay_subscriptions_frame() -> void:
 	_begin()
+	const FOLLOW := "channel.follow"
 	var relay: RSNivekRelay = RS.nivek_relay
-	var tw: RSTwitcher = RS.twitcher
 	var saved := _follow_test_setup()
 	var changes: Array = []
 	var on_change := func(types: PackedStringArray) -> void: changes.append(types)
 	relay.enabled_subscription_types_changed.connect(on_change)
 
+	# --- parse ---
+	var parsed: Dictionary = RSNivekRelay.parse_enabled_subscription_types(
+		{"enabled_subscription_types": [" channel.raid ", 7, "", FOLLOW]})
+	var parse_ok: bool = parsed.size() == 2 and parsed.has("channel.raid") and parsed.has(FOLLOW)
+	for junk: Dictionary in [{}, {"enabled_subscription_types": null}, {"enabled_subscription_types": FOLLOW},
+			{"enabled_subscription_types": {FOLLOW: true}}]:
+		parse_ok = parse_ok and RSNivekRelay.parse_enabled_subscription_types(junk).is_empty()
+
 	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	var bad: Array[String] = []
-	var note := func(r: String) -> void:
-		if not r.is_empty():
-			bad.append(r)
-	note.call(await _follow_send_both("subsframe-start", "relay"))
+	parse_ok = parse_ok and relay.enabled_subscription_types().size() == SMOKE_ALL_SUB_TYPES.size() \
+		and relay.enabled_subscription_types()[0] == "channel.channel_points_custom_reward_redemption.add" \
+		and relay.handles_subscription(FOLLOW)
 	# State a `subscriptions` frame must never touch.
 	var snap := func() -> Array:
 		return [relay._last_seq, _slots_cursor_file(), relay._conn_seq, relay._newest_ts, relay._ready_seen,
@@ -4510,476 +3312,52 @@ func _test_relay_subscriptions_frame() -> void:
 	var upd0: int = relay.subscriptions_updates
 	changes.clear()
 
-	# --- revoke channel.follow ---
+	# --- revoke, enable, the same set again ---
 	var revoked: Array = SMOKE_ALL_SUB_TYPES.duplicate()
-	revoked.erase("channel.follow")
+	revoked.erase(FOLLOW)
 	_relay_subscriptions(revoked)
 	var first_change := PackedStringArray()
 	if changes.size() == 1:
 		first_change = changes[0]
-	var revoke_state: bool = snap.call() == before and relay.subscriptions_updates == upd0 + 1 \
-		and not relay.handles_follows() and changes.size() == 1 and first_change.size() == revoked.size() \
-		and not first_change.has("channel.follow")
-	note.call(await _follow_send_both("subsframe-revoke", "twitch"))
-	var revoke_ok: bool = revoke_state and bad.is_empty()
-
-	# --- enable everything again ---
-	before = snap.call()
+	var revoke_ok: bool = relay.subscriptions_updates == upd0 + 1 and not relay.handles_subscription(FOLLOW) \
+		and first_change.size() == revoked.size() and not first_change.has(FOLLOW)
 	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
-	var enable_state: bool = snap.call() == before and relay.subscriptions_updates == upd0 + 2 \
-		and changes.size() == 2 and relay.handles_follows()
-	note.call(await _follow_send_both("subsframe-enable", "relay"))
-	var enable_ok: bool = enable_state and bad.is_empty()
-
-	# --- the same set again: applied, no change signal ---
+	var enable_ok: bool = relay.subscriptions_updates == upd0 + 2 and changes.size() == 2 \
+		and relay.handles_subscription(FOLLOW)
 	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
 	var same_ok: bool = relay.subscriptions_updates == upd0 + 3 and changes.size() == 2
 
 	# --- invalid frames: ignored, set kept ---
 	var inv0: int = relay.subscriptions_invalid
-	before = snap.call()
 	_relay_subscriptions(null)
-	_relay_subscriptions("channel.follow")
+	_relay_subscriptions(FOLLOW)
 	var invalid_ok: bool = relay.subscriptions_invalid == inv0 + 2 and relay.subscriptions_updates == upd0 + 3 \
-		and changes.size() == 2 and snap.call() == before \
-		and relay.enabled_subscription_types().size() == SMOKE_ALL_SUB_TYPES.size()
+		and changes.size() == 2 and relay.enabled_subscription_types().size() == SMOKE_ALL_SUB_TYPES.size()
+	var untouched: bool = snap.call() == before
 
-	# --- before ready: stored, ownership waits for ready ---
+	# --- before ready, and closed ---
 	relay._reset_connection_state()
 	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
 	var pre_ready: bool = relay._enabled_subscription_types_known and not relay.is_ready() \
-		and RS.follow_source() == tw
+		and not relay.handles_subscription(FOLLOW)
 	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
-	var ready_keeps: bool = relay.is_ready() and RS.follow_source() == relay
+	var ready_keeps: bool = relay.is_ready() and relay.handles_subscription(FOLLOW)
 	relay._on_message(JSON.stringify({"type": "ready", "enabled_subscription_types": ["channel.raid"]}).to_utf8_buffer())
-	var ready_replaces: bool = RS.follow_source() == tw
-	var before_ready_ok: bool = pre_ready and ready_keeps and ready_replaces
+	var ready_replaces: bool = not relay.handles_subscription(FOLLOW) and relay.handles_subscription("channel.raid")
+	relay._on_closed()
+	var closed_clears: bool = relay.enabled_subscription_types().is_empty() and not relay.handles_subscription("channel.raid")
 
 	relay.enabled_subscription_types_changed.disconnect(on_change)
 	_follow_test_restore(saved)
-	var ok: bool = revoke_ok and enable_ok and same_ok and invalid_ok and before_ready_ok
-	_report("relay_subscriptions_frame", ok,
-		"revoke=twitch_fallback:%s(state=%s) enable=relay:%s(state=%s) same_set=%s invalid=%s before_ready=%s(stored=%s ready_keeps=%s ready_replaces=%s) bad=[%s]" % [
-		revoke_ok, revoke_state, enable_ok, enable_state, same_ok, invalid_ok, before_ready_ok,
-		pre_ready, ready_keeps, ready_replaces, ",".join(bad)])
-
-
-## Cross-source dedupe and handover of follows around an ownership switch
-## (RSMain._route_follow, _sync_follow_owner, _hand_over_follows). Dummy token
-## and relay url, no socket; alerts and names off. Every follow passed on is
-## captured from RS.followed; each scenario must show the follow exactly once,
-## never lost, and never alert a relay copy RSCustom refuses (follow_skipped
-## unchanged).
-## - switch: Twitcher's copy before ready (shown), the relay's live copy after
-##   ready -> dropped (follow_cross_dupes relay +1).
-## - revoke: the relay's copy (shown), a `subscriptions` frame revokes
-##   channel.follow, Twitcher's copy -> dropped (follow_cross_dupes twitch +1).
-## - repeats: two follows by different users from the relay (owner), then
-##   Twitcher's copies of both -> 2 shown; two follows by one user (different
-##   followed_at) from Twitcher as owner -> 2 more shown.
-## - backlog_then_twitch_after_ready: the relay's replayed copy (pre-ready
-##   backlog, dropped), ready, Twitcher's copy (not the owner) -> shown as
-##   Twitcher's copy (follow_rescued twitch +1): the relay sends it only in its
-##   backlog and won't send it again.
-## - backlog_then_twitch_before_ready / twitch_then_backlog: Twitcher's copy as
-##   owner and the relay's replayed copy, either order -> shown once.
-## - closed: Twitcher's copy dropped while the relay owned follows, the relay
-##   closes -> Twitcher's copy shown at once (follow_handed_over twitch +1);
-##   the relay's replayed copy after the reconnect is dropped.
-## - revoked_never_sent: Twitcher's copy dropped while the relay owned follows,
-##   a revocation, the relay never sends its copy -> shown at once; enabling
-##   and revoking again doesn't show it twice; the relay's late copy dropped.
-## - no_signal: Twitcher's copy dropped, the relay resets without a signal, its
-##   replayed copy's arrival hands follows over first -> Twitcher's copy shown,
-##   the replayed one dropped.
-## - safety_net: as no_signal, with the handover pretended to have run -> the
-##   replayed relay copy pairs with Twitcher's undelivered copy, which is
-##   passed on instead (follow_rescued twitch +1).
-## - to_relay: the relay's live copy dropped while it lacked channel.follow, a
-##   `subscriptions` frame adds it -> the relay's copy shown
-##   (follow_handed_over relay +1); Twitcher's later copy dropped.
-## - owner_stale / owner_flagged: the relay owns follows, Twitcher's copy
-##   first (dropped), the relay's stale or flagged copy -> Twitcher's copy
-##   shown (follow_swapped +1).
-## - relay_first_stale / relay_first_flagged: the reverse order -> the relay's
-##   copy passed on and refused by RSCustom (no alert), Twitcher's later copy
-##   shown (follow_rescued twitch +1); exactly one alert, a further relay copy
-##   and the same envelope again never alert.
-## - owner_live: the relay's live copy shown, Twitcher's dropped.
-func _test_relay_follow_handover() -> void:
-	_begin()
-	var relay: RSNivekRelay = RS.nivek_relay
-	var tw: RSTwitcher = RS.twitcher
-	var c: RSCustom = RS.custom
-	var saved := _follow_test_setup()
-	var got: Array[RSTwitchEventData] = []
-	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
-	RS.followed.connect(grab)
-	var body := _follow_body("2026-12-19T11:59:58Z")
-	var bad: Array[String] = []
-	# Starts a scenario: fresh window, nothing captured; `ready_types` null
-	# leaves the relay reconnected but not ready (Twitcher owns follows).
-	var start := func(ready_types: Variant) -> void:
-		RS.clear_follow_dedupe()
-		if typeof(ready_types) == TYPE_NIL:
-			relay._reset_connection_state()
-		else:
-			_relay_ready(ready_types)
-		RS._sync_follow_owner()
-		relay._newest_ts = -1.0
-		got.clear()
-	# Records a failed scenario: `want` follows passed on (Twitcher's copies
-	# when `twitch_copies`: no relay id), no relay copy refused.
-	var check := func(tag: String, want: int, skipped0: int, twitch_copies: bool, extra: bool) -> void:
-		var copies_ok := true
-		if twitch_copies:
-			for d: RSTwitchEventData in got:
-				if not d.relay_event_id.is_empty():
-					copies_ok = false
-		if not (got.size() == want and c.follow_skipped == skipped0 and copies_ok and extra):
-			bad.append("%s(passed=%d want=%d skipped=%d twitch_copies=%s extra=%s)" % [
-				tag, got.size(), want, c.follow_skipped - skipped0, copies_ok, extra])
-
-	# --- switch: Twitcher before ready, the relay's copy after ready ---
-	start.call(null)
-	var skipped0: int = c.follow_skipped
-	var rdup0: int = RS.follow_cross_dupes["relay"]
-	_eventsub("channel.follow", body)
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	relay._newest_ts = -1.0
-	_relay_frame("follow", body, _slots_time(0), "smoke-ho-switch")
-	await _physics_frames(2)
-	check.call("switch", 1, skipped0, true, RS.follow_cross_dupes["relay"] == rdup0 + 1)
-
-	# --- revoke: the relay's copy first, Twitcher's after the revocation ---
-	start.call(SMOKE_ALL_SUB_TYPES)
-	skipped0 = c.follow_skipped
-	var tdup0: int = RS.follow_cross_dupes["twitch"]
-	_relay_frame("follow", body, _slots_time(0), "smoke-ho-revoke")
-	_relay_subscriptions(["channel.cheer"])
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	check.call("revoke", 1, skipped0, false, RS.follow_source() == tw and RS.follow_cross_dupes["twitch"] == tdup0 + 1)
-
-	# --- repeats: different follows never pair ---
-	var other := {"user_id": "990000077", "user_login": "rso_smoke_follower2", "user_name": "RsoSmokeFollower2",
-		"followed_at": "2026-12-19T11:59:59Z"}
-	start.call(SMOKE_ALL_SUB_TYPES)
-	skipped0 = c.follow_skipped
-	_relay_frame("follow", body, _slots_time(0), "smoke-ho-rep-a")
-	_relay_frame("follow", other, _slots_time(0), "smoke-ho-rep-b")
-	_eventsub("channel.follow", body)
-	_eventsub("channel.follow", other)
-	await _physics_frames(2)
-	check.call("repeats_relay", 2, skipped0, false, true)
-	start.call(["channel.cheer"])
-	_eventsub("channel.follow", body)
-	_eventsub("channel.follow", _follow_body("2026-12-19T12:00:05Z"))
-	await _physics_frames(2)
-	check.call("repeats_twitch", 2, skipped0, true, true)
-
-	# --- the relay's backlog copy, Twitcher's copy after ready ---
-	start.call(null)
-	skipped0 = c.follow_skipped
-	var rescued0: int = RS.follow_rescued["twitch"]
-	_relay_frame("follow", body, _slots_time(-3), "smoke-ho-backlog-after")
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	check.call("backlog_then_twitch_after_ready", 1, skipped0, true,
-		RS.follow_source() == relay and RS.follow_rescued["twitch"] == rescued0 + 1)
-
-	# --- the relay's backlog copy and Twitcher's copy before ready, both orders ---
-	for order: String in ["backlog_then_twitch_before_ready", "twitch_then_backlog"]:
-		start.call(null)
-		skipped0 = c.follow_skipped
-		if order == "twitch_then_backlog":
-			_eventsub("channel.follow", body)
-		_relay_frame("follow", body, _slots_time(-3), "smoke-ho-%s" % order)
-		if order == "backlog_then_twitch_before_ready":
-			_eventsub("channel.follow", body)
-		_relay_ready(SMOKE_ALL_SUB_TYPES)
-		await _physics_frames(2)
-		check.call(order, 1, skipped0, true, true)
-
-	# --- closed: Twitcher's copy handed over when the relay closes ---
-	start.call(SMOKE_ALL_SUB_TYPES)
-	skipped0 = c.follow_skipped
-	var handed0: int = RS.follow_handed_over["twitch"]
-	rdup0 = RS.follow_cross_dupes["relay"]
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	var closed_dropped: bool = got.is_empty()
-	relay._on_closed()
-	await _physics_frames(2)
-	var closed_now: bool = got.size() == 1 and RS.follow_handed_over["twitch"] == handed0 + 1
-	relay._reset_connection_state()
-	_relay_frame("follow", body, _slots_time(-3), "smoke-ho-closed-replayed")
-	await _physics_frames(2)
-	check.call("closed", 1, skipped0, true, closed_dropped and closed_now and RS.follow_cross_dupes["relay"] == rdup0 + 1)
-
-	# --- revoked_never_sent ---
-	start.call(SMOKE_ALL_SUB_TYPES)
-	skipped0 = c.follow_skipped
-	handed0 = RS.follow_handed_over["twitch"]
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	var rv_dropped: bool = got.is_empty()
-	_relay_subscriptions(["channel.raid"])
-	await _physics_frames(2)
-	var rv_now: bool = got.size() == 1 and RS.follow_handed_over["twitch"] == handed0 + 1
-	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
-	_relay_subscriptions(["channel.raid"])
-	await _physics_frames(2)
-	var rv_once: bool = got.size() == 1 and RS.follow_handed_over["twitch"] == handed0 + 1
-	relay._newest_ts = -1.0
-	_relay_frame("follow", body, _slots_time(0), "smoke-ho-revoked-late")
-	await _physics_frames(2)
-	check.call("revoked_never_sent", 1, skipped0, true, rv_dropped and rv_now and rv_once)
-
-	# --- no_signal: the replayed copy's arrival hands follows over first ---
-	start.call(SMOKE_ALL_SUB_TYPES)
-	skipped0 = c.follow_skipped
-	handed0 = RS.follow_handed_over["twitch"]
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	var ns_dropped: bool = got.is_empty()
-	relay._reset_connection_state()
-	_relay_frame("follow", body, _slots_time(-3), "smoke-ho-no-signal")
-	await _physics_frames(2)
-	check.call("no_signal", 1, skipped0, true, ns_dropped and RS.follow_handed_over["twitch"] == handed0 + 1)
-
-	# --- safety_net: handover skipped, the replayed copy rescues Twitcher's ---
-	start.call(SMOKE_ALL_SUB_TYPES)
-	skipped0 = c.follow_skipped
-	rescued0 = RS.follow_rescued["twitch"]
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	var sn_dropped: bool = got.is_empty()
-	relay._reset_connection_state()
-	RS._follow_owner_seen = "twitch" # pretend the handover already ran
-	_relay_frame("follow", body, _slots_time(-3), "smoke-ho-safety-net")
-	await _physics_frames(2)
-	check.call("safety_net", 1, skipped0, true, sn_dropped and RS.follow_rescued["twitch"] == rescued0 + 1)
-
-	# --- to_relay: the relay's dropped live copy handed over to it ---
-	start.call(["channel.raid"])
-	skipped0 = c.follow_skipped
-	var handed_r0: int = RS.follow_handed_over["relay"]
-	tdup0 = RS.follow_cross_dupes["twitch"]
-	_relay_frame("follow", body, _slots_time(0), "smoke-ho-to-relay")
-	await _physics_frames(2)
-	var tr_dropped: bool = got.is_empty()
-	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
-	await _physics_frames(2)
-	var tr_now: bool = got.size() == 1 and RS.follow_handed_over["relay"] == handed_r0 + 1 \
-		and got[0].relay_event_id == "smoke-ho-to-relay"
-	_eventsub("channel.follow", body)
-	await _physics_frames(2)
-	check.call("to_relay", 1, skipped0, false, tr_dropped and tr_now and RS.follow_cross_dupes["twitch"] == tdup0 + 1)
-
-	# --- owner_stale / owner_flagged: the relay owns follows, Twitcher's copy
-	# waits (dropped), the relay's copy is stale or flagged backfill -> Twitcher's
-	# copy alerted instead, carrying the relay envelope id; the same envelope
-	# again, or another relay copy of the follow, never alerts twice ---
-	for mode: String in ["owner_stale", "owner_flagged"]:
-		start.call(SMOKE_ALL_SUB_TYPES)
-		skipped0 = c.follow_skipped
-		var alerted0: int = c.follow_alerted
-		var swapped0: int = RS.follow_swapped
-		var dups0: int = c.follow_duplicates
-		rdup0 = RS.follow_cross_dupes["relay"]
-		var env_id := "smoke-ho-%s" % mode
-		_eventsub("channel.follow", body)
-		await _physics_frames(2)
-		var ow_dropped: bool = got.is_empty()
-		var relay_body := body.duplicate()
-		var ts := _slots_time(0)
-		if mode == "owner_stale":
-			relay._newest_ts = Time.get_unix_time_from_system()
-			ts = _slots_time(-int(RSCustom.FOLLOW_MAX_AGE_S) - 60)
-		else:
-			relay_body["backfill"] = true
-		_relay_frame("follow", relay_body, ts, env_id)
-		await _physics_frames(2)
-		var ow_swapped: bool = got.size() == 1 and RS.follow_swapped == swapped0 + 1 \
-			and c.follow_alerted == alerted0 + 1 and got[0].relay_event_id == env_id \
-			and not got[0].relay_replay and got[0].relay_ts < 0.0 \
-			and got[0].followed_at == body["followed_at"]
-		# Another live relay copy of the follow inside the window (new id, so
-		# follow_seen can't catch it): pairs with the remembered delivered
-		# copy, dropped.
-		relay._newest_ts = -1.0
-		_relay_frame("follow", body, _slots_time(0), env_id + "-again")
-		await _physics_frames(2)
-		var ow_paired: bool = got.size() == 1 and RS.follow_cross_dupes["relay"] == rdup0 + 1
-		# Window gone: the same envelope live again reaches RSCustom, refused on
-		# the carried id (follow_seen), no second alert.
-		RS.clear_follow_dedupe()
-		_relay_frame("follow", body, _slots_time(0), env_id)
-		await _physics_frames(2)
-		var ow_seen: bool = c.follow_duplicates == dups0 + 1 and c.follow_alerted == alerted0 + 1
-		if not (ow_dropped and ow_swapped and ow_paired and ow_seen and c.follow_skipped == skipped0):
-			bad.append("%s(dropped=%s swapped=%s paired=%s seen=%s passed=%d skipped=%d)" % [
-				mode, ow_dropped, ow_swapped, ow_paired, ow_seen, got.size(), c.follow_skipped - skipped0])
-
-	# --- relay_first_stale / relay_first_flagged: the reverse order of
-	# owner_stale / owner_flagged. The relay owns follows and its stale or
-	# flagged copy comes first: passed on, RSCustom refuses it (records its id,
-	# no alert); Twitcher's live copy after it pairs with it and is alerted
-	# (follow_rescued twitch +1, no relay id), exactly one alert; another relay
-	# copy inside the window is dropped, and the same envelope again never
-	# alerts ---
-	for mode: String in ["relay_first_stale", "relay_first_flagged"]:
-		start.call(SMOKE_ALL_SUB_TYPES)
-		var rf_skipped0: int = c.follow_skipped
-		var rf_alerted0: int = c.follow_alerted
-		var rf_dups0: int = c.follow_duplicates
-		var rf_rescued0: int = RS.follow_rescued["twitch"]
-		var rf_swapped0: int = RS.follow_swapped
-		rdup0 = RS.follow_cross_dupes["relay"]
-		var rf_id := "smoke-ho-%s" % mode
-		var rf_body := body.duplicate()
-		var rf_ts := _slots_time(0)
-		if mode == "relay_first_stale":
-			relay._newest_ts = Time.get_unix_time_from_system()
-			rf_ts = _slots_time(-int(RSCustom.FOLLOW_MAX_AGE_S) - 60)
-		else:
-			rf_body["backfill"] = true
-		_relay_frame("follow", rf_body, rf_ts, rf_id)
-		await _physics_frames(2)
-		var rf_refused: bool = RS.follow_source() == relay and got.size() == 1 \
-			and got[0].relay_event_id == rf_id and c.follow_skipped == rf_skipped0 + 1 \
-			and c.follow_alerted == rf_alerted0
-		_eventsub("channel.follow", body)
-		await _physics_frames(2)
-		var rf_alerted: bool = got.size() == 2 and got[1].relay_event_id.is_empty() \
-			and RS.follow_rescued["twitch"] == rf_rescued0 + 1 and c.follow_alerted == rf_alerted0 + 1 \
-			and RS.follow_swapped == rf_swapped0 and got[1].followed_at == body["followed_at"]
-		# Another live relay copy inside the window (new id): dropped against
-		# Twitcher's remembered copy.
-		relay._newest_ts = -1.0
-		_relay_frame("follow", body, _slots_time(0), rf_id + "-again")
-		await _physics_frames(2)
-		var rf_paired: bool = got.size() == 2 and RS.follow_cross_dupes["relay"] == rdup0 + 1
-		# Window gone: the same envelope live again is refused on its id.
-		RS.clear_follow_dedupe()
-		_relay_frame("follow", body, _slots_time(0), rf_id)
-		await _physics_frames(2)
-		var rf_seen: bool = c.follow_duplicates == rf_dups0 + 1 and c.follow_alerted == rf_alerted0 + 1
-		if not (rf_refused and rf_alerted and rf_paired and rf_seen and c.follow_skipped == rf_skipped0 + 1):
-			bad.append("%s(refused=%s alerted=%s paired=%s seen=%s passed=%d alerts=%d skipped=%d)" % [
-				mode, rf_refused, rf_alerted, rf_paired, rf_seen, got.size(), c.follow_alerted - rf_alerted0,
-				c.follow_skipped - rf_skipped0])
-
-	# --- owner_live: as above with a live relay copy -> the relay's copy is
-	# passed on (no swap) ---
-	start.call(SMOKE_ALL_SUB_TYPES)
-	skipped0 = c.follow_skipped
-	var swapped_l0: int = RS.follow_swapped
-	_eventsub("channel.follow", body)
-	_relay_frame("follow", body, _slots_time(0), "smoke-ho-owner-live")
-	await _physics_frames(2)
-	check.call("owner_live", 1, skipped0, false, RS.follow_swapped == swapped_l0
-		and got.size() == 1 and got[0].relay_event_id == "smoke-ho-owner-live" and RS._follow_recent.is_empty())
-
-	RS.followed.disconnect(grab)
-	_follow_test_restore(saved)
-	_report("relay_follow_handover", bad.is_empty(),
-		"switch revoke repeats backlog(after_ready,before_ready,twitch_first) closed revoked_never_sent no_signal safety_net to_relay owner_stale owner_flagged relay_first_stale relay_first_flagged owner_live bad=[%s]" % ",".join(bad))
-
-
-## Follows keyed by Twitch's followed_at (RSMain.follow_dedupe_key). F1 and F2
-## are two follows by the smoke user (unfollow, follow again) with different
-## followed_at, so their copies never pair; Twitcher's and the relay's copies
-## of one follow carry the same followed_at and do.
-## - two_follows: the relay's F1 replayed (backlog, dropped), ready, the relay's
-##   live F2 (shown), Twitcher's late F1 (shown: pairs with the backlog copy),
-##   Twitcher's F2 (dropped against the relay's) -> passed on F2, F1.
-## - same_follow: the relay owns follows, its live F1, then Twitcher's F1 ->
-##   shown once, the two copies paired off, nothing left remembered.
-## - keys: Twitcher's and the relay's copies give the same key; different
-##   followed_at -> different keys; empty, blank or missing followed_at ->
-##   follow:<user>; login / name fallback; "" for nobody named or null.
-func _test_relay_follow_key() -> void:
-	_begin()
-	var relay: RSNivekRelay = RS.nivek_relay
-	var c: RSCustom = RS.custom
-	var saved := _follow_test_setup()
-	var uid := str(SMOKE_USER_ID)
-	var f1 := _follow_body("2026-12-19T11:59:50Z")
-	var f2 := _follow_body("2026-12-19T11:59:58Z")
-	var got: Array[RSTwitchEventData] = []
-	var grab := func(d: RSTwitchEventData) -> void: got.append(d)
-	RS.followed.connect(grab)
-	# followed_at of every follow passed on, in order.
-	var passed := func() -> Array:
-		var out := []
-		for d: RSTwitchEventData in got:
-			out.append(d.followed_at)
-		return out
-	var bad: Array[String] = []
-
-	# --- two_follows ---
-	RS.clear_follow_dedupe()
-	relay._reset_connection_state()
-	RS._sync_follow_owner()
-	var skipped0: int = c.follow_skipped
-	_relay_frame("follow", f1, _slots_time(-2), "smoke-fk-f1-replayed")
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	relay._newest_ts = -1.0
-	_relay_frame("follow", f2, _slots_time(0), "smoke-fk-f2-live")
-	_eventsub("channel.follow", f1)
-	_eventsub("channel.follow", f2)
-	await _physics_frames(2)
-	if passed.call() != [f2.followed_at, f1.followed_at] or c.follow_skipped != skipped0:
-		bad.append("two_follows(passed=%s skipped=%d)" % [passed.call(), c.follow_skipped - skipped0])
-
-	# --- same_follow ---
-	RS.clear_follow_dedupe()
-	_relay_ready(SMOKE_ALL_SUB_TYPES)
-	relay._newest_ts = -1.0
-	got.clear()
-	_relay_frame("follow", f1, _slots_time(0), "smoke-fk-same-live")
-	_eventsub("channel.follow", f1)
-	await _physics_frames(2)
-	if passed.call() != [f1.followed_at] or not RS._follow_recent.is_empty():
-		bad.append("same_follow(passed=%s left=%d)" % [passed.call(), RS._follow_recent.size()])
-
-	# --- keys ---
-	var key_of := func(b: Dictionary) -> String:
-		return RSMain.follow_dedupe_key(RSTwitchEventData.create_from_event_body("channel.follow", b))
-	var relay_key_of := func(b: Dictionary) -> String:
-		return RSMain.follow_dedupe_key(RSTwitchEventData.create_from_event_body("channel.follow",
-			RSNivekRelay.follow_event_body(b)))
-	var no_at := f1.duplicate()
-	no_at.erase("followed_at")
-	var key_cases := [
-		[f1, "follow:%s:2026-12-19T11:59:50Z" % uid],
-		[f2, "follow:%s:2026-12-19T11:59:58Z" % uid],
-		[f1.merged({"followed_at": " 2026-12-19T11:59:50Z "}, true), "follow:%s:2026-12-19T11:59:50Z" % uid],
-		[f1.merged({"followed_at": ""}, true), "follow:%s" % uid],
-		[f1.merged({"followed_at": "   "}, true), "follow:%s" % uid],
-		[no_at, "follow:%s" % uid],
-		[{"user_login": " RSO_Smoke_X ", "user_name": "X", "followed_at": ""}, "follow:login:rso_smoke_x"],
-		[{"user_id": "0", "user_login": "", "user_name": "Follower Y", "followed_at": "t"}, "follow:name:follower y:t"],
-	]
-	for kc: Array in key_cases:
-		var k: String = key_of.call(kc[0])
-		var rk: String = relay_key_of.call(kc[0])
-		if k != kc[1] or rk != kc[1]:
-			bad.append("key(%s=%s/%s)" % [kc[1], k, rk])
-	if key_of.call({"followed_at": ""}) != "" or RSMain.follow_dedupe_key(null) != "":
-		bad.append("key(nobody)")
-
-	RS.followed.disconnect(grab)
-	_follow_test_restore(saved)
-	_report("relay_follow_key", bad.is_empty(), "two_follows same_follow keys bad=[%s]" % ",".join(bad))
+	_report("relay_subscriptions_frame", parse_ok and revoke_ok and enable_ok and same_ok and invalid_ok and untouched \
+			and pre_ready and ready_keeps and ready_replaces and closed_clears,
+		"parse=%s revoke=%s enable=%s same_set=%s invalid=%s state_untouched=%s stored_before_ready=%s ready_keeps=%s ready_replaces=%s closed_clears=%s" % [
+		parse_ok, revoke_ok, enable_ok, same_ok, invalid_ok, untouched, pre_ready, ready_keeps, ready_replaces, closed_clears])
 
 
 ## The streamer's identity from nivek's ready frame (broadcaster_user_id,
-## broadcaster_user_login), after Start, with only a dummy device token
-## (Twitcher not running) and no socket:
+## broadcaster_user_login), after Start, with a dummy device token and no
+## socket:
 ## - parse: RSNivekRelay.parse_broadcaster_identity keeps a digits id (string
 ##   or JSON number) and a valid login (lowercased); junk reads "".
 ## - fill rule: RSMain.fill_blank_broadcaster fills only blanks, the name only
@@ -4993,14 +3371,11 @@ func _test_relay_follow_key() -> void:
 func _test_relay_identity() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
-	var tw: RSTwitcher = RS.twitcher
 	var s: RSSettings = RS.settings
 	var saved := _follow_test_setup()
 	var saved_id: String = s.broadcaster_id
 	var saved_name: String = s.broadcaster_name
-	var saved_chat_user: Variant = tw.twitch_chat.broadcaster_user
-	var device_only: bool = not tw.is_ready and not tw.is_connected_to_twitch and relay.is_enabled() \
-		and relay.broadcaster_identity_received.is_connected(RS.apply_relay_identity)
+	var hooked: bool = relay.is_enabled() and relay.broadcaster_identity_received.is_connected(RS.apply_relay_identity)
 	var seen: Array = []
 	var on_identity := func(i: String, l: String) -> void: seen.append([i, l])
 	relay.broadcaster_identity_received.connect(on_identity)
@@ -5093,17 +3468,14 @@ func _test_relay_identity() -> void:
 	s.broadcaster_id = saved_id
 	s.broadcaster_name = saved_name
 	RS.save_settings()
-	tw.twitch_chat.broadcaster_user = saved_chat_user
-	if not saved_id.is_empty():
-		tw.apply_broadcaster_id(saved_id)
 	relay.broadcaster_user_id = ""
 	relay.broadcaster_user_login = ""
 	_follow_test_restore(saved)
-	var ok: bool = device_only and parse_ok and rule_ok and live_ok and no_overwrite and name_kept_blank \
+	var ok: bool = hooked and parse_ok and rule_ok and live_ok and no_overwrite and name_kept_blank \
 		and name_filled and missing_ok and login_only
 	_report("relay_identity", ok,
-		"device_token_only=%s parse=%s fill_rule=%s(blank=%s keep=%s other_account=%s same_account=%s partial=%s) live_fill=%s(diff=[%s]) no_overwrite=%s name_other_account_blank=%s name_same_account=%s missing_graceful=%s login_only=%s" % [
-		device_only, parse_ok, rule_ok, blank_ok, keep_ok, other_ok, same_ok, partial_ok, live_ok, ",".join(diff1),
+		"hooked=%s parse=%s fill_rule=%s(blank=%s keep=%s other_account=%s same_account=%s partial=%s) live_fill=%s(diff=[%s]) no_overwrite=%s name_other_account_blank=%s name_same_account=%s missing_graceful=%s login_only=%s" % [
+		hooked, parse_ok, rule_ok, blank_ok, keep_ok, other_ok, same_ok, partial_ok, live_ok, ",".join(diff1),
 		no_overwrite, name_kept_blank, name_filled, missing_ok, login_only])
 
 
@@ -5117,40 +3489,31 @@ func _summary_bits() -> int:
 
 
 ## All seven Twitch event kinds through the nivek relay, and RSMain's sub /
-## raid router (sub_raid_source, _route_sub_raid), after Start with a dummy
-## device token and relay url (no socket, Twitcher not running); alerts and
-## names off unless stated. Captures RS.subscribed / sub_gifted /
+## raid filter (_on_relay_sub_raid), after Start with a dummy device token and
+## relay url (no socket); alerts and names off unless stated. Captures RS.subscribed / sub_gifted /
 ## resubscribed / raided and counts RSCustom.sub_alerted / raid_alerted.
-## a) seven_kinds: with every type confirmed in the ready frame, a cheer, a
+## a) seven_kinds: a cheer, a
 ##    channel-point redemption, a follow, a subscribe, a sub_gift, a resub and
 ##    a raid in nivek's exact payload shapes are each delivered once from the
 ##    relay (cheer and redemption counted in the summary, follow, sub and raid
 ##    alerted, sub and raid counted); field parity with the Twitch bodies.
-## b) both_sources: the same sub, raid, gift batch, resub (either order),
-##    cheer, redemption and follow from both sources -> shown / counted once.
-## c) repeats: two gifted subs to one viewer and one raider twice (same
-##    content, distinct envelope ids), alone (rr) and with Twitcher's copies
-##    interleaved, before and after (rtrt, ttrr, rrtt) -> each shown; the same envelope re-sent -> dropped
-##    (sub_raid_id_dupes); Twitcher alone (relay off) shows its repeats too.
-## d) transition: Twitcher's copy before ready, the relay's replayed copy ->
-##    once; revoke channel.subscribe mid-stream -> Twitcher's later copy
-##    dropped; Twitcher's copy dropped while the relay owned subs, the relay
-##    closes -> handed over once, the replay after reconnect dropped; a stale
-##    relay copy with Twitcher's copy waiting -> Twitcher's shown; a stale or
-##    replayed relay copy alone -> not shown (sub_raid_refused).
-## e) gift_resub_no_alert: with alerts on, a relay sub_gift and resub spawn no
-##    alert layer, a subscribe spawns one (the visible behaviour of the
-##    Twitcher path).
-## f) malformed: nameless or non-object payloads dropped (sub_raid_invalid),
+## b) repeats: two gifted subs to one viewer, one raider twice and two identical
+##    gift batches (same content, distinct envelope ids) -> each shown; the same
+##    envelope re-sent -> dropped (sub_raid_id_dupes).
+## c) not_live: a copy replayed before ready, a stale one and one flagged
+##    replay -> not shown (sub_raid_refused); re-sent live after ready, still
+##    dropped (its id was seen).
+## d) gift_resub_no_alert: with alerts on, a relay sub_gift and resub spawn no
+##    alert layer, a subscribe spawns one.
+## e) malformed: nameless or non-object payloads dropped (sub_raid_invalid),
 ##    an anonymous gift kept, string numbers read; the cursor advances.
 func _test_relay_sub_raid() -> void:
 	_begin()
 	var relay: RSNivekRelay = RS.nivek_relay
-	var tw: RSTwitcher = RS.twitcher
 	var c: RSCustom = RS.custom
 	var saved := _follow_test_setup()
 	RS.clear_sub_raid_dedupe()
-	var wired: bool = _sub_raid_router_wired()
+	var bound: bool = _relay_consumers_bound()
 	var subs: Array[RSTwitchEventData] = []
 	var gifts: Array[RSTwitchEventData] = []
 	var resubs: Array[RSTwitchEventData] = []
@@ -5177,7 +3540,6 @@ func _test_relay_sub_raid() -> void:
 		cheers.clear()
 		redeems.clear()
 		RS.clear_sub_raid_dedupe()
-		RS.clear_follow_dedupe()
 		relay._newest_ts = -1.0
 	var uid := str(SMOKE_USER_ID)
 	var who := {"user_id": uid, "user_login": SMOKE_USER, "user_name": "RsoSmokeUser"}
@@ -5190,17 +3552,10 @@ func _test_relay_sub_raid() -> void:
 	var raid_p := {"from_broadcaster_user_id": uid, "from_broadcaster_user_login": SMOKE_USER,
 		"from_broadcaster_user_name": "RsoSmokeUser", "viewers": 42}
 	var now_t := _slots_time(0)
-	var bad: Array[String] = []
 
-	# --- a) all seven kinds, relay only ---
+	# --- a) all seven kinds ---
 	_relay_ready(SMOKE_ALL_SUB_TYPES)
 	clear_all.call()
-	var sources_ok: bool = not tw.is_ready and RS.cheer_source() == relay and RS.redemption_source() == relay \
-		and RS.follow_source() == relay
-	for kind: String in RSNivekRelay.SUB_RAID_SUBSCRIPTIONS:
-		sources_ok = sources_ok and RS.sub_raid_source(kind) == relay
-	RS.rebind_cheer_source()
-	RS.rebind_redemption_source()
 	var counts0: Array = _sub_raid_counts()
 	var bits0: int = _summary_bits()
 	const SR_TITLE := "rso smoke sub raid probe"
@@ -5237,139 +3592,44 @@ func _test_relay_sub_raid() -> void:
 	var gift_fields: bool = gifts.size() == 1 and gifts[0].type == "channel.subscription.gift" and gifts[0].total == 5 \
 		and gifts[0].tier == 2000 and gifts[0].cumulative_total == 12 and not gifts[0].is_anonymous \
 		and gifts[0].username == "rso_smoke_gifter" and gifts[0].relay_event_id == "smoke-sr-gift"
-	var seven_ok: bool = sources_ok and cheers.size() == 1 and redeems.size() == 1 and subs.size() == 1 \
+	var seven_ok: bool = cheers.size() == 1 and redeems.size() == 1 and subs.size() == 1 \
 		and gifts.size() == 1 and resubs.size() == 1 and raids.size() == 1 and parity_bad.is_empty() and gift_fields \
 		and c.follow_alerted == fa0 + 1 and c.sub_alerted == sa0 + 1 and c.raid_alerted == ra0 + 1 \
 		and _sub_raid_counts() == [counts0[0] + 1, counts0[1] + 1] and _summary_bits() == bits0 + 100 \
 		and _redeem_counts(SR_TITLE)[0] == redeem0[0] + 1 and relay._last_seq == seq_a
 
-	# --- b) both sources produce the same events: once each ---
-	var both := func(tag: String, relay_first: bool) -> void:
-		clear_all.call()
-		var sa: int = c.sub_alerted
-		var ra: int = c.raid_alerted
-		var send_relay := func() -> void:
-			_relay_frame("subscribe", sub_p, _slots_time(0), "smoke-sr-%s-sub" % tag)
-			_relay_frame("raid", raid_p, _slots_time(0), "smoke-sr-%s-raid" % tag)
-			_relay_frame("sub_gift", gift_p, _slots_time(0), "smoke-sr-%s-gift" % tag)
-			_relay_frame("resub", resub_p, _slots_time(0), "smoke-sr-%s-resub" % tag)
-		var send_twitch := func() -> void:
-			_eventsub("channel.subscribe", sub_p)
-			_eventsub("channel.raid", raid_p)
-			_eventsub("channel.subscription.gift", gift_p)
-			_eventsub("channel.subscription.message", resub_p.merged({"message": {"text": "two years!", "emotes": []}}, true))
-		if relay_first:
-			send_relay.call()
-			send_twitch.call()
-		else:
-			send_twitch.call()
-			send_relay.call()
-		if subs.size() != 1 or raids.size() != 1 or gifts.size() != 1 or resubs.size() != 1 \
-				or c.sub_alerted != sa + 1 or c.raid_alerted != ra + 1:
-			bad.append("%s(sub=%d raid=%d gift=%d resub=%d)" % [tag, subs.size(), raids.size(), gifts.size(), resubs.size()])
-	both.call("relay-first", true)
-	both.call("twitch-first", false)
+	# --- b) repeated real events with the same content; the same envelope again ---
 	clear_all.call()
-	var bits_b0: int = _summary_bits()
-	var redeem_b0: Array = _redeem_counts(SR_TITLE)
-	_relay_frame("cheer", who.merged({"is_anonymous": false, "bits": 50, "message": "both"}), now_t, "smoke-sr-both-cheer")
-	_eventsub("channel.cheer", who.merged({"is_anonymous": false, "bits": 50, "message": "both"}))
-	_relay_frame("redemption", who.merged({"reward_id": "r1", "reward_title": SR_TITLE, "reward_cost": 5,
-		"user_input": "", "status": "unfulfilled"}), now_t, "smoke-sr-both-redeem")
-	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body(SR_TITLE))
-	await _physics_frames(2)
-	var paid_once: bool = _summary_bits() == bits_b0 + 50 and _redeem_counts(SR_TITLE)[0] == redeem_b0[0] + 1
-	var follow_once := await _follow_send_both("sr-both-follow", "relay")
-	var both_ok: bool = bad.is_empty() and paid_once and follow_once.is_empty()
-	if not follow_once.is_empty():
-		bad.append(follow_once)
-
-	# --- c) repeated real events with the same content ---
-	var repeats := func(tag: String, order: String) -> void:
-		clear_all.call()
-		var sa: int = c.sub_alerted
-		var ra: int = c.raid_alerted
-		var r := func(k: int) -> void:
-			_relay_frame("subscribe", gifted_p, _slots_time(0), "smoke-sr-%s-gift%d" % [tag, k])
-			_relay_frame("raid", raid_p, _slots_time(0), "smoke-sr-%s-raid%d" % [tag, k])
-		var t := func() -> void:
-			_eventsub("channel.subscribe", gifted_p)
-			_eventsub("channel.raid", raid_p)
-		# Each letter of `order`: r = the relay's next copy, t = Twitcher's.
-		var n := 0
-		for step: String in order:
-			if step == "r":
-				n += 1
-				r.call(n)
-			elif step == "t":
-				t.call()
-		if subs.size() != 2 or raids.size() != 2 or c.sub_alerted != sa + 2 or c.raid_alerted != ra + 2:
-			bad.append("repeat-%s(sub=%d raid=%d)" % [order, subs.size(), raids.size()])
-	for order: String in ["rr", "rtrt", "ttrr", "rrtt"]:
-		repeats.call("rep-%s" % order, order)
-	# Two identical gift batches (two envelopes) both pass; the same envelope
-	# re-sent does not.
-	clear_all.call()
+	var routed0: int = RS.sub_raid_routed
 	var iddup0: int = RS.sub_raid_id_dupes
-	_relay_frame("sub_gift", gift_p, now_t, "smoke-sr-batch-1")
-	_relay_frame("sub_gift", gift_p, now_t, "smoke-sr-batch-2")
-	_relay_frame("sub_gift", gift_p, now_t, "smoke-sr-batch-2")
-	_relay_frame("subscribe", gifted_p, now_t, "smoke-sr-resent")
-	_relay_frame("subscribe", gifted_p, now_t, "smoke-sr-resent")
-	var resend_ok: bool = gifts.size() == 2 and subs.size() == 1 and RS.sub_raid_id_dupes == iddup0 + 2
-	var repeats_ok: bool = bad.is_empty() and resend_ok
+	sa0 = c.sub_alerted
+	ra0 = c.raid_alerted
+	for k: int in 2:
+		_relay_frame("subscribe", gifted_p, _slots_time(0), "smoke-sr-rep-sub%d" % k)
+		_relay_frame("raid", raid_p, _slots_time(0), "smoke-sr-rep-raid%d" % k)
+		_relay_frame("sub_gift", gift_p, _slots_time(0), "smoke-sr-rep-gift%d" % k)
+	var each_shown: bool = subs.size() == 2 and raids.size() == 2 and gifts.size() == 2 \
+		and c.sub_alerted == sa0 + 2 and c.raid_alerted == ra0 + 2 and RS.sub_raid_routed == routed0 + 6
+	_relay_frame("subscribe", gifted_p, _slots_time(0), "smoke-sr-rep-sub1")
+	_relay_frame("sub_gift", gift_p, _slots_time(0), "smoke-sr-rep-gift1")
+	var resend_ok: bool = subs.size() == 2 and gifts.size() == 2 and RS.sub_raid_id_dupes == iddup0 + 2
+	var repeats_ok: bool = each_shown and resend_ok
 
-	# --- d) ownership transitions ---
-	var t_bad: Array[String] = []
-	# Before ready Twitcher owns subs; the relay's replayed copy pairs with it.
-	clear_all.call()
-	relay._reset_connection_state()
-	var tw_owner: bool = RS.sub_raid_source("subscribe") == tw
-	_eventsub("channel.subscribe", sub_p)
-	_relay_frame("subscribe", sub_p, now_t, "smoke-sr-backlog")
-	relay._on_message(JSON.stringify({"type": "ready", "enabled_subscription_types": SMOKE_ALL_SUB_TYPES}).to_utf8_buffer())
-	if not tw_owner or subs.size() != 1 or RS.sub_raid_source("subscribe") != relay:
-		t_bad.append("before_ready(%d)" % subs.size())
-	# Revoke channel.subscribe after the relay's copy: Twitcher's copy dropped.
-	clear_all.call()
-	_relay_frame("subscribe", sub_p, _slots_time(0), "smoke-sr-revoke")
-	var revoked: Array = SMOKE_ALL_SUB_TYPES.duplicate()
-	revoked.erase("channel.subscribe")
-	_relay_subscriptions(revoked)
-	_eventsub("channel.subscribe", sub_p)
-	if subs.size() != 1 or RS.sub_raid_source("subscribe") != tw:
-		t_bad.append("revoke(%d)" % subs.size())
-	_relay_subscriptions(SMOKE_ALL_SUB_TYPES)
-	# Twitcher's copy dropped while the relay owned raids; the relay closes.
-	clear_all.call()
-	var ho0: int = RS.sub_raid_handed_over["twitch"]
-	_eventsub("channel.raid", raid_p)
-	var dropped_first: bool = raids.is_empty()
-	relay._on_closed()
-	var handed: bool = raids.size() == 1 and RS.sub_raid_handed_over["twitch"] == ho0 + 1
-	relay._reset_connection_state()
-	_relay_frame("raid", raid_p, now_t, "smoke-sr-closed-replay")
-	relay._on_message(JSON.stringify({"type": "ready", "enabled_subscription_types": SMOKE_ALL_SUB_TYPES}).to_utf8_buffer())
-	if not (dropped_first and handed and raids.size() == 1):
-		t_bad.append("closed(first_dropped=%s handed=%s raids=%d)" % [dropped_first, handed, raids.size()])
-	# A stale relay copy as owner, Twitcher's copy waiting: Twitcher's shown.
-	clear_all.call()
-	_eventsub("channel.subscribe", sub_p)
-	relay._newest_ts = Time.get_unix_time_from_system()
-	_relay_frame("subscribe", sub_p, _slots_time(-600), "smoke-sr-stale-paired")
-	if subs.size() != 1 or subs[0].relay_event_id != "":
-		t_bad.append("stale_paired(%d)" % subs.size())
-	# A stale or flagged relay copy alone (no Twitcher): not shown.
+	# --- c) replayed, stale, flagged: not passed on ---
 	clear_all.call()
 	var refused0: int = RS.sub_raid_refused
+	iddup0 = RS.sub_raid_id_dupes
+	relay._reset_connection_state()
+	_relay_frame("subscribe", sub_p, now_t, "smoke-sr-backlog")
+	relay._on_message(JSON.stringify({"type": "ready", "enabled_subscription_types": SMOKE_ALL_SUB_TYPES}).to_utf8_buffer())
+	_relay_frame("subscribe", sub_p, _slots_time(0), "smoke-sr-backlog")
 	relay._newest_ts = Time.get_unix_time_from_system()
-	_relay_frame("raid", raid_p, _slots_time(-600), "smoke-sr-stale-alone")
-	_relay_frame("subscribe", sub_p.merged({"replay": true}), _slots_time(0), "smoke-sr-flagged-alone")
-	if not subs.is_empty() or not raids.is_empty() or RS.sub_raid_refused != refused0 + 2:
-		t_bad.append("stale_alone(sub=%d raid=%d)" % [subs.size(), raids.size()])
-	var transition_ok: bool = t_bad.is_empty()
+	_relay_frame("raid", raid_p, _slots_time(-600), "smoke-sr-stale")
+	_relay_frame("subscribe", sub_p.merged({"replay": true}), _slots_time(0), "smoke-sr-flagged")
+	var not_live_ok: bool = subs.is_empty() and raids.is_empty() and RS.sub_raid_refused == refused0 + 3 \
+		and RS.sub_raid_id_dupes == iddup0 + 1
 
-	# --- e) gift batch and resub: no new alert; subscribe: one ---
+	# --- d) gift batch and resub: no new alert; subscribe: one ---
 	clear_all.call()
 	for n in _event_alerts():
 		n.queue_free()
@@ -5387,7 +3647,7 @@ func _test_relay_sub_raid() -> void:
 		n.queue_free()
 	var gift_resub_ok: bool = no_new_alert and sub_alert
 
-	# --- f) malformed payloads ---
+	# --- e) malformed payloads ---
 	clear_all.call()
 	var inv0: int = relay.sub_raid_invalid
 	var last_f := 0
@@ -5404,16 +3664,6 @@ func _test_relay_sub_raid() -> void:
 		and raids.size() == 1 and raids[0].viewers == 12 and raids[0].from_broadcaster_user_id == 0
 	var malformed_ok: bool = invalid_ok and typed_ok
 
-	# --- Twitcher alone (relay off): its repeats each show ---
-	clear_all.call()
-	var s: RSSettings = RS.settings
-	s.nivek_device_token = saved["token"]
-	s.nivek_relay_url = saved["url"]
-	RS._sync_sub_raid_owners()
-	_eventsub("channel.subscribe", gifted_p)
-	_eventsub("channel.subscribe", gifted_p)
-	var twitch_alone: bool = RS.sub_raid_source("subscribe") == tw and subs.size() == 2
-
 	RS.subscribed.disconnect(g_sub)
 	RS.sub_gifted.disconnect(g_gift)
 	RS.resubscribed.disconnect(g_resub)
@@ -5421,15 +3671,10 @@ func _test_relay_sub_raid() -> void:
 	relay.cheered.disconnect(g_cheer)
 	relay.channel_points_redeemed.disconnect(g_redeem)
 	_follow_test_restore(saved)
-	RS.rebind_cheer_source()
-	RS.rebind_redemption_source()
-	var ok: bool = wired and seven_ok and both_ok and repeats_ok and transition_ok and gift_resub_ok \
-		and malformed_ok and twitch_alone
-	_report("relay_sub_raid", ok,
-		"router_wired=%s seven_kinds=%s(sources=%s parity=[%s] gift=%s) both_sources_once=%s(paid_once=%s) repeats=%s(resend=%s) transition=%s(%s) gift_resub_no_alert=%s(no_new=%s sub_alert=%s) malformed=%s(invalid=%s typed=%s) twitch_alone_repeats=%s bad=[%s]" % [
-		wired, seven_ok, sources_ok, ",".join(parity_bad), gift_fields, both_ok, paid_once, repeats_ok, resend_ok,
-		transition_ok, ",".join(t_bad), gift_resub_ok, no_new_alert, sub_alert, malformed_ok, invalid_ok, typed_ok,
-		twitch_alone, ",".join(bad)])
+	_report("relay_sub_raid", bound and seven_ok and repeats_ok and not_live_ok and gift_resub_ok and malformed_ok,
+		"bound=%s seven_kinds=%s(parity=[%s] gift=%s) repeats=%s(each_shown=%s resend_dropped=%s) not_live_dropped=%s gift_resub_no_alert=%s(no_new=%s sub_alert=%s) malformed=%s(invalid=%s typed=%s)" % [
+		bound, seven_ok, ",".join(parity_bad), gift_fields, repeats_ok, each_shown, resend_ok, not_live_ok,
+		gift_resub_ok, no_new_alert, sub_alert, malformed_ok, invalid_ok, typed_ok])
 
 
 ## [subscriptions, raids in] for the smoke user in RSSummaryMng ([0, 0] before any).
@@ -5456,8 +3701,7 @@ func _reload_settings(path: String) -> RSSettings:
 	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as RSSettings
 
 
-## Every stored RSSettings field except the Twitch app credentials, as
-## key -> var_to_str(value) (compared, never printed).
+## Every stored RSSettings field, as key -> var_to_str(value) (compared, never printed).
 func _settings_storage_snapshot(st: RSSettings) -> Dictionary:
 	var out: Dictionary = {}
 	if st == null:
@@ -5467,8 +3711,6 @@ func _settings_storage_snapshot(st: RSSettings) -> Dictionary:
 		if (int(p.usage) & PROPERTY_USAGE_STORAGE) == 0:
 			continue
 		var key: String = p.name
-		if key == "client_id" or key == "client_secret":
-			continue
 		out[key] = var_to_str(st.get(key))
 	return out
 
@@ -5510,8 +3752,7 @@ func _tabs_outside_rects(wc: RSWinConfig) -> Dictionary:
 ## - exactly five tabs, titled RSWinConfig.TAB_TITLES ("Start", "Widgets &
 ##   Banners", "Media & Chat", "Interactions", "Advanced"), Start selected at
 ##   launch, every title uncut (clip_tabs off, the tab bar fits the window);
-## - every control on its tab (Twitch credentials drawer with the channel,
-##   Connect, device token, chat / names / alerts toggles and Effects volume on
+## - every control on its tab (device token, Twitch channel, chat / names / alerts toggles and Effects volume on
 ##   Start; slots, roulette, thanks banner rows and goal bar / unlock rows on
 ##   Widgets & Banners; Discord invite and the custom media drawer on Media &
 ##   Chat; the Turn Stream Off Power-up with its note and Kevin channel extras
@@ -5523,7 +3764,7 @@ func _tabs_outside_rects(wc: RSWinConfig) -> Dictionary:
 ## - showing each tab in turn (as a click does): the page shows with no
 ##   vertical scrollbar and its rows fit (no tab scrolls with its drawers
 ##   collapsed), the primary button is visible, and nothing outside the pages
-##   moves; opening and closing the Start tab's credentials drawer, the Media &
+##   moves; opening and closing the Media &
 ##   Chat tab's custom media drawer and the Advanced tab's OBS drawer moves
 ##   nothing outside the page either; the window size and natural_height never
 ##   change and no shown resize is recorded (config_shown_once covers the
@@ -5562,9 +3803,7 @@ func _test_config_tabs() -> void:
 	# --- every control on its tab ---
 	var btn_debug: Node = wc.vb_advanced.get_node_or_null(^"btn_debug")
 	var expect := {
-		RSWinConfig.TAB_START: [wc.btn_twitch_credentials_drawer, wc.gc_twitch_credentials, wc.ln_twitch_client_id,
-			wc.ln_twitch_client_secret, wc.ln_twitch_redirect_url, wc.lb_twitch_login, wc.btn_connect_twitch,
-			wc.ln_device_token, wc.ck_chat_notifications, wc.ck_names_on_screen, wc.ck_event_alerts, wc.sl_effects_volume],
+		RSWinConfig.TAB_START: [wc.ln_device_token, wc.lb_twitch_login, wc.ck_chat_notifications, wc.ck_names_on_screen, wc.ck_event_alerts, wc.sl_effects_volume],
 		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_slots_sound, wc.sl_slots_volume,
 			wc.lb_slots_volume_value, wc.ck_roulette_widget, wc.ck_thanks, wc.ck_thanks_slots,
 			wc.ck_thanks_redemptions, wc.opt_thanks_position,
@@ -5609,7 +3848,6 @@ func _test_config_tabs() -> void:
 	# --- every tab shown, every drawer toggled ---
 	var outside0 := _tabs_outside_rects(wc)
 	var drawers := {
-		RSWinConfig.TAB_START: wc.btn_twitch_credentials_drawer,
 		RSWinConfig.TAB_MEDIA: wc.btn_custom_media_drawer,
 		RSWinConfig.TAB_ADVANCED: wc.btn_obs_drawer,
 	}
@@ -5737,7 +3975,7 @@ func _test_config_tabs() -> void:
 ## dir, so there is no warning: the label exists but is hidden and NOT inside
 ## the content container (the outer box above the tabs), so it can't take
 ## layout space; the tabs are the first visible row of that box, and the Start
-## tab's first row (the Twitch app credentials drawer button) is at the top of
+## tab's first row (the device token grid) is at the top of
 ## its page (|y - page top padding| <= 2 px). The window height set before it
 ## was shown (fit_to_content, measured on the hidden window) matches the
 ## content as laid out now: natural_height is the larger of
@@ -5766,7 +4004,7 @@ func _test_config_warning_band() -> void:
 		if c is Control and (c as Control).visible:
 			start_first = c as Control
 			break
-	var drawer_first: bool = start_first == wc.btn_twitch_credentials_drawer
+	var token_first: bool = start_first != null and start_first == wc.ln_device_token.get_parent()
 	var first_y: float = wc.vb_start.position.y + (start_first.position.y if start_first != null else 999.0)
 	var page := wc.tabs.get_tab_control(RSWinConfig.TAB_START) as ScrollContainer
 	var page_top: float = page.get_theme_stylebox(&"panel").get_margin(SIDE_TOP) if page.has_theme_stylebox(&"panel") else 0.0
@@ -5787,7 +4025,7 @@ func _test_config_warning_band() -> void:
 	var vbar_visible: bool = wc.scr_config.get_v_scroll_bar().visible
 	var fit_ok: bool = natural > 0 and absi(wc.size.y - expect_h) <= 2 \
 		and (vbar_visible or absi(natural - content_h) <= 2)
-	_report("config_warning_band", no_block and hidden and out_of_layout and tabs_first and drawer_first and first_top and fit_ok,
+	_report("config_warning_band", no_block and hidden and out_of_layout and tabs_first and token_first and first_top and fit_ok,
 		"no_save_block=%s warning_hidden=%s warning_outside_container=%s first_row=%s start_first_row=%s start_first_y=%.1f(page top %.1f) fit=%s(win_h %d expect %d natural %d content %d vbar %s)" % [
 		no_block, hidden, out_of_layout, str(first_visible.name) if first_visible != null else "none",
 		str(start_first.name) if start_first != null else "none", first_y, page_top,
@@ -5854,9 +4092,8 @@ func _test_config_opaque() -> void:
 
 ## Regression check for the see-through strip under the config window's title
 ## bar (Wayland): from launch until now the config window was never resized
-## while shown, with no exceptions. It runs after config_twitch_button, so the
-## connect results shown in the Twitch button (success, errors, a long error,
-## hide/show) are covered too. It is created hidden (RSWinConfig._init), sized
+## while shown, with no exceptions. It runs after every check that edits the
+## shown window. It is created hidden (RSWinConfig._init), sized
 ## to its content by fit_to_content() and only then shown, so the native window
 ## is created at its final size, as at 44d70fa (where the shown window kept the
 ## size it was mapped with). The per-row size.y estimates, the late height fit
@@ -5982,36 +4219,54 @@ func _tab_gaps_problem(wc: RSWinConfig, gaps: PackedFloat32Array) -> String:
 	return "; ".join(out)
 
 
-## config_twitch_channel_tooltip: with a channel known
-## (RS.settings.broadcaster_name) the Connect with Twitcher button's tooltip
-## names it ("Channel: <login>"), so it shows on hover without opening the
-## credentials drawer; with none it has no channel line; refreshed through
-## refresh_twitch_identity (what a sign-in calls). The channel is restored
-## (in memory only, nothing saved) and the window size is unchanged.
-func _test_config_twitch_channel_tooltip() -> void:
+## config_twitch_channel: the direct Twitch sign-in is gone from the config
+## window (no button, credentials drawer or status node), and what replaced it:
+## - the Channel row under the device token names RS.settings.broadcaster_name,
+##   or says nivek fills it in;
+## - a sign-in problem nivek reports (RSTwitchApi.problem_text) is added to the
+##   device token field's tooltip as soon as it is known and goes away with it.
+## Nothing changes the window size; the saved channel is restored (in memory
+## only, nothing saved).
+func _test_config_twitch_channel() -> void:
 	_begin()
 	var wc: RSWinConfig = RS.win_config
 	var s: RSSettings = RS.settings
+	var api: RSTwitchApi = RS.twitch_api
 	var saved: String = s.broadcaster_name
+	var saved_token: String = s.nivek_device_token
 	var size0: Vector2i = wc.size
-	const LOGIN := "rso_smoke_tip_channel"
+	var resizes0: int = _config_resized_shown.size()
+	var gone := true
+	for node_name: String in ["btn_connect_twitch", "btn_twitch_credentials_drawer", "gc_twitch_credentials",
+			"ln_twitch_client_id", "ln_twitch_client_secret", "ln_twitch_redirect_url", "hs_twitch"]:
+		gone = gone and wc.find_child(node_name, true, false) == null and not (node_name in wc)
+
+	const LOGIN := "rso_smoke_channel"
 	s.broadcaster_name = LOGIN
 	wc.refresh_twitch_identity()
-	var tip_named: String = wc.btn_connect_twitch.tooltip_text
-	var named: bool = tip_named.contains("Channel: " + LOGIN) and wc.lb_twitch_login.text == LOGIN
+	var named: bool = wc.lb_twitch_login.text == LOGIN and wc.lb_twitch_login.get_parent() == wc.ln_device_token.get_parent()
 	s.broadcaster_name = ""
 	wc.refresh_twitch_identity()
-	var tip_none: String = wc.btn_connect_twitch.tooltip_text
-	var none: bool = not tip_none.contains("Channel:") and not tip_none.is_empty()
+	var unnamed: bool = wc.lb_twitch_login.text == RSWinConfig.TWITCH_NO_CHANNEL_TEXT
 	s.broadcaster_name = saved
 	wc.refresh_twitch_identity()
-	var tip_back: String = wc.btn_connect_twitch.tooltip_text
-	var restored: bool = s.broadcaster_name == saved and (tip_back.contains("Channel: " + saved.strip_edges())
-		if not saved.strip_edges().is_empty() else not tip_back.contains("Channel:"))
-	var same_size: bool = wc.size == size0
-	_report("config_twitch_channel_tooltip", named and none and restored and same_size,
-		"named=%s none=%s restored=%s same_size=%s tip_named='%s'" % [
-		named, none, restored, same_size, tip_named.c_escape()])
+
+	s.nivek_device_token = SMOKE_DEVICE_TOKEN
+	var tip0: String = wc.ln_device_token.tooltip_text
+	_api_script(403, {"error": "x", "code": RSTwitchApi.CODE_REAUTH_REQUIRED})
+	await api.chat("smoke")
+	var told: bool = wc.ln_device_token.tooltip_text.contains(api.problem_text()) and not api.problem_text().is_empty()
+	api.reset()
+	var cleared: bool = not wc.ln_device_token.tooltip_text.contains("Sign in with Twitch again")
+	_api_script()
+	s.nivek_device_token = saved_token
+	wc.refresh_relay_status()
+	await _physics_frames(2)
+	var restored: bool = wc.ln_device_token.tooltip_text == tip0 and s.broadcaster_name == saved
+	var same_size: bool = wc.size == size0 and _config_resized_shown.size() == resizes0
+	_report("config_twitch_channel", gone and named and unnamed and told and cleared and restored and same_size,
+		"sign_in_controls_gone=%s named=%s unnamed=%s problem_in_tooltip=%s cleared=%s restored=%s same_size=%s" % [
+		gone, named, unnamed, told, cleared, restored, same_size])
 
 
 ## config_height_lock: the config window's height is locked to its fitted
@@ -6162,16 +4417,16 @@ func _stub_relay_connect(backlog: Array[Dictionary], honor_since: bool = true) -
 
 ## Startup rule (RSMain STARTUP RULE), four reports:
 ## - startup_before_start: right after boot only the config window is shown,
-##   its primary button reads "Save & Start Overlay", nothing is started (Twitch
-##   and relay start() never called, no relay socket), no event consumer is bound
-##   (cheer, chat, extension, slots, goal), the summary is not loaded, nothing is
+##   its primary button reads "Save & Start Overlay", nothing is started (relay
+##   start() never called, no socket), no event consumer is bound
+##   (cheer, command, extension, slots, goal), the summary is not loaded, nothing is
 ##   drawn, the root viewport is render-gated unless the config window is
 ##   embedded (headless), and the thanks Preview button is disabled.
 ## - startup_x_quits: the X of that first window (close_requested) quits the
 ##   app (RS.quit_hook intercepts the quit) and starts nothing.
 ## - startup_after_start: a paid slots spin and a paid extension SKU (probe
 ##   entry) wait in the stubbed relay backlog. The primary button saves the
-##   settings, closes the config and starts Twitch, the relay and the consumers
+##   settings, closes the config and starts the relay and the consumers
 ##   once; the stub then replays the backlog (connect + ready): both play exactly
 ##   once, the cursor ends at the last backlog seq, and a reconnect that re-sends
 ##   the same backlog plays nothing again (2 events skipped).
@@ -6195,21 +4450,15 @@ func _test_startup_start() -> void:
 	var render_ok: bool = RS.is_overlay_render_gated() == (not wc.is_embedded())
 	var held_ok: bool = _main_window_state_ok(true)
 	var held_state: String = _main_window_state()
-	var not_started: bool = not RS.twitcher.started and not RS.twitcher.is_ready \
-		and not RS.twitcher.is_connected_to_twitch and not relay.started and relay._ws == null \
+	var not_started: bool = not relay.started and relay._ws == null and RS.twitch_api._http == null \
 		and not RS.no_obs_ws.has_socket() and RS.no_obs_ws.connect_attempts == 0
-	var unbound: bool = not RS.twitcher.cheered.is_connected(c.on_cheered) \
-		and not relay.cheered.is_connected(c.on_cheered) \
-		and not RS.twitcher.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
+	var unbound: bool = not relay.cheered.is_connected(c.on_cheered) \
 		and not relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
-		and not RS.followed.is_connected(c.on_followed) and not RS.raided.is_connected(c.on_raided) \
+		and not relay.followed.is_connected(c.on_followed) and not RS.raided.is_connected(c.on_raided) \
 		and not RS.subscribed.is_connected(RS.summary_mng._on_subscribed) \
-		and not RS.twitcher.subscribed.is_connected(RS._on_twitch_sub_raid) \
 		and not relay.raided.is_connected(RS._on_relay_sub_raid) \
 		and not relay.broadcaster_identity_received.is_connected(RS.apply_relay_identity) \
-		and not RS.twitcher.followed.is_connected(RS._on_twitch_followed) \
-		and not relay.followed.is_connected(RS._on_relay_followed) \
-		and not RS.twitcher.received_chat_message.is_connected(c.on_chat) \
+		and not relay.command_received.is_connected(c.on_relay_command) \
 		and not relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and not relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
 		and not relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
@@ -6228,9 +4477,9 @@ func _test_startup_start() -> void:
 	RS.quit_hook = func() -> void: quits[0] += 1
 	wc.close_requested.emit()
 	await _physics_frames(2)
-	var quit_ok: bool = quits[0] == 1 and not RS.overlay_active and not RS.twitcher.started and not relay.started
-	_report("startup_x_quits", quit_ok, "quit_calls=%d overlay_active=%s twitch_started=%s relay_started=%s" % [
-		quits[0], RS.overlay_active, RS.twitcher.started, relay.started])
+	var quit_ok: bool = quits[0] == 1 and not RS.overlay_active and not relay.started
+	_report("startup_x_quits", quit_ok, "quit_calls=%d overlay_active=%s relay_started=%s" % [
+		quits[0], RS.overlay_active, relay.started])
 
 	# --- Save & Start Overlay, then the backlog plays once ---
 	_begin()
@@ -6248,28 +4497,15 @@ func _test_startup_start() -> void:
 	backlog.append({"seq": _seq, "kind": "extension", "id": "smoke-backlog-ext",
 		"data": {"product_sku": PROBE, "bits": 1, "user_login": SMOKE_USER}})
 	var last_seq: int = _seq
-	# A Twitch connect result showing in the button when Save & Start is
-	# pressed: dropped with its fade (normal label, theme colours), and the
-	# window keeps its size.
 	var config_size0: Vector2i = wc.size
-	wc.show_twitch_result(RSWinConfig.TWITCH_RESULT_OK_TEXT, true)
-	var result_tween: Tween = wc.twitch_result_tween
-	var result_was_up: bool = wc.is_twitch_result_showing() and wc.btn_connect_twitch.text == RSWinConfig.TWITCH_RESULT_OK_TEXT \
-		and wc.size == config_size0
 	wc.btn_primary.pressed.emit()
 	await _physics_frames(3)
-	var result_cleared: bool = result_was_up and not wc.is_twitch_result_showing() and wc.twitch_result_tween == null \
-		and result_tween != null and not result_tween.is_running() and wc.btn_connect_twitch.text == wc.twitch_button_label() \
-		and _twitch_no_overrides(wc.btn_connect_twitch) and wc.size == config_size0
 	var started: bool = RS.overlay_active and not wc.visible and RS.btn_floating_menu.visible \
-		and not RS.is_overlay_render_gated() and RS.twitcher.started and relay.started \
-		and RS.loader.settings_saves_ok == saves0 + 1 and _main_window_state_ok(false) and result_cleared
+		and not RS.is_overlay_render_gated() and relay.started and wc.size == config_size0 \
+		and RS.loader.settings_saves_ok == saves0 + 1 and _main_window_state_ok(false)
 	var released_state: String = _main_window_state()
-	var bound: bool = RS.twitcher.cheered.is_connected(c.on_cheered) \
-		and RS.twitcher.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
-		and not relay.channel_points_redeemed.is_connected(c.on_channel_points_redeemed) \
-		and _follow_router_wired() \
-		and RS.twitcher.received_chat_message.is_connected(c.on_chat) \
+	var bound: bool = _relay_consumers_bound() \
+		and relay.command_received.is_connected(c.on_relay_command) \
 		and relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
 		and relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
@@ -6288,8 +4524,8 @@ func _test_startup_start() -> void:
 	c.slots_seconds_scale = 1.0
 	c.extension_effects._entries.erase(PROBE)
 	_report("startup_after_start", started and bound and once and idle,
-		"started+saved+main_window_released+twitch_result_cleared=%s(%s result_cleared=%s) consumers_bound=%s backlog_played_once=%s(slots_runs +%d probe_runs %d skipped +%d cursor %d/%d) slots_idle=%s" % [
-		started, released_state, result_cleared, bound, once, RS.slots.slots_runs - slots_runs0, probe_runs[0], relay.events_skipped - skipped0,
+		"started+saved+main_window_released=%s(%s) consumers_bound=%s backlog_played_once=%s(slots_runs +%d probe_runs %d skipped +%d cursor %d/%d) slots_idle=%s" % [
+		started, released_state, bound, once, RS.slots.slots_runs - slots_runs0, probe_runs[0], relay.events_skipped - skipped0,
 		relay._last_seq, last_seq, idle])
 
 	# --- reopen mid-stream: Save & Return, X back to the overlay ---
@@ -6425,8 +4661,7 @@ func _test_eventsub_parse() -> void:
 
 
 ## With kevin_channel_extras off (the default), Kevin's channel-specific triggers
-## must do nothing, while a generic reward still works. The "kiwi" text trigger
-## is not fired here: if the gate broke it would open a browser on the test box.
+## must do nothing, while a generic reward still works.
 func _test_kevin_extras_off() -> void:
 	await _settle()
 	_begin()
@@ -6445,13 +4680,6 @@ func _test_kevin_extras_off() -> void:
 	var alerts_before := vb.get_child_count()
 	var bodies_before := _bodies()
 
-	# Chat text trigger: theyagich saying "wb!" would drop 10x beans.
-	var chat := TwitchChatMessage.new()
-	chat.chatter_user_id = str(SMOKE_USER_ID)
-	chat.chatter_user_name = "theyagich"
-	chat.message = TwitchChatMessage.Message.new()
-	chat.message.text = "wb!"
-	RS.custom.on_chat(chat)
 	# Channel-point rewards with Kevin-specific titles.
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Beer Nye!"))
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("smoke chirp"))
@@ -6485,20 +4713,19 @@ func _test_kevin_extras_off() -> void:
 
 ## M2: Kevin's channel-specific chat commands and the actions on his hardcoded
 ## OBS scene/source names are gated by kevin_channel_extras. Chat lines go to
-## RSCustom.chat_hook and OBS actions to RSCustom.obs_hook (no Twitch, no OBS).
+## RSCustom.chat_hook and OBS actions to RSCustom.obs_hook (no nivek, no OBS).
 ## - extras off: !c_source, !mika, !scawy, !irad, !toggle_music, !pandano,
 ##   "!b vex", the cig overlay / suggest-no-ads / mic / colour / Do it! actions
-##   (direct calls and the four OBS rewards over EventSub) send no chat, no OBS
+##   (direct calls and the four OBS rewards) send no chat, no OBS
 ##   action, no sound, no body; each direct call is counted in
 ##   kevin_extras_refused; the floating-menu mic / Brave / pixelate buttons
-##   change no OBS state; !snow still snows but without the Manadono line;
-##   sync_kevin_commands lists none of KEVIN_CHAT_COMMANDS.
-## - extras on: sync_kevin_commands lists exactly KEVIN_CHAT_COMMANDS (a local
-##   command_received on !irad posts nothing, issue #108), !irad / !toggle_music
+##   change no OBS state; !snow still snows but without the Manadono line.
+## - every KEVIN_CHAT_COMMANDS name has a handler in relay_commands, extras on
+##   or off (the handler refuses while they are off).
+## - extras on: !irad / !toggle_music
 ##   (gingerc4t line + Mozilla mute) / !pandano / Do it! / colour / cig / suggest
 ##   / mic (trickylady line) reach chat_hook / obs_hook, the "Do it!" reward does
-##   too, "!b vex" is no longer refused, !snow posts the Manadono line; turning
-##   the extras off again removes the commands.
+##   too, "!b vex" is no longer refused, !snow posts the Manadono line.
 ## !c_source / !mika / !scawy are only checked refused: with the extras on they
 ## load sounds from the user's sfx folder, absent on the clean smoke data dir.
 func _test_kevin_chat_commands_gated() -> void:
@@ -6556,27 +4783,10 @@ func _test_kevin_chat_commands_gated() -> void:
 	var off_detail := "chat=%s obs=%s sfx=%s bodies %d->%d refused=%d/%d obs_state_same=%s snow_still_generic=%s" % [
 		sent, obs, custom_sfx.playing, bodies0, _bodies(), refused_n, DIRECT_CALLS, obs_state_same, snow_off]
 
-	# --- registration follows the gate (no Twitch connection here) ---
-	var added_was: bool = c._commands_added
-	c._commands_added = true
-	c.sync_kevin_commands()
-	var none_registered: bool = c.kevin_command_names().is_empty() and not _command_registered("mika")
+	var handled := true
+	for n: String in RSCustom.KEVIN_CHAT_COMMANDS:
+		handled = handled and c.relay_commands.has(n)
 	s.kevin_channel_extras = true
-	c.sync_kevin_commands()
-	var names: PackedStringArray = c.kevin_command_names()
-	var want := PackedStringArray(RSCustom.KEVIN_CHAT_COMMANDS)
-	names.sort()
-	want.sort()
-	var all_registered: bool = names == want
-	for n: String in want:
-		all_registered = all_registered and _command_registered(n)
-	c.sync_kevin_commands() # idempotent: no duplicates
-	all_registered = all_registered and c.kevin_command_names().size() == want.size()
-	sent.clear()
-	for cmd: TwitchCommand in c._kevin_commands:
-		if cmd.command == "irad":
-			cmd.command_received.emit(SMOKE_USER, null, PackedStringArray())
-	var local_silent: bool = sent.is_empty()
 
 	# --- extras on ---
 	sent.clear()
@@ -6609,28 +4819,12 @@ func _test_kevin_chat_commands_gated() -> void:
 		and chat_joined.contains("Tricky") and chat_joined.contains("twitch.tv/manadono") and snow_on \
 		and not RSCustom.beans_variant_refused("vex")
 
-	# --- off again: commands removed ---
-	s.kevin_channel_extras = false
-	c.sync_kevin_commands()
-	await get_tree().process_frame
-	var removed: bool = c.kevin_command_names().is_empty() and c._kevin_commands.is_empty()
-	for n: String in want:
-		removed = removed and not _command_registered(n)
-	c._commands_added = added_was
 	c.chat_hook = Callable()
 	c.obs_hook = Callable()
 	s.kevin_channel_extras = extras_was
-	_report(NAME, default_off and off_silent and none_registered and all_registered and local_silent and on_works and removed,
-		"default_off=%s off_silent=%s(%s) off_registers_none=%s on_registers=%s(%s) irad_local_silent=%s on_works=%s(obs=[%s] chat=[%s] snow=%s) off_again_removed=%s" % [
-		default_off, off_silent, off_detail, none_registered, all_registered, names, local_silent, on_works, joined, chat_joined, snow_on, removed])
-
-
-## A TwitchCommand named `cmd_name` is in the tree (TwitchCommand.ALL_COMMANDS).
-func _command_registered(cmd_name: String) -> bool:
-	for cmd: TwitchCommand in TwitchCommand.ALL_COMMANDS:
-		if is_instance_valid(cmd) and cmd.command == cmd_name and not cmd.is_queued_for_deletion():
-			return true
-	return false
+	_report(NAME, default_off and off_silent and handled and on_works,
+		"default_off=%s off_silent=%s(%s) handlers_present=%s on_works=%s(obs=[%s] chat=[%s] snow=%s)" % [
+		default_off, off_silent, off_detail, handled, on_works, joined, chat_joined, snow_on])
 
 
 ## M2: generic commands and effects still work with kevin_channel_extras off:
@@ -6714,23 +4908,22 @@ func _command_relay_state() -> Array:
 
 
 ## Swaps every handler in RSCustom.relay_commands for a recorder that appends
-## [command, login, info.username, chatter id, args] to `calls`. Returns the real
+## [command, login, info.username, info.user_id, args] to `calls`. Returns the real
 ## table; put it back afterwards.
 func _probe_relay_commands(calls: Array) -> Dictionary[String, Callable]:
 	var c: RSCustom = RS.custom
 	var real: Dictionary[String, Callable] = c.relay_commands.duplicate()
 	for command: String in real:
-		c.relay_commands[command] = func(login: String, info: TwitchCommandInfo, args: PackedStringArray) -> void:
-			calls.append([command, login, info.username, info.original_message.chatter_user_id, Array(args)])
+		c.relay_commands[command] = func(login: String, info: RSCommandInfo, args: PackedStringArray) -> void:
+			calls.append([command, login, info.username, info.user_id, Array(args)])
 	return real
 
 
 ## relay_commands_dispatch: `command` frames through RSNivekRelay._on_message.
 ## - table: RSCustom.relay_commands holds exactly NIVEK_COMMANDS.
 ## - routing (handlers swapped for recorders): each command runs its own handler
-##   once with the chatter and the arguments; !whostream, !add_me and !n by an
-##   unknown viewer run only while Twitch is connected, !n / !add_me without a
-##   chatter never.
+##   once with the chatter and the arguments; !n without a viewer name and
+##   !add_me without a viewer id run nothing.
 ## - for real: "b 2" spawns 2 beans, and none with the Beans toggle off; "g 2"
 ##   two grenades and "g 6" none (wrapped to 0); "zerog 0.2" is clamped to 1 s;
 ##   "d" and "quack" play; "discord" posts the invite; "irad" is refused with
@@ -6752,9 +4945,7 @@ func _test_relay_commands_dispatch() -> void:
 
 	# --- routing ---
 	var calls: Array = []
-	var connected_was: bool = RS.twitcher.is_connected_to_twitch
 	var real: Dictionary[String, Callable] = _probe_relay_commands(calls)
-	RS.twitcher.is_connected_to_twitch = true
 	for command: String in NIVEK_COMMANDS:
 		calls.clear()
 		_command_frame(command, ["7"])
@@ -6767,16 +4958,8 @@ func _test_relay_commands_dispatch() -> void:
 	calls.clear()
 	_command_frame("n", [], {"user_login": ""})
 	_command_frame("add_me", [], {"user_id": ""})
-	RS.twitcher.is_connected_to_twitch = false
-	_command_frame("whostream")
-	_command_frame("add_me")
-	_command_frame("n", [], {"user_login": "rso_smoke_stranger"})
 	if not calls.is_empty():
 		bad.append("not blocked %s" % [calls])
-	_command_frame("n") # a known viewer needs no lookup
-	if calls.size() != 1:
-		bad.append("known !n %s" % [calls])
-	RS.twitcher.is_connected_to_twitch = connected_was
 	c.relay_commands = real
 
 	# --- for real ---
@@ -6910,90 +5093,36 @@ func _test_relay_commands_ignored() -> void:
 		untouched, before_ready, next_event, seq, relay._last_seq])
 
 
-## relay_commands_no_double_fire: with the commands listed for !help as after a
-## Twitch connect (Kevin extras on, twice: a reconnect lists nothing again), a
-## chat message with each command through Twitcher's EventSub signal reaches the
-## listed command (so the message does match) and runs nothing: no body, no
-## grenade, no gravity change, no chat line, no OBS action, no sound, and no
-## other listener is on it. RSCustom.on_chat runs nothing for "!b 3" either. The
-## same "!b 3" as a relay frame then spawns exactly 3. The summary still tells
-## real commands from made-up ones.
-func _test_relay_commands_no_double_fire() -> void:
-	await _settle()
+## relay_commands_counted: a command the overlay has, from a known viewer, adds
+## one to that viewer's commands in the summary; an unknown command, a malformed
+## frame and an unknown viewer add nothing. The chatter's name colour is kept
+## from the frame (RSUserMng.note_chat_color).
+func _test_relay_commands_counted() -> void:
 	_begin()
 	var c: RSCustom = RS.custom
-	var s: RSSettings = RS.settings
-	var ps: RSPhysicsScene = RS.physic_scene
-	var extras_was: bool = s.kevin_channel_extras
-	var added_was: bool = c._commands_added
-	s.kevin_channel_extras = true
-	c._commands_added = false
-	c.add_commands()
-	c.add_commands()
-	var listed: Array[TwitchCommand] = []
-	var names: PackedStringArray = []
-	for cmd: TwitchCommand in TwitchCommand.ALL_COMMANDS:
-		if c.relay_commands.has(cmd.command.to_lower()):
-			listed.append(cmd)
-			names.append(cmd.command.to_lower())
-	names.sort()
-	var want := PackedStringArray(NIVEK_COMMANDS)
-	want.sort()
-	var listed_ok: bool = names == want
-	var inert := true
-	var heard: Array[String] = []
-	for cmd: TwitchCommand in listed:
-		for conn: Dictionary in cmd.command_received.get_connections():
-			inert = inert and conn["callable"] == Callable(c, &"_on_local_command")
-		var heard_name: String = cmd.command.to_lower()
-		cmd.command_received.connect(func(_u, _i, _a) -> void: heard.append(heard_name))
-
-	var sent: Array[String] = []
-	var obs: Array = []
-	c.chat_hook = func(m: String) -> void: sent.append(m)
-	c.obs_hook = func(action: String, args: Array) -> void: obs.append([action, args])
-	var custom_sfx: AudioStreamPlayer = c.get_node("sfx_custom")
-	var d_player: AudioStreamPlayer = RS.get_node("sfx/discord")
-	var quack: AudioStreamPlayer = RS.get_node("sfx/quack")
-	for player: AudioStreamPlayer in [custom_sfx, d_player, quack]:
-		player.stop()
-	RS.manadono_snow.hide()
-	var bodies0 := _bodies()
-	var grenades0: int = ps.current_granades.size()
-	var gravity0 := _gravity()
-	var chat := TwitchChatMessage.new()
-	for command: String in NIVEK_COMMANDS:
-		var text := "!" + command + (" 3" if command in ["b", "g", "laser", "zerog"] else "")
-		var body := {"message": {"text": text, "fragments": []}, "chatter_user_id": str(SMOKE_USER_ID),
-			"chatter_user_login": SMOKE_USER, "chatter_user_name": "RsoSmokeUser",
-			"broadcaster_user_id": "1", "broadcaster_user_login": "rso_smoke_channel"}
-		RS.twitcher.eventsub.event.emit(TwitchEventsubDefinition.CHANNEL_CHAT_MESSAGE.value, body)
-		if command == "b":
-			chat = TwitchChatMessage.from_json(body)
-	c.on_chat(chat)
-	await _wait(0.4)
-	var heard_all: bool = heard.size() == NIVEK_COMMANDS.size()
-	var silent: bool = _bodies() == bodies0 and ps.current_granades.size() == grenades0 \
-		and is_equal_approx(_gravity(), gravity0) and not ps.is_nuking and not RS.manadono_snow.visible \
-		and sent.is_empty() and obs.is_empty() and not custom_sfx.playing and not d_player.playing and not quack.playing
-	var bodies1 := _bodies()
-	_command_frame("b", ["3"])
-	await _until(func(): return _bodies() >= bodies1 + 3, 2.0)
-	await _physics_frames(10)
-	var once: bool = _bodies() == bodies1 + 3
-	var summary_ok: bool = RS.summary_mng._is_command("!nuke") and not RS.summary_mng._is_command("!smoke_not_a_command")
-
-	for cmd: TwitchCommand in listed:
-		cmd.queue_free()
-	c._kevin_commands.clear()
-	c._commands_added = added_was
-	await get_tree().process_frame
-	c.chat_hook = Callable()
-	c.obs_hook = Callable()
-	s.kevin_channel_extras = extras_was
-	_report("relay_commands_no_double_fire", listed_ok and inert and heard_all and silent and once and summary_ok,
-		"listed=%s(%d) only_noop_bound=%s heard=%d/%d local_silent=%s(bodies %d -> %d chat=%s obs=%s) relay_b_3_once=%s summary_counts=%s" % [
-		listed_ok, listed.size(), inert, heard.size(), NIVEK_COMMANDS.size(), silent, bodies0, bodies1, sent, obs, once, summary_ok])
+	var calls: Array = []
+	var real: Dictionary[String, Callable] = _probe_relay_commands(calls)
+	var count := func() -> int:
+		var summary: RSSummaryMng.RSSummary = RS.summary_mng.summary
+		if summary == null or not summary.user_interactions.has(SMOKE_USER_ID):
+			return 0
+		return summary.user_interactions[SMOKE_USER_ID].commands_count
+	var viewers0: int = RS.summary_mng.summary.user_interactions.size()
+	var n0: int = count.call()
+	_command_frame("b", ["2"])
+	_command_frame("whostream")
+	var counted: bool = count.call() == n0 + 2 and calls.size() == 2
+	viewers0 = maxi(viewers0, RS.summary_mng.summary.user_interactions.size())
+	_command_frame("smoke_future_command")
+	_command_frame("b", ["2"], {"args": null})
+	_command_frame("b", ["2"], {"user_id": "990000088", "user_login": "rso_smoke_stranger"})
+	var ignored: bool = count.call() == n0 + 2 and RS.summary_mng.summary.user_interactions.size() == viewers0
+	_command_frame("b", [], {"user_color": "#112233"})
+	var user: RSUser = RS.user_mng.known[SMOKE_USER_ID]
+	var color_ok: bool = user.twitch_chat_color.is_equal_approx(Color("#112233"))
+	c.relay_commands = real
+	_report("relay_commands_counted", counted and ignored and color_ok,
+		"counted=%s ignored=%s colour_kept=%s" % [counted, ignored, color_ok])
 
 
 # ===================== Interactions tab toggles ===============================
@@ -10372,7 +8501,7 @@ func _test_sfx_commands() -> void:
 ## !discord (RSCustom.discord) posts "Join Discord: <RS.settings.discord_url>"
 ## and plays sfx/discord: the default link, a configured one, a padded one
 ## (trimmed); a blank or whitespace URL posts nothing and plays nothing. The
-## reply goes to RSCustom.chat_hook instead of Twitch chat.
+## reply goes to RSCustom.chat_hook instead of nivek.
 func _test_discord_command() -> void:
 	_begin()
 	var c: RSCustom = RS.custom
@@ -10556,10 +8685,10 @@ func _line_index(lines: PackedStringArray, needle: String, from: int) -> int:
 
 
 func _test_follow_alert_logging() -> void:
-	# One channel.follow must log every step of the follow-to-alert chain at info,
-	# in order (RSTwitcher, RSCustom, RSEventAlerts loggers on in project.godot),
+	# One relay follow must log every step of the follow-to-alert chain at info,
+	# in order (RSNivekRelay, RSCustom, RSEventAlerts loggers on in project.godot),
 	# and with event_alerts_enabled=false the skip must be logged. The whole chain
-	# runs synchronously inside on_event (names off), so no waiting is needed.
+	# runs synchronously inside the relay (names off), so no waiting is needed.
 	_begin()
 	for n in _event_alerts():
 		n.queue_free()
@@ -10568,11 +8697,14 @@ func _test_follow_alert_logging() -> void:
 	var alerts_was: bool = RS.settings.event_alerts_enabled
 	RS.settings.names_on_screen_enabled = false
 	RS.settings.event_alerts_enabled = true
+	var relay_was := _goal_relay_save()
+	RS.nivek_relay._ready_seen = true # live, not a replayed one
+	RS.nivek_relay._newest_ts = -1.0
 	var follow := {"user_id": str(SMOKE_USER_ID), "user_login": SMOKE_USER, "user_name": "RsoSmokeUser",
 		"followed_at": "2026-01-01T00:00:00Z"}
-	var lines := _capture_prints(func(): _eventsub("channel.follow", follow))
+	var lines := _capture_prints(func(): _relay_frame("follow", follow))
 	var steps := [
-		"Follow received: channel.follow user=%s" % SMOKE_USER,
+		"nivek relay: follow (live, seq %d) user=%s" % [_seq, SMOKE_USER],
 		"on_followed: user=%s" % SMOKE_USER,
 		"show_event_alert(follow) called: RsoSmokeUser just followed!",
 		"Event alert (follow) banner added in slot 0 (0 other live)",
@@ -10592,16 +8724,17 @@ func _test_follow_alert_logging() -> void:
 		n.queue_free()
 	await get_tree().process_frame
 	RS.settings.event_alerts_enabled = false
-	var off_lines := _capture_prints(func(): _eventsub("channel.follow", follow))
+	var off_lines := _capture_prints(func(): _relay_frame("follow", follow))
 	var skip_i := _line_index(off_lines, "Event alert (follow) skipped: event_alerts_enabled is off", 0)
 	var skip_logged: bool = skip_i >= 0 and _line_index(off_lines, "Event alert (follow) banner added", 0) < 0 \
 		and _line_index(off_lines, "on_followed: destructibles_names(", skip_i + 1) > skip_i
 	RS.settings.event_alerts_enabled = alerts_was
 	RS.settings.names_on_screen_enabled = names_was
+	_goal_relay_restore(relay_was)
 	var leak := false
 	# The chain's own lines must name the user only, never the user id.
 	for line: String in lines + off_lines:
-		var chain_line: bool = line.contains("Follow received:") or line.contains("on_followed:") \
+		var chain_line: bool = line.contains("nivek relay: follow") or line.contains("on_followed:") \
 			or line.contains("show_event_alert(follow)") or line.contains("Event alert (follow)")
 		if chain_line and line.contains(str(SMOKE_USER_ID)):
 			leak = true
@@ -12985,61 +11118,6 @@ func _test_custom_media_no_frame() -> void:
 		policy, p.require_video_frame, DisplayServer.get_name(), frame_check, no_frame_ok, ended, p.last_error, frame_ok, headless_ok])
 
 
-## #76 low: the sign-in reset marker can't be written after a good
-## save_settings() (its folder is missing): sync_sign_in_reset_marker() returns
-## false, keeps sign_in_reset_pending, sets sign_in_reset_marker_failed and
-## counts the failure; RS.save_settings() still returns OK but stays dirty (no
-## timer restarted) and the connect button tooltip says it is retried. The next
-## save, with the marker writable again, writes it, clears the failure and the
-## dirty flag, and the reset is still pending. A cancelled reset removes it.
-## Real state restored afterwards.
-func _test_sign_in_reset_marker_retry() -> void:
-	_begin()
-	const NAME := "sign_in_reset_marker_retry"
-	var tw: RSTwitcher = RS.twitcher
-	var path_was: String = tw.sign_in_reset_marker_path
-	var pending_was: bool = tw.sign_in_reset_pending
-	var cancelled_was: bool = tw._sign_in_reset_cancelled
-	var bad_path := "user://smoke_no_such_dir/twitch_sign_in_reset.pending"
-	var good_path := "user://smoke_sign_in_reset.pending"
-	_remove_test_file(good_path)
-	var real_marker_before: bool = FileAccess.file_exists(RSTwitcher.SIGN_IN_RESET_MARKER)
-	tw.sign_in_reset_marker_path = bad_path
-	tw.sign_in_reset_pending = true
-	tw._sign_in_reset_cancelled = false
-	var failures0: int = tw.sign_in_reset_marker_failures
-	var first: bool = tw.sync_sign_in_reset_marker()
-	var kept: bool = not first and tw.sign_in_reset_pending and tw.sign_in_reset_marker_failed \
-		and tw.sign_in_reset_marker_failures == failures0 + 1 and not FileAccess.file_exists(bad_path)
-	var save1: Error = RS.save_settings()
-	var dirty: bool = save1 == OK and RS._settings_dirty and RS._tmr_settings_save.is_stopped() \
-		and tw.sign_in_reset_pending and tw.sign_in_reset_marker_failed and tw.sign_in_reset_marker_failures == failures0 + 2
-	RS.win_config.refresh_twitch_button()
-	var tip: bool = RS.win_config.btn_connect_twitch.tooltip_text.contains("retried at the next save")
-	tw.sign_in_reset_marker_path = good_path
-	var save2: Error = RS.save_settings()
-	var retried: bool = save2 == OK and FileAccess.file_exists(good_path) and tw.sign_in_reset_pending \
-		and not tw.sign_in_reset_marker_failed and not RS._settings_dirty
-	RS.win_config.refresh_twitch_button()
-	var tip_cleared: bool = not RS.win_config.btn_connect_twitch.tooltip_text.contains("retried at the next save")
-	tw.sign_in_reset_pending = false
-	tw._sign_in_reset_cancelled = true
-	var cancel_removed: bool = tw.sync_sign_in_reset_marker() and not FileAccess.file_exists(good_path) \
-		and not tw._sign_in_reset_cancelled
-	# Restore.
-	_remove_test_file(good_path)
-	tw.sign_in_reset_marker_path = path_was
-	tw.sign_in_reset_pending = pending_was
-	tw._sign_in_reset_cancelled = cancelled_was
-	tw.sign_in_reset_marker_failed = false
-	RS.win_config.refresh_twitch_button()
-	var real_untouched: bool = FileAccess.file_exists(RSTwitcher.SIGN_IN_RESET_MARKER) == real_marker_before \
-		and tw.sign_in_reset_marker_path == RSTwitcher.SIGN_IN_RESET_MARKER
-	_report(NAME, kept and dirty and tip and retried and tip_cleared and cancel_removed and real_untouched,
-		"failed_write_keeps_pending=%s save_ok_stays_dirty=%s tooltip_says_retry=%s next_save_writes_marker=%s tooltip_cleared=%s cancel_removes=%s real_marker_untouched=%s" % [
-		kept, dirty, tip, retried, tip_cleared, cancel_removed, real_untouched])
-
-
 ## True if `path` is inside RSO_SMOKE_DATA_DIR (case-insensitive on Windows).
 func _in_smoke_dir(path: String) -> bool:
 	var root := OS.get_environment("RSO_SMOKE_DATA_DIR").replace("\\", "/").trim_suffix("/")
@@ -14913,6 +12991,594 @@ func _test_goal_bar_fade_out() -> void:
 		slow, clean, no_rearm, next_ok])
 
 
+# ============================ nivek Twitch API ================================
+# RSTwitchApi (user / stream lookups, chat, announcements, shoutouts, raids, the
+# title, rewards) with the network replaced by _api_transport for the whole run:
+# it records every call and answers from _api_script / _api_answer. Until a check
+# scripts something it answers "can't connect", so a stray call acts offline.
+const API_BASE := "https://peanutbudderbot.com/api/overlay/twitch"
+## Every call that reached the transport: {"method", "path" (route and query),
+## "url", "headers", "body" (parsed JSON, null when none was sent)}.
+var _api_calls: Array[Dictionary] = []
+## Called with a recorded call, returns what the transport answers.
+var _api_answer := Callable()
+
+
+func _api_transport(request: Dictionary) -> Dictionary:
+	var url: String = request["url"]
+	var text: String = request["body"]
+	var recorded := {
+		"method": {HTTPClient.METHOD_GET: "GET", HTTPClient.METHOD_POST: "POST", HTTPClient.METHOD_PUT: "PUT"}.get(request["method"], "?"),
+		"path": url.trim_prefix(API_BASE), "url": url, "headers": request["headers"],
+		"body": null if text.is_empty() else JSON.parse_string(text),
+	}
+	_api_calls.append(recorded)
+	if not _api_answer.is_valid():
+		return {"result": HTTPRequest.RESULT_CANT_CONNECT}
+	return _api_answer.call(recorded)
+
+
+## Every call from now on answers HTTP `code` with `body` (a Dictionary sent as
+## JSON, or a String sent as is); without arguments: can't connect again. Forgets
+## the recorded calls.
+func _api_script(code: int = 0, body: Variant = "", headers := PackedStringArray()) -> void:
+	_api_calls.clear()
+	if code == 0:
+		_api_answer = Callable()
+		return
+	var text: String = body if body is String else JSON.stringify(body)
+	_api_answer = func(_call: Dictionary) -> Dictionary: return {"code": code, "body": text, "headers": headers}
+
+
+## A dummy device token and the default relay url; returns what _api_end needs.
+func _api_begin() -> Dictionary:
+	var s: RSSettings = RS.settings
+	var saved := {"token": s.nivek_device_token, "url": s.nivek_relay_url}
+	s.nivek_device_token = SMOKE_DEVICE_TOKEN
+	s.nivek_relay_url = "wss://peanutbudderbot.com/api/overlay/connect"
+	RS.twitch_api.reset()
+	_api_script()
+	return saved
+
+
+func _api_end(saved: Dictionary) -> void:
+	_api_script()
+	RS.twitch_api.reset()
+	RS.settings.nivek_device_token = saved["token"]
+	RS.settings.nivek_relay_url = saved["url"]
+
+
+## The recorded calls as "METHOD path body" lines.
+func _api_lines() -> PackedStringArray:
+	var out := PackedStringArray()
+	for recorded: Dictionary in _api_calls:
+		out.append("%s %s %s" % [recorded["method"], recorded["path"],
+			"" if recorded["body"] == null else JSON.stringify(recorded["body"])])
+	return out
+
+
+func _api_user_json(id: String, login: String) -> Dictionary:
+	return {"id": id, "login": login, "display_name": login.capitalize(), "type": "", "broadcaster_type": "affiliate",
+		"description": "hi", "profile_image_url": "", "offline_image_url": "", "created_at": "2020-01-01T00:00:00Z"}
+
+
+## twitch_api_urls: the API base for relay urls of every shape
+## (RSTwitchApi.base_from_relay_url), and query encoding (build_url).
+func _test_twitch_api_urls() -> void:
+	_begin()
+	var bad := PackedStringArray()
+	var cases := {
+		"": "https://peanutbudderbot.com/api",
+		"wss://peanutbudderbot.com/api/overlay/connect": "https://peanutbudderbot.com/api",
+		" wss://peanutbudderbot.com/api/overlay/connect/ ": "https://peanutbudderbot.com/api",
+		"wss://peanutbudderbot.com/api/overlay/connect?x=1#y": "https://peanutbudderbot.com/api",
+		"ws://127.0.0.1:8080/overlay/connect": "http://127.0.0.1:8080",
+		"wss://bob:pw@relay.example.test/v2/overlay/connect": "https://relay.example.test/v2",
+		"relay.example.test/api/overlay/connect": "https://relay.example.test/api",
+		"wss://relay.example.test/other": "https://relay.example.test/api",
+		"wss://relay.example.test": "https://relay.example.test/api",
+		"ftp://relay.example.test/overlay/connect": "",
+		"wss:///overlay/connect": "",
+	}
+	for relay_url: String in cases:
+		var got: String = RSTwitchApi.base_from_relay_url(relay_url)
+		if got != cases[relay_url]:
+			bad.append("'%s' -> '%s'" % [relay_url, got])
+	var url: String = RSTwitchApi.build_url("https://h/api", "/user", [["login", "a b&c=d/é"], ["login", "x"]])
+	if url != "https://h/api/overlay/twitch/user?login=a%20b%26c%3Dd%2F%C3%A9&login=x":
+		bad.append("query '%s'" % url)
+	if RSTwitchApi.build_url("https://h/api", "/chat") != "https://h/api/overlay/twitch/chat":
+		bad.append("no query")
+	for pair: Array in [["42", "42"], [" 42 ", "42"], [42, "42"], [42.0, "42"], [0, ""], ["0", ""], ["", ""], [null, ""],
+			["4x", ""], ["-4", ""], [["42"], ""]]:
+		if RSTwitchApi.id_text(pair[0]) != pair[1]:
+			bad.append("id_text(%s) '%s'" % [pair[0], RSTwitchApi.id_text(pair[0])])
+	_report("twitch_api_urls", bad.is_empty(), "cases=%d problems=%s" % [cases.size(), bad])
+
+
+## twitch_api_requests: each of the ten calls sends exactly its method, path,
+## query and body, the device token only as the Authorization header (never in
+## the url or body), JSON headers, and one request; bad arguments (no id, empty
+## text) are refused before anything is sent.
+func _test_twitch_api_requests() -> void:
+	_begin()
+	var api: RSTwitchApi = RS.twitch_api
+	var saved := _api_begin()
+	var bad := PackedStringArray()
+	var long_title := "t".repeat(200)
+	var cases := [
+		["user_id", func() -> void: await api.request_user("42"), "GET", "/user?id=42", null],
+		["user_login", func() -> void: await api.request_user("", " @Some_One "), "GET", "/user?login=Some_One", null],
+		["user_color", func() -> void: await api.get_user_color(42), "GET", "/user/color?user_id=42", null],
+		["streams", func() -> void: await api.get_live_streamers_data([1, "2", 2, "x", 0]), "GET", "/streams?user_id=1&user_id=2", null],
+		["rewards", func() -> void: await api.request_rewards(false), "GET", "/rewards?only_manageable=false", null],
+		["rewards_manageable", func() -> void: await api.request_rewards(true), "GET", "/rewards?only_manageable=true", null],
+		["reward_update", func() -> void: await api.update_reward("a/b", false, "Beans"), "PUT", "/rewards/a%2Fb",
+			{"is_enabled": false, "title": "Beans"}],
+		["chat", func() -> void: await api.chat("hi \"there\" é"), "POST", "/chat", {"message": "hi \"there\" é"}],
+		["chat_other", func() -> void: await api.chat("hi", "77"), "POST", "/chat", {"message": "hi", "broadcaster_id": "77"}],
+		["announcement", func() -> void: await api.announcement("news"), "POST", "/announcement", {"message": "news", "color": "primary"}],
+		["announcement_color", func() -> void: await api.announcement("news", "purple"), "POST", "/announcement",
+			{"message": "news", "color": "purple"}],
+		["announcement_bad_color", func() -> void: await api.announcement("news", "pink"), "POST", "/announcement",
+			{"message": "news", "color": "primary"}],
+		["shoutout", func() -> void: await api.shoutout("42"), "POST", "/shoutout", {"to_broadcaster_id": "42"}],
+		["raid", func() -> void: await api.raid("42"), "POST", "/raid", {"to_broadcaster_id": "42"}],
+		["title", func() -> void: await api.set_stream_title("  New title "), "PUT", "/channel", {"title": "New title"}],
+		["title_cut", func() -> void: await api.set_stream_title(long_title), "PUT", "/channel",
+			{"title": "t".repeat(RSTwitchApi.MAX_TITLE_LENGTH)}],
+	]
+	for case: Array in cases:
+		_api_script(200, {})
+		await (case[1] as Callable).call()
+		if _api_calls.size() != 1:
+			bad.append("%s: %d calls" % [case[0], _api_calls.size()])
+			continue
+		var sent: Dictionary = _api_calls[0]
+		if sent["method"] != case[2] or sent["path"] != case[3] or sent["url"] != API_BASE + str(case[3]) or sent["body"] != case[4]:
+			bad.append("%s: %s" % [case[0], _api_lines()])
+		var auth: int = 0
+		var has_type := false
+		for header: String in sent["headers"]:
+			if header == "Authorization: Bearer " + SMOKE_DEVICE_TOKEN:
+				auth += 1
+			elif header.contains(SMOKE_DEVICE_TOKEN):
+				bad.append("%s: token in another header" % case[0])
+			has_type = has_type or header == "Content-Type: application/json"
+		if auth != 1 or has_type != (case[4] != null):
+			bad.append("%s: headers auth=%d content_type=%s" % [case[0], auth, has_type])
+		if str(sent["url"]).contains(SMOKE_DEVICE_TOKEN) or JSON.stringify(sent["body"]).contains(SMOKE_DEVICE_TOKEN):
+			bad.append("%s: token outside the header" % case[0])
+
+	_api_script(200, {})
+	for refused: RSTwitchApi.Result in [await api.request_user(""), await api.chat("  "), await api.chat("hi", "not-an-id"),
+			await api.announcement(""), await api.shoutout("0"), await api.raid(""), await api.set_stream_title(" "),
+			await api.update_reward("", true, "x")]:
+		if refused.ok or refused.code != RSTwitchApi.CODE_BAD_ARGUMENT:
+			bad.append("bad argument passed: '%s'" % refused.code)
+	if await api.get_user_color(0) != Color.TRANSPARENT or not (await api.get_live_streamers_data(["x"])).is_empty():
+		bad.append("bad lookup argument")
+	if not _api_calls.is_empty():
+		bad.append("bad arguments sent %s" % _api_lines())
+	_api_end(saved)
+	_report("twitch_api_requests", bad.is_empty(), "calls=%d problems=%s" % [cases.size(), bad])
+
+
+## twitch_api_lookups: answers become RSTwitchUser / Color / RSTwitchStream /
+## RSTwitchReward; null, missing and wrongly typed fields keep defaults; found
+## users are remembered (by id and login) until reset(), failures are not; more
+## than 100 stream ids go out in batches of 100 and a second lookup started
+## meanwhile returns nothing.
+func _test_twitch_api_lookups() -> void:
+	_begin()
+	var api: RSTwitchApi = RS.twitch_api
+	var saved := _api_begin()
+	var bad := PackedStringArray()
+
+	_api_script(200, _api_user_json("42", "some_one"))
+	var user: RSTwitchUser = await api.get_user("@Some_One")
+	var again: RSTwitchUser = await api.get_user_by_id("42")
+	if user == null or user.id != "42" or user.login != "some_one" or user.broadcaster_type != "affiliate" \
+			or again != user or _api_calls.size() != 1:
+		bad.append("user / cache (%d calls)" % _api_calls.size())
+	api.reset()
+	await api.get_user_by_id("42")
+	if _api_calls.size() != 2:
+		bad.append("reset keeps the cache")
+	api.reset()
+	_api_script(404, {"error": "no", "code": "user_not_found"})
+	var missing: RSTwitchUser = await api.get_user("nobody")
+	await api.get_user("nobody")
+	if missing != null or _api_calls.size() != 2:
+		bad.append("missing user (%d calls)" % _api_calls.size())
+	var junk := RSTwitchUser.from_json({"id": 42.0, "login": null, "display_name": 5})
+	_api_script(200, {"unexpected": true})
+	if await api.get_user_by_id("43") != null or (await api.request_user("43")).ok:
+		bad.append("answer without an account accepted")
+	if junk.id != "42" or junk.login != "" or junk.display_name != "":
+		bad.append("junk user")
+
+	for pair: Array in [["#FF7F50", Color("#FF7F50")], ["", Color.TRANSPARENT], ["nope", Color.TRANSPARENT]]:
+		_api_script(200, {"user_id": "42", "color": pair[0]})
+		if not (await api.get_user_color(42)).is_equal_approx(pair[1]):
+			bad.append("colour '%s'" % pair[0])
+
+	var ids: Array = range(1, 206)
+	_api_script()
+	_api_answer = func(recorded: Dictionary) -> Dictionary:
+		var streams: Array = []
+		for part: String in (recorded["path"] as String).get_slice("?", 1).split("&"):
+			streams.append({"id": "9", "user_id": part.get_slice("=", 1), "user_login": "s", "title": "T", "viewer_count": 3,
+				"game_id": "", "started_at": "2026-01-01T00:00:00Z"})
+		streams.append("junk")
+		return {"code": 200, "body": JSON.stringify({"streams": streams})}
+	var live: Dictionary[int, RSTwitchStream] = await api.get_live_streamers_data(ids)
+	var sizes: Array = []
+	for recorded: Dictionary in _api_calls:
+		sizes.append((recorded["path"] as String).count("user_id="))
+	if sizes != [100, 100, 5] or live.size() != 205 or live[205].viewer_count != 3 or live[1].title != "T":
+		bad.append("streams batches=%s live=%d" % [sizes, live.size()])
+	api._live_lookup_running = true
+	var during: Dictionary[int, RSTwitchStream] = await api.get_live_streamers_data([1])
+	api._live_lookup_running = false
+	if not during.is_empty() or _api_calls.size() != 3:
+		bad.append("second lookup not refused")
+
+	_api_script(200, {"rewards": [
+		{"id": "r1", "title": "Beans", "cost": 250, "image": null, "default_image": {"url_4x": "https://x/4"}, "is_enabled": true,
+			"background_color": "#00E5CB", "global_cooldown_setting": {"is_enabled": true, "global_cooldown_seconds": 60}},
+		7, {"id": null, "title": 5, "cost": "x", "image": {"url_4x": "https://x/own"}}]})
+	var rewards: Array[RSTwitchReward] = RSTwitchApi.rewards_from(await api.request_rewards(false))
+	if rewards.size() != 2 or rewards[0].cost != 250 or not rewards[0].is_enabled or rewards[0].image_url() != "" \
+			or int(rewards[0].global_cooldown_setting["global_cooldown_seconds"]) != 60 \
+			or rewards[1].id != "" or rewards[1].cost != 0 or rewards[1].image_url() != "https://x/own":
+		bad.append("rewards")
+	elif RSTwitchReward.from_json(rewards[0].to_dict()).to_dict() != rewards[0].to_dict():
+		bad.append("reward round trip")
+	if not RSTwitchApi.rewards_from(RSTwitchApi.Result.new()).is_empty():
+		bad.append("rewards of a failed call")
+	_api_end(saved)
+	_report("twitch_api_lookups", bad.is_empty(), "problems=%s" % [bad])
+
+
+## twitch_api_failures: every kind of failure comes back as a Result with its
+## code (never an error or a crash), sends exactly one request (no retry), and
+## logs one line that names the fix but never the device token, the chat text or
+## nivek's free text.
+func _test_twitch_api_failures() -> void:
+	_begin()
+	var api: RSTwitchApi = RS.twitch_api
+	var saved := _api_begin()
+	var bad := PackedStringArray()
+	const CHAT_TEXT := "smoke private chat text"
+	const FREE_TEXT := "smoke free text from the server"
+	# [HTTP code, body, headers, want code, want in the log line]
+	var cases := [
+		[401, {"error": FREE_TEXT, "code": "invalid_device_token"}, [], "invalid_device_token", "device token"],
+		[403, {"error": FREE_TEXT, "code": "twitch_reauth_required"}, [], "twitch_reauth_required", "sign in with Twitch again"],
+		[403, {"error": FREE_TEXT, "code": "missing_twitch_scope", "required_scope": "user:write:chat"}, [], "missing_twitch_scope",
+			"user:write:chat"],
+		[403, {"error": FREE_TEXT, "code": "reward_not_manageable"}, [], "reward_not_manageable", "created this reward"],
+		[403, {"error": FREE_TEXT, "code": "twitch_forbidden"}, [], "twitch_forbidden", "HTTP 403"],
+		[409, {"error": FREE_TEXT, "code": "twitch_conflict"}, [], "twitch_conflict", "HTTP 409"],
+		[422, {"error": FREE_TEXT, "code": "message_dropped"}, [], "message_dropped", "HTTP 422"],
+		[429, {"error": FREE_TEXT, "code": "twitch_rate_limited"}, ["Retry-After: 12"], "twitch_rate_limited", "12 s"],
+		[502, {"error": FREE_TEXT, "code": "twitch_unavailable"}, [], "twitch_unavailable", "HTTP 502"],
+		[502, "<html>bad gateway</html>", [], "bad_response", "HTTP 502"],
+		[500, "", [], "bad_response", "HTTP 500"],
+		[200, "not json", [], "bad_response", "HTTP 200"],
+		[200, "[1, 2]", [], "bad_response", "HTTP 200"],
+		[302, "", ["Location: https://example.test/"], "bad_response", "HTTP 302"],
+		[0, "", [], "unreachable", "could not be reached"],
+	]
+	for case: Array in cases:
+		_api_script(case[0], case[1], PackedStringArray(case[2]))
+		_logger.take_prints()
+		_logger.capture_prints = true
+		var res: RSTwitchApi.Result = await api.chat(CHAT_TEXT)
+		_logger.capture_prints = false
+		var log_text: String = "\n".join(_logger.take_prints())
+		if res.ok or res.code != case[3] or res.status != case[0] or not res.data.is_empty() or _api_calls.size() != 1:
+			bad.append("%d %s: ok=%s code=%s calls=%d" % [case[0], case[3], res.ok, res.code, _api_calls.size()])
+		if not log_text.contains(case[4]) or not log_text.contains("POST /chat failed"):
+			bad.append("%d %s: log '%s'" % [case[0], case[3], log_text.left(120)])
+		for secret: String in [SMOKE_DEVICE_TOKEN, CHAT_TEXT, FREE_TEXT]:
+			if log_text.contains(secret):
+				bad.append("%s: logged something private" % case[3])
+	_api_script(403, {"code": "missing_twitch_scope", "required_scope": "channel:manage:raids"})
+	var scope: RSTwitchApi.Result = await api.raid("42")
+	_api_script(429, {"code": "twitch_rate_limited"}, PackedStringArray(["retry-after: soon"]))
+	var limited: RSTwitchApi.Result = await api.raid("42")
+	if scope.required_scope != "channel:manage:raids" or limited.retry_after != -1:
+		bad.append("scope='%s' retry_after=%d" % [scope.required_scope, limited.retry_after])
+	# Lookups give their empty value.
+	_api_script(403, {"code": "twitch_reauth_required"})
+	if await api.get_user("x") != null or await api.get_user_by_id("5") != null \
+			or await api.get_user_color(5) != Color.TRANSPARENT or not (await api.get_live_streamers_data([1])).is_empty():
+		bad.append("lookup did not give its empty value")
+	_api_end(saved)
+	_report("twitch_api_failures", bad.is_empty(), "cases=%d problems=%s" % [cases.size(), bad])
+
+
+## twitch_api_problem_text: what the config window tells the streamer to fix. A
+## rejected token, a missing sign-in and missing scopes each give their text and
+## emit problem_changed once; a missing scope stays until that same call works;
+## a sign-in problem goes away with any call that works; other failures (offline,
+## rate limits) say nothing; a new device token starts clean.
+func _test_twitch_api_problem_text() -> void:
+	_begin()
+	var api: RSTwitchApi = RS.twitch_api
+	var saved := _api_begin()
+	var bad := PackedStringArray()
+	var changes := [0]
+	var on_change := func() -> void: changes[0] += 1
+	api.problem_changed.connect(on_change)
+	var expect := func(what: String, needle: String, want_changes: int) -> void:
+		var text: String = api.problem_text()
+		if (text != "" if needle.is_empty() else not text.contains(needle)) or changes[0] != want_changes \
+				or text.contains(SMOKE_DEVICE_TOKEN):
+			bad.append("%s: '%s' changes=%d" % [what, text, changes[0]])
+		changes[0] = 0
+	await api.chat("x")
+	expect.call("offline", "", 0)
+	_api_script(429, {"code": "twitch_rate_limited"})
+	await api.chat("x")
+	expect.call("rate limit", "", 0)
+	_api_script(403, {"code": "missing_twitch_scope", "required_scope": "user:write:chat"})
+	await api.chat("x")
+	expect.call("scope", "user:write:chat", 1)
+	await api.chat("x")
+	expect.call("same scope again", "user:write:chat", 0)
+	_api_script(200, {})
+	await api.raid("42")
+	expect.call("another call works", "user:write:chat", 0)
+	await api.chat("x")
+	expect.call("granted", "", 1)
+	_api_script(403, {"code": "twitch_reauth_required"})
+	await api.chat("x")
+	expect.call("signed out", "Sign in with Twitch again", 1)
+	_api_script(200, {})
+	await api.raid("42")
+	expect.call("signed in", "", 1)
+	_api_script(401, {"code": "invalid_device_token"})
+	await api.chat("x")
+	expect.call("token", "rejected the device token", 1)
+	api.reset()
+	expect.call("new token", "", 1)
+	api.problem_changed.disconnect(on_change)
+	_api_end(saved)
+	_report("twitch_api_problem_text", bad.is_empty(), "problems=%s" % [bad])
+
+
+## twitch_api_no_token: with no device token, or a relay url that is no address,
+## every call is refused before the transport, logs one line and gives its empty
+## value; the config window's token tooltip says what is missing.
+func _test_twitch_api_no_token() -> void:
+	_begin()
+	var api: RSTwitchApi = RS.twitch_api
+	var saved := _api_begin()
+	var bad := PackedStringArray()
+	for config: Array in [["", "wss://peanutbudderbot.com/api/overlay/connect"], [SMOKE_DEVICE_TOKEN, "ftp://x/overlay/connect"]]:
+		RS.settings.nivek_device_token = config[0]
+		RS.settings.nivek_relay_url = config[1]
+		_api_script(200, {})
+		_logger.take_prints()
+		_logger.capture_prints = true
+		for res: RSTwitchApi.Result in [await api.chat("x"), await api.announcement("x"), await api.shoutout("42"),
+				await api.raid("42"), await api.set_stream_title("x"), await api.request_rewards(true),
+				await api.update_reward("r", true, "x"), await api.request_user("42")]:
+			if res.ok or res.code != RSTwitchApi.CODE_NOT_CONFIGURED:
+				bad.append("not refused: '%s'" % res.code)
+		_logger.capture_prints = false
+		var lines: PackedStringArray = _logger.take_prints()
+		if lines.size() != 8 or "\n".join(lines).contains(SMOKE_DEVICE_TOKEN):
+			bad.append("%d log lines" % lines.size())
+		if await api.get_user("x") != null or not (await api.get_live_streamers_data([1])).is_empty():
+			bad.append("lookup value")
+		if not _api_calls.is_empty() or api.is_configured() or not api.problem_text().is_empty():
+			bad.append("calls=%d configured=%s" % [_api_calls.size(), api.is_configured()])
+	RS.settings.nivek_device_token = ""
+	var tip: bool = RS.win_config.relay_status_text().begins_with("No device token")
+	_api_end(saved)
+	_report("twitch_api_no_token", bad.is_empty() and tip, "tooltip=%s problems=%s" % [tip, bad])
+
+
+## twitch_api_callers: what the overlay's features send to nivek: chat replies,
+## !whostream, !add_me, the impersonate reward (another channel's chat), the
+## title reward, shoutouts, the raid alert. Then the same with every call failing
+## (the streamer has not signed in to nivek again): nothing raises an error.
+func _test_twitch_api_callers() -> void:
+	_begin()
+	const NEW_ID := 990000301
+	const NEW_LOGIN := "rso_smoke_new_viewer"
+	var c: RSCustom = RS.custom
+	var mng: RSUserMng = RS.user_mng
+	var saved := _api_begin()
+	var user: RSUser = mng.known[SMOKE_USER_ID]
+	var streamer_was: bool = user.is_streamer
+	var shoutout_was: String = user.shoutout_description
+	user.is_streamer = true
+	user.shoutout_description = "go see them"
+	var uid := str(SMOKE_USER_ID)
+	var bad := PackedStringArray()
+	var signed_in: Callable = func(recorded: Dictionary) -> Dictionary:
+		var path: String = recorded["path"]
+		var body := {}
+		if path.begins_with("/user/color"):
+			body = {"user_id": str(NEW_ID), "color": "#112233"}
+		elif path.begins_with("/user"):
+			body = _api_user_json(str(NEW_ID), NEW_LOGIN)
+		elif path.begins_with("/streams"):
+			body = {"streams": [{"user_id": uid, "user_login": SMOKE_USER, "title": "T"}]}
+		return {"code": 200, "body": JSON.stringify(body)}
+	var event := func(input: String) -> RSTwitchEventData:
+		return RSTwitchEventData.create_from_event_body("channel.channel_points_custom_reward_redemption.add", _reward_body("x", input))
+	var raid_target := RSUser.new()
+	raid_target.user_id = 77
+	raid_target.display_name = "Raided"
+	var chat_line: String = JSON.stringify({"message": c.discord_reply()})
+	# [name, trigger, lines sent when signed in]
+	var cases := [
+		["reply", func() -> void: _command_frame("discord"), ["POST /chat " + chat_line]],
+		["whostream", func() -> void: _command_frame("whostream"),
+			["GET /streams?", "POST /chat " + JSON.stringify({"message": "Currently streaming: RsoSmokeUser"})]],
+		["add_me_known", func() -> void: _command_frame("add_me"),
+			["POST /chat " + JSON.stringify({"message": "You are in RsoSmokeUser! You are already in..."})]],
+		["add_me_new", func() -> void: _command_frame("add_me", [], {"user_id": str(NEW_ID), "user_login": NEW_LOGIN}),
+			["GET /user?id=%d" % NEW_ID, "GET /user/color?user_id=%d" % NEW_ID, "POST /chat "]],
+		["impersonate", func() -> void: c.impersonate_iRad(event.call("@%s hello there" % SMOKE_USER)),
+			["POST /chat " + JSON.stringify({"broadcaster_id": uid, "message": "hello there"})]],
+		["impersonate_unknown", func() -> void: c.impersonate_iRad(event.call("nobody_known hello")), []],
+		["impersonate_no_text", func() -> void: c.impersonate_iRad(event.call(SMOKE_USER)), []],
+		["title", func() -> void: c.change_stream_title(event.call("Fun")),
+			["PUT /channel " + JSON.stringify({"title": "Fun - %s" % SMOKE_USER})]],
+		["shoutout", func() -> void: RS.shoutout_mng.give_shoutout(user),
+			["POST /shoutout " + JSON.stringify({"to_broadcaster_id": uid}), "POST /chat " + JSON.stringify({"message": "go see them"})]],
+		["raid_unknown", func() -> void: RS.alert_scene.initialize_raid(null, null, "x"), []],
+	]
+	for signed: bool in [true, false]:
+		for case: Array in cases:
+			if signed:
+				_api_script()
+				_api_answer = signed_in
+			else:
+				RS.twitch_api.reset()
+				_api_script(403, {"code": "twitch_reauth_required"})
+			if not signed and case[0] == "add_me_new":
+				continue # a viewer nobody can look up is an error line on purpose
+			(case[1] as Callable).call()
+			await _physics_frames(3)
+			if not signed:
+				continue
+			var lines: PackedStringArray = _api_lines()
+			var want: Array = case[2]
+			var match_ok: bool = lines.size() == want.size()
+			for i: int in mini(lines.size(), want.size()):
+				match_ok = match_ok and lines[i].begins_with(want[i])
+			if not match_ok:
+				bad.append("%s: %s" % [case[0], lines])
+		if signed:
+			if not mng.is_user_id_known(NEW_ID) or mng.known[NEW_ID].username != NEW_LOGIN \
+					or not mng.known[NEW_ID].twitch_chat_color.is_equal_approx(Color("#112233")):
+				bad.append("add_me did not add the viewer")
+			mng.known.erase(NEW_ID)
+			mng.username_to_user_id.erase(NEW_LOGIN)
+	# The raid alert's bar raids the looked-up channel when it runs out.
+	_api_script()
+	_api_answer = signed_in
+	var bars0: int = RS.alert_scene.vb_cnt.get_child_count()
+	RS.alert_scene.initialize_raid(user, raid_target, "x")
+	var bar_added: bool = RS.alert_scene.vb_cnt.get_child_count() == bars0 + 1
+	if bar_added:
+		RS.alert_scene.vb_cnt.get_child(bars0).timer.timeout.emit() # frees the bar
+	if not bar_added or _api_lines() != PackedStringArray(["POST /raid " + JSON.stringify({"to_broadcaster_id": "77"})]):
+		bad.append("raid: bar=%s %s" % [bar_added, _api_lines()])
+	(RS.get_node("sfx/discord") as AudioStreamPlayer).stop()
+	user.is_streamer = streamer_was
+	user.shoutout_description = shoutout_was
+	_api_end(saved)
+	await _physics_frames(2)
+	_report("twitch_api_callers", bad.is_empty(), "cases=%d problems=%s" % [cases.size(), bad])
+
+
+## twitch_api_panels: the settings panels' calls, on fresh instances: the live
+## panel raids and chats in the shown channel, the promo buttons announce, the
+## user search shows the found account and clears on a failed one, a user entry's
+## reload offers to delete it only when Twitch no longer has the account, and the
+## rewards list disables toggles nivek can't change, saves a change and puts the
+## toggle back when it is refused.
+func _test_twitch_api_panels() -> void:
+	_begin()
+	var saved := _api_begin()
+	var bad := PackedStringArray()
+	var panel_shown: bool = RS.pnl_settings.visible
+	var holder := Control.new()
+	add_child(holder)
+
+	var live: PnlUserLive = preload("res://instances/pnl_user_live.tscn").instantiate()
+	holder.add_child(live)
+	live.live_data = RSTwitchStream.from_json({"user_id": "77", "user_login": "x"})
+	_api_script(200, {})
+	live._on_btn_raid_current_pressed()
+	live._on_ln_chat_live_streamer_text_submitted("hello")
+	if _api_lines() != PackedStringArray(["POST /raid " + JSON.stringify({"to_broadcaster_id": "77"}),
+			"POST /chat " + JSON.stringify({"broadcaster_id": "77", "message": "hello"})]):
+		bad.append("live %s" % _api_lines())
+	RS.pnl_settings.visible = panel_shown
+
+	var promo: PnlUserPromo = preload("res://instances/users/pnl_user_promo.tscn").instantiate()
+	holder.add_child(promo)
+	var viewer := RSUser.new()
+	viewer.user_id = 77
+	viewer.username = "rso_smoke_promo"
+	viewer.display_name = "Promo"
+	viewer.website = "https://example.test"
+	promo.user = viewer
+	_api_script(200, {})
+	promo._on_btn_web_promo_pressed()
+	if _api_lines() != PackedStringArray(["POST /announcement " + JSON.stringify(
+			{"color": "primary", "message": "Check out Promo's website: https://example.test"})]):
+		bad.append("promo %s" % _api_lines())
+
+	var search: PnlSearchTwitchUser = preload("res://instances/users/pnl_search_user.tscn").instantiate()
+	holder.add_child(search)
+	_api_script(200, _api_user_json("77", "rso_smoke_found"))
+	await search._on_ln_search_username_text_submitted("rso_smoke_found")
+	var found: bool = search.t_user != null and search.t_user.id == "77"
+	_api_script(404, {"code": "user_not_found"})
+	await search._on_ln_search_user_id_text_submitted("78")
+	if not found or search.t_user != null:
+		bad.append("search found=%s cleared=%s" % [found, search.t_user == null])
+
+	var scroll := ScrollContainer.new()
+	var list := VBoxContainer.new()
+	scroll.add_child(list)
+	holder.add_child(scroll)
+	var entry: RSTwitchUserEntry = RSGlobals.btn_user_pack.instantiate()
+	entry.user = viewer
+	list.add_child(entry)
+	_api_script(403, {"code": "twitch_reauth_required"})
+	await entry.reload_all_info_from_twitch()
+	var kept: bool = not (entry.get_node(^"%pnl_delete") as Control).visible
+	_api_script(404, {"code": "user_not_found"})
+	await entry.reload_all_info_from_twitch()
+	if not kept or not (entry.get_node(^"%pnl_delete") as Control).visible:
+		bad.append("entry delete offer: failed_lookup_keeps=%s" % kept)
+
+	var rewards = preload("res://instances/pnl_rewards.tscn").instantiate()
+	holder.add_child(rewards)
+	var own := {"id": "own", "title": "Own", "cost": 1, "is_enabled": true, "background_color": "#00E5CB", "image": null}
+	var other: Dictionary = own.merged({"id": "other", "title": "Other"}, true)
+	_api_script()
+	_api_answer = func(recorded: Dictionary) -> Dictionary:
+		var listed: Array = [own] if (recorded["path"] as String).ends_with("true") else [own, other]
+		return {"code": 200, "body": JSON.stringify({"rewards": listed})}
+	await rewards.update_twitch_list()
+	var toggles: Dictionary = {}
+	for child: Node in rewards.get_node(^"%vb_twitch_list").get_children():
+		if child is EntryReward and not child.is_queued_for_deletion():
+			toggles[(child as EntryReward).reward.id] = child.get_node(^"%ck_is_active")
+	if toggles.size() != 2 or toggles["own"].disabled or not toggles["other"].disabled or not toggles["own"].button_pressed:
+		bad.append("rewards list (%d)" % toggles.size())
+	else:
+		var toggle: BaseButton = toggles["own"]
+		_api_script(200, own.merged({"is_enabled": false}, true))
+		toggle.button_pressed = false
+		await _physics_frames(3)
+		var saved_ok: bool = _api_lines() == PackedStringArray(["PUT /rewards/own " + JSON.stringify({"is_enabled": false, "title": "Own"})]) \
+			and not toggle.button_pressed and not toggle.disabled
+		_api_script(403, {"code": "reward_not_manageable"})
+		toggle.button_pressed = true
+		await _physics_frames(3)
+		if not saved_ok or toggle.button_pressed or not toggle.disabled:
+			bad.append("reward toggle saved=%s put_back=%s disabled=%s" % [saved_ok, not toggle.button_pressed, toggle.disabled])
+
+	holder.queue_free()
+	await get_tree().process_frame
+	_api_end(saved)
+	_report("twitch_api_panels", bad.is_empty(), "problems=%s" % [bad])
+
+
 # ============================ diagnostics ====================================
 # Opt-in diagnostics upload (RSDiagnostics; config window Advanced tab "Share
 # diagnostics" + "Send diagnostics"). Every request goes to a FakeHttpServer on
@@ -14923,13 +13589,14 @@ func _test_goal_bar_fade_out() -> void:
 # names, plus a settings.tres, a media file and a .cfg that must never be read.
 const DIAG_DEAD_ENDPOINT := "http://127.0.0.1:9/api/overlay/diagnostics"
 const DIAG_LOG_DIR := "user://smoke_diag_logs"
-# Configured values (RS.settings / Twitcher's token), written bare into the
+# Configured values (RS.settings), written bare into the
 # logs: short enough that no generic pattern catches them, so only collecting
 # the real values can remove them.
 const DIAG_DEVICE_TOKEN := "smkDev7Qx2Lm"
+# Of the old Twitch application, still in an older settings.tres.
+const DIAG_CLIENT_ID := "smkCid5Tk1Zq"
 const DIAG_CLIENT_SECRET := "smkSec9Wv4Kp"
 const DIAG_OBS_PASSWORD := "smkObs3Pw8"
-const DIAG_REFRESH_TOKEN := "smkRef5Tk1Zq"
 const DIAG_BROADCASTER := "SmokeCasterJo"
 const DIAG_BROADCASTER_ID := "887766554"
 const DIAG_KEEP := "SMOKE_DIAG_KEEP error 4003 Effects volume 80"
@@ -14943,7 +13610,7 @@ const DIAG_CACHED_ID_TEXT := "778899001"
 const DIAG_OLDER_KEEP := "SMOKE_DIAG_OLDER_KEEP"
 ## Must never appear in a request body (compared case-insensitively).
 const DIAG_FORBIDDEN: Array[String] = [
-	DIAG_DEVICE_TOKEN, DIAG_CLIENT_SECRET, DIAG_OBS_PASSWORD, DIAG_REFRESH_TOKEN, DIAG_BROADCASTER, DIAG_BROADCASTER_ID,
+	DIAG_DEVICE_TOKEN, DIAG_CLIENT_SECRET, DIAG_OBS_PASSWORD, DIAG_CLIENT_ID, DIAG_BROADCASTER, DIAG_BROADCASTER_ID,
 	SMOKE_USER, "RsoSmokeUser", "viewer_unknown42", "another_chatter7", "json_chatter", "JsonChatter", "secretwords",
 	"ircchatter9", "irc message text", "abcdefghijklmnopqrstuvwxyz0123", "zyxwvu9876543210zyxwvu98765432",
 	"smkBearerTok123", "smkQuery55secret", "hunter2smoke", "smkAuthCode77", "smkState88", "q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5",
@@ -14977,16 +13644,16 @@ func _diag_log_text() -> String:
 		"13 I[RSMain] Data folder: /home/smokelinuxuser/.local/share/godot/app_userdata/Ridiculous Stream",
 		"14 I[RSMain] Data folder: /Users/smokemacuser/Library/Application Support/Godot",
 		"15 I[RSNivekRelay] hello sent with " + DIAG_DEVICE_TOKEN + " (should never be logged)",
-		"16 I[RSTwitcher] secret is " + DIAG_CLIENT_SECRET + " ok",
+		"16 I[RSMain] secret is " + DIAG_CLIENT_SECRET + " ok",
 		"17 I[NoOBSWS] obs said " + DIAG_OBS_PASSWORD,
-		"18 I[RSTwitcher] refresh " + DIAG_REFRESH_TOKEN,
-		"19 I[RSTwitcher] Broadcaster set from the Twitch sign-in: " + DIAG_BROADCASTER,
+		"18 I[RSMain] app " + DIAG_CLIENT_ID,
+		"19 I[RSMain] Broadcaster broadcaster_name filled from the nivek relay: " + DIAG_BROADCASTER,
 		"20 I[TwitchChat] Listen to Chat of " + DIAG_BROADCASTER.to_lower() + " (" + DIAG_BROADCASTER_ID + ")",
-		"21 I[RSTwitcher] Chat identity -> " + DIAG_BROADCASTER + " (" + DIAG_BROADCASTER_ID + ")",
+		"21 I[RSMain] Chat identity -> " + DIAG_BROADCASTER + " (" + DIAG_BROADCASTER_ID + ")",
 		"22 I[RSCustom] Channel points redeemed. " + SMOKE_USER + " -> beans",
 		"23 I[RSCustom] RsoSmokeUser says hi",
 		"24 I[RSCustom] Power-up: 'jumpscare' (50 bits) from viewer_unknown42",
-		"25 I[RSTwitcher] Follow received: channel.follow user=another_chatter7",
+		"25 I[RSNivekRelay] nivek relay: follow (live, seq 12) user=another_chatter7",
 		"26 E[TwitchEventsub] Twitch send something undocumented: {\"user_login\": \"json_chatter\", \"user_name\": \"JsonChatter\", \"message\": {\"text\": \"hi there secretwords\"}}",
 		"27 D[TwitchAPI] {\"access_token\": \"abcdefghijklmnopqrstuvwxyz0123\", \"expires_in\": 14400}",
 		"28 D[IRC] > PASS oauth:zyxwvu9876543210zyxwvu98765432",
@@ -14994,10 +13661,10 @@ func _diag_log_text() -> String:
 		"30 D[TwitchAPI] POST https://id.twitch.tv/oauth2/token?client_secret=smkQuery55secret&grant_type=refresh_token",
 		"31 W[NoOBSWS] password: hunter2smoke",
 		"32 I[OAuth] redirect http://localhost:18297/?code=smkAuthCode77&state=smkState88",
-		"33 I[RSTwitcher] stray q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5 in a line",
+		"33 I[RSMain] stray q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5 in a line",
 		"34 D[IRC] :ircchatter9!ircchatter9@ircchatter9.tmi.twitch.tv PRIVMSG #" + DIAG_BROADCASTER.to_lower() + " :irc message text",
 		"35 D[TwitchAPI] id_token eyJsmokeJwtPart1.eyJsmokeJwtPart2.sig3smoke",
-		"36 I[RSTwitcher] contact smoke.mail@example.test",
+		"36 I[RSMain] contact smoke.mail@example.test",
 		"37 " + DIAG_KEEP,
 		# Known names that only verbatim replacement can catch (cached viewer).
 		"38 I[RSCustom] seen " + DIAG_CACHED_DISPLAY + " / " + DIAG_CACHED_LOGIN + " (" + DIAG_CACHED_ID_TEXT + ") in chat",
@@ -15010,7 +13677,7 @@ func _diag_log_text() -> String:
 		"43 D[IRC] @badge-info=;display-name=TagDisplay9;user-id=55443322;room-id=" + DIAG_BROADCASTER_ID \
 			+ " :tagchatter!tagchatter@tagchatter.tmi.twitch.tv PRIVMSG #" + DIAG_BROADCASTER.to_lower() + " :tag message text",
 		"44 D[IRC] @login=raidlogin7;msg-param-displayName=RaidDisp7;msg-id=raid :tmi.twitch.tv USERNOTICE #hashchan_six",
-		# This app's and Twitcher's own lines that name someone.
+		# This app's and older versions' own lines that name someone.
 		"45 W[RSVetting] Impersonate blocked (unknown broadcaster impertarget3). impersonator3: vettingmsgwords",
 		"46 I[RSCustom] on_followed: destructibles_names(destructname5) called",
 		"47 I[TwitchIrc] hashchannel5 joined",
@@ -15041,25 +13708,22 @@ func _diag_cleanup_logs() -> bool:
 	return not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DIAG_LOG_DIR))
 
 
-## Puts the configured secrets and names in place (RS.settings, Twitcher's
-## in-memory refresh token and a cached viewer in RSUserMng.unknown); returns
-## what to restore.
+## Puts the configured secrets and names in place (RS.settings, with the
+## old Twitch application's keys as an older settings.tres leaves them, and a
+## cached viewer in RSUserMng.unknown); returns what to restore.
 func _diag_set_secrets() -> Dictionary:
 	var s: RSSettings = RS.settings
 	var saved := {
-		"nivek_device_token": s.nivek_device_token, "client_secret": s.client_secret,
+		"nivek_device_token": s.nivek_device_token, "old_keys": s._unknown_keys.duplicate(),
 		"obs_websocket_password": s.obs_websocket_password, "broadcaster_name": s.broadcaster_name,
 		"broadcaster_id": s.broadcaster_id,
 	}
 	s.nivek_device_token = DIAG_DEVICE_TOKEN
-	s.client_secret = DIAG_CLIENT_SECRET
+	s.set("client_id", DIAG_CLIENT_ID)
+	s.set("client_secret", DIAG_CLIENT_SECRET)
 	s.obs_websocket_password = DIAG_OBS_PASSWORD
 	s.broadcaster_name = DIAG_BROADCASTER
 	s.broadcaster_id = DIAG_BROADCASTER_ID
-	var token: Object = _diag_twitch_token()
-	if token != null:
-		saved["_refresh_token"] = token.get(&"_refresh_token")
-		token.set(&"_refresh_token", DIAG_REFRESH_TOKEN)
 	var cached := RSUser.new()
 	cached.user_id = DIAG_CACHED_ID
 	cached.username = DIAG_CACHED_LOGIN
@@ -15070,20 +13734,10 @@ func _diag_set_secrets() -> Dictionary:
 
 func _diag_restore_secrets(saved: Dictionary) -> void:
 	var s: RSSettings = RS.settings
-	for k: String in ["nivek_device_token", "client_secret", "obs_websocket_password", "broadcaster_name", "broadcaster_id"]:
+	for k: String in ["nivek_device_token", "obs_websocket_password", "broadcaster_name", "broadcaster_id"]:
 		s.set(k, saved[k])
-	var token: Object = _diag_twitch_token()
-	if token != null and saved.has("_refresh_token"):
-		token.set(&"_refresh_token", saved["_refresh_token"])
+	s._unknown_keys = saved["old_keys"]
 	RS.user_mng.unknown.erase(DIAG_CACHED_ID)
-
-
-func _diag_twitch_token() -> Object:
-	var auth: Variant = RS.twitcher.get(&"auth")
-	if not (auth is Object) or not is_instance_valid(auth):
-		return null
-	var token: Variant = (auth as Object).get(&"token")
-	return token if token is Object and is_instance_valid(token) else null
 
 
 ## What is wrong with one recorded request (empty = fine): POST to the
@@ -15242,7 +13896,6 @@ func _test_config_diagnostics() -> void:
 	var sent_ok: bool = arrived and fake.requests.size() == 1 and diag.status_text == RSDiagnostics.STATUS_SENT \
 		and wc.lb_diagnostics_status.text == RSDiagnostics.STATUS_SENT and not wc.btn_send_diagnostics.disabled \
 		and diag.request_attempts == attempts0 + 1 and diag.last_trigger == RSDiagnostics.TRIGGER_MANUAL
-	var twitch_token_checked: bool = saved.has("_refresh_token")
 	# Restore: toggle off through the control, secrets back, folder gone.
 	wc.ck_share_diagnostics.button_pressed = false
 	var off_again: bool = not s.share_diagnostics_enabled and wc.btn_send_diagnostics.disabled \
@@ -15256,8 +13909,8 @@ func _test_config_diagnostics() -> void:
 	RS.save_settings()
 	_diag_attempts_before_start = diag.request_attempts
 	_report("diagnostics_manual_sanitized", on_state and sending and sent_ok and problems.is_empty() and off_again and cleaned,
-		"toggle_on_enables_button=%s sending=%s sent=%s(requests=%d status='%s') problems=%s twitch_token_checked=%s toggle_off_again=%s cleaned=%s" % [
-		on_state, sending, sent_ok, fake.requests.size(), diag.status_text, problems, twitch_token_checked, off_again, cleaned])
+		"toggle_on_enables_button=%s sending=%s sent=%s(requests=%d status='%s') problems=%s toggle_off_again=%s cleaned=%s" % [
+		on_state, sending, sent_ok, fake.requests.size(), diag.status_text, problems, off_again, cleaned])
 
 	wc.select_tab(tab0)
 	await _physics_frames(2)

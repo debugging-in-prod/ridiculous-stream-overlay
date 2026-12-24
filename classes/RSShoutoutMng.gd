@@ -31,13 +31,9 @@ func _process(_d):
 
 
 func give_shoutout(user : RSUser):
-	RS.twitcher.api.send_a_shoutout(
-		str(RS.settings.broadcaster_id),
-		str(RS.settings.broadcaster_id),
-		str(user.user_id),
-		)
+	RS.twitch_api.shoutout(str(user.user_id))
 	if user.shoutout_description != "":
-		RS.twitcher.chat(user.shoutout_description)
+		RS.twitch_api.chat(user.shoutout_description)
 
 
 func add_shoutout(user : RSUser):

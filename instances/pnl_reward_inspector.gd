@@ -5,7 +5,7 @@ class_name PnlReward
 @warning_ignore("unused_private_class_variable")
 @export_tool_button("pop") var _pop: Callable = _run_editor_populate
 
-var reward: TwitchCustomReward:
+var reward: RSTwitchReward:
 	set(val):
 		if reward == val:
 			return
@@ -47,26 +47,9 @@ func _populate() -> void:
 	%ln_title.text = reward.title
 	%ln_prompt.text = reward.prompt
 	%ln_cost.text = str(reward.cost)
-	# TwitchCustomReward.TwitchImage
-	#reward.image.url_1x
-	#reward.image.url_2x
-	#reward.image.url_4x
-	# TwitchCustomReward.DefaultImage
-	#reward.default_image.url_1x
-	#reward.default_image.url_2x
-	#reward.default_image.url_4x
 	%cl_background_color.color = Color(reward.background_color)
 	%ck_is_enabled.button_pressed = reward.is_enabled
 	%ck_is_user_input_required.button_pressed = reward.is_user_input_required
-	# TwitchCustomReward.MaxPerStreamSetting
-	#reward.max_per_stream_setting.is_enabled
-	#reward.max_per_stream_setting.max_per_stream
-	# TwitchCustomReward.MaxPerUserPerStreamSetting
-	#reward.max_per_user_per_stream_setting.is_enabled
-	#reward.max_per_user_per_stream_setting.max_per_user_per_stream
-	# TwitchCustomReward.GlobalCooldownSetting
-	#reward.global_cooldown_setting.is_enabled
-	#reward.global_cooldown_setting.global_cooldown_seconds
 	%ck_is_paused.button_pressed = reward.is_paused
 	%ck_is_in_stock.button_pressed = reward.is_in_stock
 	%ck_should_redemptions_skip_request_queue.button_pressed = reward.should_redemptions_skip_request_queue
@@ -118,46 +101,24 @@ func update_twitch() -> void:
 
 
 #region Getters
-func get_reward_from_fields() -> TwitchCustomReward:
-	var new_reward := TwitchCustomReward.create(
-		%ln_broadcaster_id.text,
-		%ln_broadcaster_login.text,
-		%ln_broadcaster_name.text,
-		%ln_id.text,
-		%ln_title.text,
-		%ln_prompt.text,
-		int(%ln_cost.text),
-		TwitchCustomReward.TwitchImage.create(
-			reward.image.url_1x,
-			reward.image.url_2x,
-			reward.image.url_4x,
-		),
-		TwitchCustomReward.DefaultImage.create(
-			reward.default_image.url_1x,
-			reward.default_image.url_2x,
-			reward.default_image.url_4x,
-		),
-		%cl_background_color.color.to_html(),
-		%ck_is_enabled.button_pressed,
-		%ck_is_user_input_required.button_pressed,
-		TwitchCustomReward.MaxPerStreamSetting.create(
-			reward.max_per_stream_setting.is_enabled,
-			reward.max_per_stream_setting.max_per_stream,
-		),
-		TwitchCustomReward.MaxPerUserPerStreamSetting.create(
-			reward.max_per_user_per_stream_setting.is_enabled,
-			reward.max_per_user_per_stream_setting.max_per_user_per_stream,
-		),
-		TwitchCustomReward.GlobalCooldownSetting.create(
-			reward.global_cooldown_setting.is_enabled,
-			reward.global_cooldown_setting.global_cooldown_seconds,
-		),
-		%ck_is_paused.button_pressed,
-		%ck_is_in_stock.button_pressed,
-		%ck_should_redemptions_skip_request_queue.button_pressed,
-		int(%ln_redemptions_redeemed_current_stream.text),
-		%ln_cooldown_expires_at.text,
-	)
+## The shown reward with the edited fields (icons and limits as they were).
+func get_reward_from_fields() -> RSTwitchReward:
+	var new_reward: RSTwitchReward = RSTwitchReward.from_json(reward.to_dict())
+	new_reward.broadcaster_id = %ln_broadcaster_id.text
+	new_reward.broadcaster_login = %ln_broadcaster_login.text
+	new_reward.broadcaster_name = %ln_broadcaster_name.text
+	new_reward.id = %ln_id.text
+	new_reward.title = %ln_title.text
+	new_reward.prompt = %ln_prompt.text
+	new_reward.cost = int(%ln_cost.text)
+	new_reward.background_color = %cl_background_color.color.to_html()
+	new_reward.is_enabled = %ck_is_enabled.button_pressed
+	new_reward.is_user_input_required = %ck_is_user_input_required.button_pressed
+	new_reward.is_paused = %ck_is_paused.button_pressed
+	new_reward.is_in_stock = %ck_is_in_stock.button_pressed
+	new_reward.should_redemptions_skip_request_queue = %ck_should_redemptions_skip_request_queue.button_pressed
+	new_reward.redemptions_redeemed_current_stream = int(%ln_redemptions_redeemed_current_stream.text)
+	new_reward.cooldown_expires_at = %ln_cooldown_expires_at.text
 	return new_reward
 #endregion
 
@@ -284,7 +245,7 @@ func _on_file_dialog_selected(
 	RS.pnl_settings.show()
 
 
-static func filename_from_reward(_reward: TwitchCustomReward) -> String:
+static func filename_from_reward(_reward: RSTwitchReward) -> String:
 	var filename: String = "%s_%s.json" % [_reward.id, _reward.title.validate_filename()]
 	return filename
 #endregion

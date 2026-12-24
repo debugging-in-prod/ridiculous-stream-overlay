@@ -107,17 +107,9 @@ theme_override_styles/panel = SubResource("StyleBoxFlat_tqhrp")
 
 [node name="lb" type="Label" parent="vb/scr/vb/sect1"]
 layout_mode = 2
-text = "Twitcher"
+text = "Image cache"
 horizontal_alignment = 1
 vertical_alignment = 1
-
-[node name="btn_reload_twitcher" type="Button" parent="vb/scr/vb"]
-layout_mode = 2
-text = "Reload Twitcher"
-
-[node name="btn_reload_commands" type="Button" parent="vb/scr/vb"]
-layout_mode = 2
-text = "Reload command handling"
 
 [node name="btn_open_cache_badges_dir" type="Button" parent="vb/scr/vb"]
 layout_mode = 2
@@ -180,8 +172,6 @@ text = "Open OBS WS request docs"
 [connection signal="value_changed" from="vb/scr/vb/hb/sl_window_scale" to="." method="_on_sl_window_scale_value_changed"]
 [connection signal="pressed" from="vb/scr/vb/btn_open_data_dir" to="." method="_on_data_dir_pressed"]
 [connection signal="pressed" from="vb/scr/vb/btn_open_user_dir" to="." method="_on_btn_open_user_dir_pressed"]
-[connection signal="pressed" from="vb/scr/vb/btn_reload_twitcher" to="." method="_on_btn_reload_twitcher_pressed"]
-[connection signal="pressed" from="vb/scr/vb/btn_reload_commands" to="." method="_on_btn_reload_commands_pressed"]
 [connection signal="pressed" from="vb/scr/vb/btn_open_cache_badges_dir" to="." method="_on_btn_open_cache_badges_dir_pressed"]
 [connection signal="pressed" from="vb/scr/vb/btn_open_cache_emotes_dir" to="." method="_on_btn_open_cache_emotes_dir_pressed"]
 [connection signal="pressed" from="vb/scr/vb/btn_open_cache_cheer_emotes_dir" to="." method="_on_btn_open_cache_cheer_emotes_dir_pressed"]

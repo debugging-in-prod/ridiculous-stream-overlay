@@ -13,7 +13,7 @@ content_margin_bottom = 8.0
 oversampling_override = 1.0
 title = "Overlay Configuration"
 position = Vector2i(0, 36)
-size = Vector2i(600, 560)
+size = Vector2i(600, 573)
 min_size = Vector2i(420, 420)
 theme = ExtResource("2_wcthm")
 script = ExtResource("1_fkr7n")
@@ -57,19 +57,6 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 8
 
-[node name="lb_twitch_login" type="Label" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "(not configured)"
-
-[node name="btn_connect_twitch" type="Button" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "Connect with Twitcher"
-
-[node name="hs_twitch" type="HSeparator" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
-layout_mode = 2
-
 [node name="gc_fields" type="GridContainer" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start"]
 unique_name_in_owner = true
 layout_mode = 2
@@ -90,13 +77,26 @@ placeholder_text = "Paste from peanutbudder.com"
 caret_blink = true
 secret = true
 
+[node name="lb_twitch_channel" type="Label" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start/gc_fields"]
+layout_mode = 2
+text = "Channel"
+
+[node name="lb_twitch_login" type="Label" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start/gc_fields"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 1
+clip_text = true
+text_overrun_behavior = 3
+
 [node name="hs_1" type="HSeparator" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start" unique_id=696002908]
 layout_mode = 2
 
 [node name="ck_chat_notifications" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_start/vb_start" unique_id=165687912]
 unique_name_in_owner = true
 layout_mode = 2
-tooltip_text = "Play a sound and particle burst when someone chats."
+tooltip_text = "Not available: nivek does not send chat messages to the overlay. Your choice is kept."
+disabled = true
 button_pressed = true
 text = "Chat notifications"
 
@@ -235,7 +235,6 @@ theme_type_variation = &"RSConfigPrimaryButton"
 tooltip_text = "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
 text = "Save & Start Overlay"
 
-[connection signal="pressed" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/btn_connect_twitch" to="." method="_on_btn_connect_twitch_pressed"]
 [connection signal="text_submitted" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/gc_fields/ln_device_token" to="." method="_on_ln_device_token_text_submitted"]
 [connection signal="text_submitted" from="pnl_config/mrg/vb/tabs/tab_media/vb_media/gc_media_fields/ln_discord_url" to="." method="_on_ln_discord_url_text_submitted"]
 [connection signal="pressed" from="pnl_config/mrg/vb/btn_primary" to="." method="_on_btn_primary_pressed"]

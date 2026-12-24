@@ -100,7 +100,7 @@ const STEAM_APP_IDS: Dictionary[SteamGames, int] = {
 #endregion
 
 
-static var _log: TwitchLogger = TwitchLogger.new(&"PnlSteamAppInfo")
+static var _log: RSLog = RSLog.new(&"PnlSteamAppInfo")
 var data: SteamAppData:
 	set(val):
 		data = val

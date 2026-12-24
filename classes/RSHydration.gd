@@ -13,7 +13,7 @@ class_name RSHydration
 ## the overlay window can't be read. Click-through: see RSOnScreen (the rect
 ## ignores the mouse and never joins the "UI" group).
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSHydration")
+static var _log: RSLog = RSLog.new(&"RSHydration")
 
 ## Channel-point reward title, matched exactly (case-sensitive).
 const REWARD_TITLE := "Hydration Check"

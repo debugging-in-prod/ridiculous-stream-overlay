@@ -43,7 +43,7 @@ a PR finishes an item here, remove the item. Checked against `main` @ 5eb1f90.
   Review or Release. The other catalog products (M4) still have to be created
   in the developer console.
 - Many recent config-window and widget changes (tabs, tab gaps, dark theme,
-  Interactions toggles, Twitch connect result, Discord field, custom media
+  Interactions toggles, Discord field, custom media
   drawer, slots/roulette/goal bar, Effects volume) pass headless checks but
   have not been looked at by eye on a real stream; that is covered by the
   manual checklist in `docs/FEATURES.md`.
@@ -51,11 +51,8 @@ a PR finishes an item here, remove the item. Checked against `main` @ 5eb1f90.
 Known issues:
 
 - Open GitHub issues kept here: **#48** (stale or missing class cache;
-  `RSBoot` repairs it and the upgrade test covers it, see `docs/TESTING.md`),
-  **#80** (zero-click setup vs local Twitcher auth: no longer undecided,
-  decided in favour of nivek and now near-term work, see "Near-term: replace
-  Twitcher with nivek" in section 4) and **#82** (see the issues on GitHub
-  for details).
+  `RSBoot` repairs it and the upgrade test covers it, see `docs/TESTING.md`)
+  and **#82** (see the issues on GitHub for details).
 - **Oversized startup window: not confirmed fixed.** The fit helper
   (`RSUtl.fit_and_center_window_to_display()`) runs at boot, but
   `project.godot` still sets a 1920x1080 viewport, so the window is created at
@@ -71,11 +68,10 @@ Known issues:
   "test" button, which shells out to PowerShell).
 - Custom media: on Linux the native file picker needs the XDG desktop
   portal; without it Godot shows its own file dialog (works, looks different).
-- `rs_main.tscn` still contains the original author's Twitch application
-  credentials. They are not used (credentials come from `RSSettings`), but
-  they are exposed in the repo (see section 8).
-- Signing in with a different Twitch account keeps the saved broadcaster, and
+- Pairing with a different Twitch account keeps the saved broadcaster, and
   there is no field to change `broadcaster_id` (edit `settings.tres`).
+- Nothing in the overlay sees chat messages, so several chat features are
+  idle; see "Chat features without a chat source" in section 4.
 - Upgrading past #87 (`feat/interactions-toggles`), until Kevin's stable tag
   includes it: new keys with defaults, no migration. An old `settings.tres`
   (even with `kevin_channel_extras = true`) loads the two Power-ups off
@@ -106,68 +102,34 @@ viewer clicks a redeem in the Twitch Extension (panel under the stream)
 
 ## 4. Milestones
 
-### Near-term: replace Twitcher with nivek (Twitch auth and events)
+### Near-term: Twitch through nivek, open ends
 
-Kevin's call: start soon, ahead of the milestone order. This is the M3 work
-that removes the need for users to bring their own Twitch client ID/secret.
+All Twitch traffic goes through nivek: events and chat commands over the
+relay, calls to Twitch through `RSTwitchApi` (`docs/FEATURES.md` 2b to 2e).
 
-- Goal: rotate Twitcher (`addons/twitcher`, `classes/RSTwitcher.gd`) out of
-  the overlay entirely. nivek does the Twitch API auth and delivers the
-  overlay's Twitch events over the relay.
-- Why: Twitcher runs Twitch's Authorization Code flow on the desktop, which
-  needs a `client_id` and `client_secret`, so everyone who downloads the
-  overlay has to supply both. That is a bad first-run experience. Kevin
-  doesn't love the swap but thinks it is necessary.
-- Prior design: GitHub issue
-  [#80](https://github.com/debugging-in-prod/ridiculous-stream-overlay/issues/80)
-  ("Design: Zero-click setup vs local Twitcher auth tradeoff"). Decided in
-  favour of its first alternative, server-side token exchange via nivek,
-  since nivek already holds the Twitch app credentials on the server.
-- Chat itself never goes through the relay, only typed `command` frames. The
-  old chat-through-nivek code (removed in 18ebabc) is not to be restored.
-- Deferred concern: overlay traffic plus peanutbudderbot command traffic
-  could be heavy on nivek. Kevin will deal with load when we get there.
-- Requirement: an existing `settings.tres` loads with every other setting
-  unchanged and passes `tests/run_upgrade.sh` plus a new upgrade fixture;
-  renamed keys go in `RSSettings.LEGACY_RENAMED_KEYS`; credential values are
-  never printed or logged.
-- Current state: all seven Twitch event kinds (cheer, channel-point
-  redemption, follow, sub, gift batch, resub, raid) come from the nivek relay
-  with only a device token. Cheers and redemptions use the relay whenever it
-  is configured (`RS.cheer_source()` / `RS.redemption_source()`); follows,
-  subs, gift batches, resubs and raids use it per kind while nivek's latest
-  `enabled_subscription_types` lists the kind's type, else Twitcher
-  (`RS.follow_source()`, `RS.sub_raid_source()`; see `docs/FEATURES.md` 2b).
-  The streamer's identity comes from nivek's ready frame and fills a blank
-  `broadcaster_id` / `broadcaster_name`. Chat commands come only from nivek
-  (live `command` frames, `docs/FEATURES.md` 2c). Everything else stays on
-  Twitcher.
-- Open (overlay side, not blocked): whether to show a gift-batch alert from
-  `sub_gift` (instead of, or collapsing, the per-recipient gifted-sub alerts)
-  and a resub alert from `resub`; neither path shows one today. Live
-  follow-bot waves are not throttled or collapsed (replayed ones are skipped).
-- Blocked on nivek before Twitcher can be removed (don't guess the wire
-  format of the rest, wait for nivek to define it):
-  - what still needs Twitcher's own chat connection: the chat notification
-    burst, Kevin's text triggers, the first-session message, chat colours,
-    summary message counts and `!help`; and sending chat and announcements;
-  - the broadcaster API calls the overlay makes (user lookups for the
-    redeemer and for follower names, custom rewards, stream title, raids,
-    shoutouts and the rest `RSTwitcher` wraps);
-  - one-click pairing in the browser, replacing the pasted device token.
-- Open questions: what replaces or drops those chat features (chat is not
-  relayed); how the streamer signs in through nivek (browser consent stays
-  with the streamer); what replaces
-  "Connect with Twitcher" in the config window; what `RS.cheer_source()`,
-  `RS.redemption_source()` and `RS.follow_source()` fall back to without a
-  relay token once Twitcher is gone; whether cheers and redemptions should
-  fall back while the relay is configured but disconnected or rejected (today
-  they then don't fire live; redemptions made meanwhile replay at the next
-  connect, counted but with no effect; follows already fall back to Twitcher
-  then; see `docs/FEATURES.md` 2a and 2b).
-- Open question for Kevin (his call): after the switch, are the saved client
-  ID and secret, `broadcaster_id` and the Twitcher OAuth files kept, ignored
-  or deleted?
+- **Chat features without a chat source** (Kevin's call: drop them, or have
+  nivek send a small typed frame for each; raw chat is not to be relayed):
+  the chat notification burst (its toggle is greyed out, the saved value is
+  kept), Kevin's text triggers (kiwi, "wb!", the dawdle easter egg), the
+  first-session-message name drop with its auto-shoutout, the message / fake
+  command / gigantify counts in the summary, and `!help`.
+- One-click pairing in the browser, replacing the pasted device token (needs
+  nivek).
+- Kevin's call: whether to delete what the old direct Twitch sign-in left
+  behind. Today the saved keys (`RSSettings.LEGACY_TWITCH_KEYS`, which include
+  a client ID and secret) stay in `settings.tres` unchanged, and `auth.conf` /
+  `encryption_key.cfg` stay in the user data folder; nothing uses them.
+- Whether to show a gift-batch alert from `sub_gift` (instead of, or
+  collapsing, the per-recipient gifted-sub alerts) and a resub alert from
+  `resub`. Live follow-bot waves are not throttled or collapsed (replayed ones
+  are skipped).
+- Whether effects should run for cheers and redemptions made while the relay
+  was disconnected (today redemptions made meanwhile replay at the next
+  connect, counted but with no effect).
+- Rewards that the overlay switches on and off have to be created by nivek's
+  Twitch application; Twitch refuses changes to any other reward. Decide where
+  they are created.
+- Load on nivek from overlay and command traffic: deal with it when it shows.
 
 ### M1: Stable everywhere
 
@@ -216,8 +178,8 @@ Remaining work items:
 
 ### M3: Near-zero setup
 
-Goal: the only required setup is the first Twitch sign-in (through nivek once
-Twitcher is replaced) and the peanutbudder token for the extension.
+Goal: the only required setup is the Twitch sign-in on peanutbudderbot.com and
+the device token it gives you.
 
 Done when:
 - A new user gets to a working overlay with just those two steps.
@@ -225,12 +187,9 @@ Done when:
 
 Work items:
 - New config menus and changed first-run flows are allowed; the current flows
-  can change. Twitch app credentials are entered in the config window.
-- Remove the need for users to bring their own Twitch client ID/secret: being
-  done by "Near-term: replace Twitcher with nivek" at the top of this
-  section.
+  can change.
 - Self-check: `tests/self_check.ps1` has not been run on PowerShell yet
-  (including its `-Auth` checks).
+  (including its `-Auth` check).
 - Later: an MCP server or small API on the peanutbudder side to create the
   device token, list redeems and trigger a test effect (also useful for test
   automation).
@@ -321,9 +280,8 @@ Work items, in order:
 
 ## 7. Next four steps
 
-1. Keep replacing Twitcher with nivek for Twitch auth and events (Near-term,
-   section 4; issue #80): the next steps wait on the nivek API calls and the
-   chat decisions listed there.
+1. Settle the open ends of running Twitch through nivek (Near-term, section
+   4), first the chat features that have no source.
 2. M1: run the tests and the manual checklist on the Windows laptop,
    including window fit at boot; look into the Rapier warnings on 4.6.3.
 3. M4: create the Bits products in the developer console and start Hosted
@@ -332,8 +290,8 @@ Work items, in order:
 
 ## 8. Needs Kevin's decision
 
-- Pre-launch: rotate the Twitch client credentials exposed in `rs_main.tscn`
-  before monetization, and remove them from the scene.
+- Pre-launch: rotate the original author's Twitch client credentials. They are
+  gone from `rs_main.tscn` but still in the git history.
 - Twitch Extension review and Bits requirements: still to research.
 - Whether to bundle ffmpeg (only needed once automatic conversion is built).
 - M5 asset replacement: which built-in assets flagged in
@@ -350,8 +308,7 @@ Work items, in order:
   Open questions: localhost-only binding and auth, how it relates
   to the nivek relay, and a command set shared with the chat commands.
 - **ESPN football tracker — scoreboard overlay element polling ESPN API for
-  live scores (parked behind the Twitcher-to-nivek swap, section 4; needs
-  Kevin's go-ahead).** Not started. Idea: a scoreboard element in the overlay
+  live scores (parked; needs Kevin's go-ahead).** Not started. Idea: a scoreboard element in the overlay
   shows live scores for one college football team picked by the streamer or
   mods (e.g. Alabama); nivek polls ESPN's public scoreboard JSON (example:
   `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?week=9&seasontype=2`),

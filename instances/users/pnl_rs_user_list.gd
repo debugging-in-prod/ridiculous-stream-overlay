@@ -204,7 +204,7 @@ func user_selected_pressed(btn_user: RSUser) -> void:
 	if not btn_user:
 		return
 	var user: RSUser = await RS.user_mng.known.get(btn_user.user_id)
-	var live_data: TwitchStream = RS.user_mng.live_streamers_data.get(btn_user.user_id)
+	var live_data: RSTwitchStream = RS.user_mng.live_streamers_data.get(btn_user.user_id)
 	user_selected.emit(user, live_data)
 
 

@@ -39,7 +39,7 @@ extends RefCounted
 ## without them reads as none, and an older build reading a newer file ignores
 ## them.
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSPaidLedger")
+static var _log: RSLog = RSLog.new(&"RSPaidLedger")
 
 const PATH := "user://paid_effects.json"
 ## Written first, then renamed over PATH (write_file).

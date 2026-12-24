@@ -1,7 +1,7 @@
 extends PanelContainer
 class_name PnlSearchTwitchUser
 
-var t_user: TwitchUser:
+var t_user: RSTwitchUser:
 	set(val):
 		t_user = val
 		update_buttons()
@@ -14,7 +14,7 @@ func _ready() -> void:
 	clear()
 
 
-func on_user_fetched(_t_user: TwitchUser) -> void:
+func on_user_fetched(_t_user: RSTwitchUser) -> void:
 	clear()
 	if not _t_user:
 		update_buttons()
@@ -49,20 +49,16 @@ func update_buttons() -> void:
 
 #region Inspector Signals
 func _on_ln_search_username_text_submitted(new_text: String) -> void:
-	if RS.twitcher.is_connected_to_twitch:
-		username_search = new_text
-		t_user = await RS.twitcher.get_user(username_search)
-		on_user_fetched(t_user)
+	username_search = new_text
+	on_user_fetched(await RS.twitch_api.get_user(username_search))
 func _on_ln_search_user_id_text_submitted(new_text: String) -> void:
-	if RS.twitcher.is_connected_to_twitch:
-		user_id_search = new_text
-		t_user = await RS.twitcher.get_user_by_id(user_id_search)
-		on_user_fetched(t_user)
+	user_id_search = new_text
+	on_user_fetched(await RS.twitch_api.get_user_by_id(user_id_search))
 
 func _on_btn_save_pressed() -> void:
 	if not t_user:
 		return
-	var user: RSUser = RSUser.from_twitcher_user(t_user)
+	var user: RSUser = RSUser.from_twitch_user(t_user)
 	RS.user_mng.save_user(user)
 	clear()
 func _on_btn_update_pressed() -> void:

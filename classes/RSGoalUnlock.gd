@@ -56,7 +56,7 @@ class_name RSGoalUnlock
 ## aborted run left keep the tag and go at the next chaos run's end. The
 ## generic celebration spawns no bodies and frees none.
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSGoalUnlock")
+static var _log: RSLog = RSLog.new(&"RSGoalUnlock")
 
 ## A bundle (KEY_CHAOS or KEY_CELEBRATION) played to its end (not emitted for
 ## one stopped early by stop_now).

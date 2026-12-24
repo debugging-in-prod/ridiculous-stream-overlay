@@ -12,11 +12,10 @@
 #
 #   --godot PATH    Godot 4.6 binary. Falls back to $GODOT, then godot4 / godot
 #                   on PATH.
-#   --online        Also check that the nivek relay host and Twitch answer over
-#                   HTTPS (curl). Sends no credentials. Off by default: without
-#                   it (and without --auth) nothing here uses the network.
-#   --auth          Also log in: send the device token to the relay and the
-#                   saved Twitch token to id.twitch.tv/oauth2/validate (needs
+#   --online        Also check that the nivek relay host answers over HTTPS
+#                   (curl). Sends no credentials. Off by default: without it
+#                   (and without --auth) nothing here uses the network.
+#   --auth          Also log in: send the device token to the relay (needs
 #                   Godot). Off by default. Run it with the overlay closed:
 #                   nivek keeps one relay connection per streamer, so a running
 #                   overlay is disconnected and has to reconnect; live events
@@ -39,13 +38,7 @@
 #   device_token                 the peanutbudder device token is set, in the
 #                                order RSNivekRelay reads it: NIVEK_DEVICE_TOKEN,
 #                                nivek_relay.env, settings.tres.
-#   twitch_app                   RSSettings.is_twitch_app_setup(): client ID,
-#                                client secret, redirect URL (blank = the default
-#                                http://localhost:18297), redirect port.
-#   twitch_ready                 RSSettings.is_twitcher_setup(): also a
-#                                broadcaster_id (filled by the first sign-in).
-#   twitch_sign_in               user://auth.conf holds a saved Twitch sign-in.
-#   relay_reachable, twitch_reachable   only with --online.
+#   relay_reachable              only with --online.
 #   relay_auth                   only with --auth: opens the relay WebSocket (the
 #                                URL RSNivekRelay._url() resolves), sends the hello
 #                                frame as RSNivekRelay._on_open() does
@@ -58,42 +51,30 @@
 #                                "handshake failed" = token rejected), or no
 #                                device token is set. Events are counted and
 #                                dropped, never acted on; the socket is closed.
-#   twitch_token                 only with --auth: GET
-#                                https://id.twitch.tv/oauth2/validate with the
-#                                saved Twitch user token (Authorization: OAuth).
-#                                PASS on 200 (login, time left, scope count), FAIL
-#                                on 401 or any other answer, SKIP with no saved
-#                                sign-in, or on 401 when the saved expiry has
-#                                passed and a non-empty refresh token is saved
-#                                (decrypted in process, never printed or sent;
-#                                normal; the overlay refreshes it when it
-#                                connects). Never
-#                                refreshes the token and calls no chat or Helix
-#                                endpoint.
-#   Both --auth checks run in tests/self_check_auth.gd, a headless Godot helper
+#   The --auth check runs in tests/self_check_auth.gd, a headless Godot helper
 #   copied into a throwaway project (no autoloads, empty user://, throwaway HOME
-#   / XDG dirs). Twitcher keeps the tokens in auth.conf AES-encrypted with the
-#   key in encryption_key.cfg, so only Godot code can read them: the helper
-#   decrypts in process, reads auth.conf, encryption_key.cfg, settings.tres,
-#   nivek_relay.env and the relay cursor read-only, and prints only its RSO_SC
-#   status lines (the rest of Godot's output is dropped; tests only:
-#   RSO_SELF_CHECK_AUTH_LOG_COPY=FILE keeps a copy of it for a leak scan). Paths reach it in env vars; the device token
-#   only as NIVEK_DEVICE_TOKEN from your own environment. No value is on argv.
+#   / XDG dirs). It reads settings.tres, nivek_relay.env and the relay cursor
+#   read-only and prints only its RSO_SC status lines (the rest of Godot's
+#   output is dropped; tests only: RSO_SELF_CHECK_AUTH_LOG_COPY=FILE keeps a copy
+#   of it for a leak scan). Paths reach it in env vars; the device token only as
+#   NIVEK_DEVICE_TOKEN from your own environment. No value is on argv.
+#   The Twitch sign-in belongs to nivek (its website), so nothing here checks
+#   it: the device token field's tooltip in the config window tells when nivek
+#   asks for a new one.
 #
 # Safety:
-#   - Never prints a token, secret, client ID or broadcaster ID: values are only
-#     tested for presence (inside awk; they are never put in a shell variable).
-#   - Reads settings.ini, settings.tres, auth.conf and nivek_relay.env; writes
-#     nothing in the user data dir or the repo. Godot runs only with a throwaway
-#     HOME / XDG dirs (so user:// is empty), the relay env vars unset and
-#     RSBoot's dry run, which never imports. The --auth helper (above) also
-#     runs with a throwaway HOME / XDG dirs.
-#   - No credential is ever put on a command line or printed: a token only
-#     leaves Godot inside the TLS request or WebSocket frame it is meant for.
-#   - The settings checks mirror RSSettings.is_twitch_app_setup() /
-#     is_twitcher_setup() on the text of settings.tres (a key that is absent has
-#     its default, as ResourceSaver writes only non-default values); they do not
-#     run the app. Keep them in step with RSSettings.gd.
+#   - Never prints a token: values are only tested for presence (inside awk;
+#     they are never put in a shell variable).
+#   - Reads settings.ini, settings.tres and nivek_relay.env; writes nothing in
+#     the user data dir or the repo. Godot runs only with a throwaway HOME / XDG
+#     dirs (so user:// is empty), the relay env vars unset and RSBoot's dry run,
+#     which never imports. The --auth helper (above) also runs with a throwaway
+#     HOME / XDG dirs.
+#   - No credential is ever put on a command line or printed: the token only
+#     leaves Godot inside the WebSocket frame it is meant for.
+#   - The settings checks work on the text of settings.tres (a key that is absent
+#     has its default, as ResourceSaver writes only non-default values); they do
+#     not run the app. Keep them in step with RSSettings.gd.
 #
 # Linux and macOS (bash). Windows: tests/self_check.ps1.
 set -uo pipefail
@@ -101,9 +82,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_NAME="Ridiculous Stream" # project.godot config/name
-REDIRECT_DEFAULT="http://localhost:18297" # RSSettings.TWITCH_REDIRECT_URL_DEFAULT
 RELAY_URL_DEFAULT="wss://peanutbudderbot.com/api/overlay/connect" # RSSettings.nivek_relay_url
-SIGN_IN_RESET_MARKER="twitch_sign_in_reset.pending" # RSTwitcher.SIGN_IN_RESET_MARKER
 
 usage() {
 	sed -n '9,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -158,18 +137,6 @@ tres_has() {
 		END { print (found ? 1 : 0) }' "$1"
 }
 
-# tres_zero FILE KEY: 1 when KEY is present with the value 0 (an int that is
-# absent keeps its non-zero default).
-tres_zero() {
-	[[ -f "$1" ]] || { echo 0; return; }
-	awk -v k="$2" '
-		/^\[/ { in_res = ($0 ~ /^\[resource\]/); next }
-		in_res && index($0, k " = ") == 1 {
-			v = substr($0, length(k) + 4); sub(/\r$/, "", v); z = (v + 0 == 0); exit
-		}
-		END { print (z ? 1 : 0) }' "$1"
-}
-
 # tres_present FILE KEY: 1 when KEY is written at all (even empty).
 tres_present() {
 	[[ -f "$1" ]] || { echo 0; return; }
@@ -207,18 +174,6 @@ env_scan() {
 			val = v
 		}
 		END { print val }' "$1"
-}
-
-# auth_has_sign_in FILE: 1 when a section holds an access_token and a non-zero
-# expire_date (what RSTwitcher.cache_has_sign_in looks for; values unread).
-auth_has_sign_in() {
-	[[ -f "$1" ]] || { echo 0; return; }
-	awk '
-		function close_sec() { if (in_sec && at && nz) found = 1 }
-		/^\[/ { close_sec(); in_sec = 1; at = 0; nz = 0; next }
-		/^access_token=/ { at = 1 }
-		/^expire_date=/ { v = substr($0, 13); sub(/\r$/, "", v); if (v + 0 != 0) nz = 1 }
-		END { close_sec(); print (found ? 1 : 0) }' "$1"
 }
 
 # ini_value FILE SECTION KEY: a settings.ini string value (a folder path; not a
@@ -359,57 +314,10 @@ elif [[ "$(tres_has "$SETTINGS" nivek_device_token 1)" == 1 ]]; then
 	token_src="settings.tres (config window)"
 fi
 
-# --- Twitch settings (RSSettings.is_twitch_app_setup / is_twitcher_setup) --------
-
-has_id="$(tres_has "$SETTINGS" client_id)"
-has_secret="$(tres_has "$SETTINGS" client_secret)"
-port_zero="$(tres_zero "$SETTINGS" redirect_port)"
-custom_redirect="$(tres_has "$SETTINGS" redirect_url 1)"
-has_bc="$(tres_has "$SETTINGS" broadcaster_id)"
-app_ok=0
-[[ "$has_id" == 1 && "$has_secret" == 1 && "$port_zero" == 0 ]] && app_ok=1
-
 if [[ -n "$token_src" ]]; then
 	pass device_token "set (source: $token_src)"
-elif (( app_ok )); then
-	skip device_token "not set: relay off, cheers come from Twitch; Bits/extension events need it (SETUP.md)"
 else
 	fail device_token "not set: NIVEK_DEVICE_TOKEN, nivek_relay.env or the config window's device token field (SETUP.md)"
-fi
-
-missing_app=()
-[[ "$has_id" == 1 ]] || missing_app+=("client ID")
-[[ "$has_secret" == 1 ]] || missing_app+=("client secret")
-[[ "$port_zero" == 0 ]] || missing_app+=("redirect_port (0)")
-if (( app_ok )); then
-	if [[ "$custom_redirect" == 1 ]]; then
-		pass twitch_app "client ID and secret set; custom redirect_url (register it on the Twitch app)"
-	else
-		pass twitch_app "client ID and secret set; redirect URL is the default $REDIRECT_DEFAULT"
-	fi
-elif [[ -n "$token_src" && "$has_id" == 0 && "$has_secret" == 0 ]]; then
-	skip twitch_app "no Twitch application: relay-only (Twitch stays off at Start)"
-else
-	joined="$(printf '%s, ' "${missing_app[@]}")"
-	fail twitch_app "missing: ${joined%, } (config window: + Twitch app credentials)"
-fi
-
-if (( ! app_ok )); then
-	skip twitch_ready "(no Twitch application)"
-	skip twitch_sign_in "(no Twitch application)"
-else
-	if [[ "$has_bc" == 1 ]]; then
-		pass twitch_ready "is_twitcher_setup: application and broadcaster set"
-	else
-		fail twitch_ready "no broadcaster yet: press Connect with Twitcher once (filled from your account)"
-	fi
-	if [[ -f "$USER_DIR/$SIGN_IN_RESET_MARKER" ]]; then
-		fail twitch_sign_in "the client ID changed while the overlay ran: the saved sign-in is cleared at the next launch; sign in again"
-	elif [[ "$(auth_has_sign_in "$USER_DIR/auth.conf")" == 1 ]]; then
-		pass twitch_sign_in "a saved Twitch sign-in exists (auth.conf)"
-	else
-		fail twitch_sign_in "no saved sign-in: press Connect with Twitcher and finish the browser sign-in"
-	fi
 fi
 
 # --- online -------------------------------------------------------------------------
@@ -422,10 +330,8 @@ url_host() { sed -E 's#^[a-zA-Z]+://##; s#[/?].*$##; s#^.*@##' <<<"$1"; }
 
 if (( ! ONLINE )); then
 	skip relay_reachable "(offline; pass --online)"
-	skip twitch_reachable "(offline; pass --online)"
 elif ! command -v curl >/dev/null 2>&1; then
 	fail relay_reachable "--online needs curl"
-	fail twitch_reachable "--online needs curl"
 else
 	# The relay URL, as RSNivekRelay._url() resolves it (a URL, not a secret;
 	# only its host is printed). Never sends the device token.
@@ -451,33 +357,23 @@ else
 			fail relay_reachable "$(url_host "$relay_url") did not answer (network, DNS or firewall)"
 		fi
 	fi
-	bad=()
-	for u in https://id.twitch.tv/oauth2/validate https://api.twitch.tv/helix/users; do
-		code="$(http_code "$u")"
-		[[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || bad+=("$(url_host "$u")")
-	done
-	if (( ${#bad[@]} == 0 )); then
-		pass twitch_reachable "id.twitch.tv and api.twitch.tv answered (no token sent)"
-	else
-		fail twitch_reachable "no answer from ${bad[*]} (network, DNS or firewall)"
-	fi
 fi
 
 # --- authenticated (--auth) ---------------------------------------------------------
 
-# run_auth_helper CHECKS: runs tests/self_check_auth.gd in a throwaway project
-# (no autoloads, empty user://) and turns its "RSO_SC <status> <check> <detail>"
-# lines into PASS/FAIL/SKIP lines; a check in CHECKS that printed nothing
-# FAILs. Nothing else from Godot's output is printed.
+# run_auth_helper: runs tests/self_check_auth.gd in a throwaway project (no
+# autoloads, empty user://) and turns its "RSO_SC <status> relay_auth <detail>"
+# line into a PASS/FAIL/SKIP line; FAIL when it printed none. Nothing else from
+# Godot's output is printed.
 run_auth_helper() {
-	local want="$1" proj="$WORK/auth-helper" log="$WORK/auth.log"
+	local proj="$WORK/auth-helper" log="$WORK/auth.log"
 	mkdir -p "$proj"
 	cp "$SCRIPT_DIR/self_check_auth.gd" "$proj/self_check_auth.gd"
 	printf '%s\n' 'config_version=5' '' '[application]' '' 'config/name="rso-self-check-auth"' '' \
 		'[debug]' '' 'file_logging/enable_file_logging=false' >"$proj/project.godot"
-	KEEP_RELAY_ENV=1 RSO_SC_CHECKS="$want" RSO_SC_USER_DIR="$USER_DIR" RSO_SC_SETTINGS="$SETTINGS" \
+	KEEP_RELAY_ENV=1 RSO_SC_USER_DIR="$USER_DIR" RSO_SC_SETTINGS="$SETTINGS" \
 		RSO_SC_ENV_FILE="$ENV_FILE" run_godot "$log" 90 --headless --path "$proj" --script res://self_check_auth.gd
-	local rc=$? line rest st nm det seen=" "
+	local rc=$? line rest st nm det
 	# Tests only (tests/verify_isolation.sh scans it for leaked values).
 	[[ -n "${RSO_SELF_CHECK_AUTH_LOG_COPY:-}" ]] && cp "$log" "$RSO_SELF_CHECK_AUTH_LOG_COPY"
 	while IFS= read -r line; do
@@ -487,45 +383,26 @@ run_auth_helper() {
 		st="${rest%% *}"; rest="${rest#* }"
 		nm="${rest%% *}"; det=""
 		[[ "$rest" == *" "* ]] && det="${rest#* }"
-		case "$nm" in relay_auth|twitch_token) ;; *) continue ;; esac
-		[[ "$seen" == *" $nm "* ]] && continue
+		[[ "$nm" == relay_auth ]] || continue
 		case "$st" in
 			PASS) pass "$nm" "$det" ;;
 			FAIL) fail "$nm" "$det" ;;
 			SKIP) skip "$nm" "$det" ;;
 			*) continue ;;
 		esac
-		seen+="$nm "
+		return
 	done <"$log"
-	local c cn
-	for c in $want; do
-		case "$c" in relay) cn=relay_auth ;; twitch) cn=twitch_token ;; *) continue ;; esac
-		[[ "$seen" == *" $cn "* ]] || fail "$cn" "the Godot helper printed no result (exit $rc)"
-	done
+	fail relay_auth "the Godot helper printed no result (exit $rc)"
 }
 
 if (( ! AUTH )); then
 	skip relay_auth "(opt-in; pass --auth)"
-	skip twitch_token "(opt-in; pass --auth)"
+elif [[ -z "$token_src" ]]; then
+	fail relay_auth "no device token set: NIVEK_DEVICE_TOKEN, nivek_relay.env or the config window's device token field (SETUP.md)"
+elif (( godot_ok )); then
+	run_auth_helper
 else
-	auth_checks=""
-	if [[ -z "$token_src" ]]; then
-		fail relay_auth "no device token set: NIVEK_DEVICE_TOKEN, nivek_relay.env or the config window's device token field (SETUP.md)"
-	elif (( godot_ok )); then
-		auth_checks+=" relay"
-	else
-		fail relay_auth "needs Godot 4.6 (runs in a headless Godot helper): pass --godot PATH, without --no-godot"
-	fi
-	if [[ -f "$USER_DIR/$SIGN_IN_RESET_MARKER" ]]; then
-		skip twitch_token "the saved sign-in is cleared at the next launch (the client ID changed); sign in again"
-	elif [[ "$(auth_has_sign_in "$USER_DIR/auth.conf")" != 1 ]]; then
-		skip twitch_token "no saved sign-in (auth.conf)"
-	elif (( godot_ok )); then
-		auth_checks+=" twitch"
-	else
-		fail twitch_token "needs Godot 4.6 (Twitcher encrypts the saved token; only a headless Godot helper can read it): pass --godot PATH, without --no-godot"
-	fi
-	[[ -n "$auth_checks" ]] && run_auth_helper "$auth_checks"
+	fail relay_auth "needs Godot 4.6 (runs in a headless Godot helper): pass --godot PATH, without --no-godot"
 fi
 
 if (( N_FAIL > 0 )); then

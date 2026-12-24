@@ -81,7 +81,7 @@ func _on_btn_promote_pressed() -> void:
 			"link": link,
 		}
 	)
-	RS.twitcher.chat(msg)
+	RS.twitch_api.chat(msg)
 func _on_btn_open_link_pressed() -> void:
 	var link: String
 	match type:

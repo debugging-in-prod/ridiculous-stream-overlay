@@ -8,8 +8,8 @@ There are four automated headless tests and one manual checklist:
 | `tests/laser_stress.tscn` | Regression test for the beans + laser physics hang (issue #9 / PR #10) | `STRESS_OK` | ~30 s |
 | `tests/isolation_check.tscn` | Regression check for the network stubs `laser_stress` uses (`tests/test_isolation.gd`), with dummy relay config and a local listener | `ISOLATION_OK` | not yet measured |
 | `tests/run_upgrade.sh` + `tests/upgrade_check.tscn` | User settings survive an update; an unreadable `settings.tres` is never overwritten; a stale or missing class cache is repaired by `RSBoot` instead of half-starting (issue #48). See [Upgrade and stale import cache tests](#upgrade-and-stale-import-cache-tests). | `run_upgrade: PASS (<case>)` | not yet measured |
-| `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (Xvfb with X11, or Wayland with `CAPTURE_DRIVER=wayland`), optionally in a Twitch state (`fresh`, `saved`, `connected`, `error`, `settled`); fails if any captured pixel is not opaque, or if the window size or the Twitch button's rect differ from the plain fresh layout. See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
-| `tests/self_check.sh` / `tests/self_check.ps1` | Not a Godot test scene: the one-command setup self-check (Godot version, class cache, device token, Twitch settings and sign-in; `--online` / `-Online` adds reachability, `--auth` / `-Auth` a real relay login and Twitch token validation through the headless helper `tests/self_check_auth.gd`). Offline by default. Its own test is step 13 of `tests/verify_isolation.sh`: the offline cases plus the `--auth` cases against the loopback fake server `tests/self_check_fake_server.gd`. See [Setup self-check](#setup-self-check). | `self_check: PASS` | a few seconds |
+| `tests/run_capture.sh` + `tests/config_capture.tscn` | Not headless: the startup window state and an image of the config window on a real display (Xvfb with X11, or Wayland with `CAPTURE_DRIVER=wayland`), optionally with the Channel row in a given state (`no_channel`, `channel`); fails if any captured pixel is not opaque, or if the window size or the Channel label's rect differ from the plain first-start layout. See [Config window capture on a real display](#config-window-capture-on-a-real-display). | `CAPTURE_OK` | not yet measured |
+| `tests/self_check.sh` / `tests/self_check.ps1` | Not a Godot test scene: the one-command setup self-check (Godot version, class cache, device token; `--online` / `-Online` adds reachability, `--auth` / `-Auth` a real relay login through the headless helper `tests/self_check_auth.gd`). Offline by default. Its own test is step 13 of `tests/verify_isolation.sh`: the offline cases plus the `--auth` cases against the loopback fake server `tests/self_check_fake_server.gd`. See [Setup self-check](#setup-self-check). | `self_check: PASS` | a few seconds |
 | [FEATURES.md → Manual by-eye checklist](FEATURES.md#manual-by-eye-checklist) | Transparency, always-on-top, click-through, window fit, config round-trip. These can't be checked headless. | you | ~5 min |
 
 All automated tests boot the real `RS` autoload (`rs_main.tscn`). The
@@ -18,7 +18,8 @@ isolation comes from two places:
 - **The wrapper** (`tests/run_smoke.sh`, `tests/run_smoke.ps1`) gives each run
   a throwaway user data dir and unsets `NIVEK_DEVICE_TOKEN` and
   `NIVEK_RELAY_URL`.
-- **The test script** blanks the relay and Twitch settings in memory, pins the
+- **The test script** blanks the relay settings in memory (which also leaves
+  the calls to Twitch with no address or token), pins the
   relay's `nivek_relay.env` cache empty so a file in the checkout is never
   read, and refuses to run outside the throwaway data dir.
   - `smoke_all.gd` does this itself.
@@ -26,13 +27,11 @@ isolation comes from two places:
 
 The wrapper alone is not enough. Without the test-side stubs, a run reads
 `res://nivek_relay.env` and can reach the production relay. Without the
-wrapper, a run uses your real `settings.tres`, Twitch tokens and relay cursor.
+wrapper, a run uses your real `settings.tres` and relay cursor.
 
-**Scope:** these stubs cover the nivek relay and Twitch startup
-(`RSTwitcher.start()` aborts). They do not make the app fully offline. Nodes
-in the Twitcher add-on run their `_ready` before any test script, and they
-only stay quiet because the throwaway data dir has no Twitch tokens. Other
-code paths that may use the network have not been audited for these tests.
+**Scope:** these stubs cover the nivek relay and the Twitch API client
+(`RSTwitchApi`). They do not make the app fully offline: other code paths that
+may use the network have not been audited for these tests.
 
 ## `test/` and `tests/`
 
@@ -46,98 +45,24 @@ The two directories stay separate on purpose:
 
 | File | What it is | How to run it | Notes |
 |---|---|---|---|
-| `test/twitcher/pagination_test.gd` | Offline repro for the Twitcher paginated-response hang, using a fake transport | `--script`, see below | Prints `PASS`/`FAIL` but always exits 0. Matches the current add-on (`TwitchGetStreams.Response` has `_next_page` and `all()`). |
 | `test/user_update_test.gd` | `EditorScript` that prints a before/after table for `RSUser.update_with_user` | Script editor → File → Run | Prints only, no assertions. |
 | `test/steam_api_test.tscn` + `.gd` | `@tool` scene for trying `SteamService` / `ItchIOService` (`lib/games_info/`) from the inspector | Open the scene and pick a game in the inspector | Makes live requests to Steam and itch.io. The scene stores data from an earlier fetch. |
 | `test/test_browser_history_tab.gd` | `EditorScript` experiment that opens Brave's history page | Script editor → File → Run | Hardcoded Windows Brave path, not used by the app. Kept as is; whether it is still wanted is undecided. |
 
-### Running `test/` scripts with `--script`
+### Running scripts with `--script`
 
-**Do not use the command in `pagination_test.gd`'s header comment.** It
-runs against your real user data dir and your checkout's relay config.
+None of the files above needs it. If you write one that does: a `--script` run
+is not the smoke harness. Godot loads the project's autoloads for it as for a
+scene, so the full `RS` boots, reads (and may write) the user data dir, and
+connects if the script starts the overlay. It is only safe with all three of:
 
-**Do not run Godot on co1n** (the streaming PC) for any of this: its
-Flatpak build can touch the real overlay data.
+1. a clean test checkout with no `nivek_relay.env` (its token would be used);
+2. a throwaway user data dir (`XDG_DATA_HOME` on Linux, exported inside the
+   sandbox for a Flatpak; `APPDATA` on Windows);
+3. `NIVEK_DEVICE_TOKEN` and `NIVEK_RELAY_URL` unset in Godot's environment.
 
-A `--script` run is not the smoke harness. Godot 4.6 loads the project's
-autoloads for a `--script` run just as it does for a scene (`main/main.cpp`).
-So the full `RS` autoload boots. `RSMain.start_everything()` no longer starts
-the nivek relay or Twitch at launch (only "Save & Start Overlay" does, see the
-startup rule), but RS still reads and may write the user data dir, and any
-script that starts the overlay connects. The smoke harness adds protections
-that a plain `--script` run does not get:
-
-| Protection | `tests/run_smoke.*` + the test scene | Plain `--script` run |
-|---|---|---|
-| Throwaway user data dir | the wrapper sets one, and the test fails and stops if it isn't in use | only if you set it yourself |
-| `NIVEK_DEVICE_TOKEN` / `NIVEK_RELAY_URL` env vars cleared | the wrapper clears them | only if you clear them yourself |
-| `res://nivek_relay.env` ignored | the test empties the relay's env-file cache | **no**: `RSNivekRelay` reads the file from the checkout |
-| Relay and Twitch settings blanked | the test blanks them | only if the data dir is fresh |
-
-This applies to `smoke_all`, `laser_stress` and `isolation_check`.
-
-The relay reads its settings from three places, in this order: env vars,
-then `res://nivek_relay.env` in the checkout, then `settings.tres` in the
-user data dir. Its URL falls back to the production URL. A fresh data dir
-and cleared env vars therefore do **not** stop it: if the checkout has a
-`nivek_relay.env` with a device token, the run connects to production
-nivek with that token and a fresh cursor.
-
-A `--script` run is only offline when all three of these hold:
-
-1. **A clean test checkout with no `nivek_relay.env`.** Use a separate
-   clone, not your working checkout, and don't copy the file into it.
-   Moving the file aside in a dev checkout also works, but it's easy to
-   forget to move it back, or to have it restored mid-run. A fresh clone
-   needs the one-time `--import` (see Requirements).
-2. **A throwaway user data dir.** It holds `settings.tres` (Twitch and
-   relay credentials), `auth.conf` (Twitch token) and the relay cursor.
-   With an empty data dir, `RSTwitcher.start()` stops at
-   `RSTwitcher.start_skip_reason` (no client ID/secret: relay-only) and the
-   relay has no token from settings.
-3. **`NIVEK_DEVICE_TOKEN` and `NIVEK_RELAY_URL` unset** in the environment
-   that Godot actually runs in.
-
-Other config sources, checked by reading the code. None needs a precaution
-beyond the three above:
-- `twitch_oauth_*.tres` are gitignored, and `rs_main.tscn` doesn't reference
-  them.
-- The Twitch values baked into `rs_main.tscn` are never used for a sign-in:
-  `RSTwitcher.apply_credentials` replaces (or, with blank settings, clears)
-  the client ID and secret first, and `RSTwitcher.start()` stops at
-  `start_skip_reason` without a client ID/secret in the user data dir.
-- `project.godot` has no `ridiculous_stream/*` credential settings.
-- The OBS module is disabled.
-
-Not checked: whether Twitcher add-on nodes make network calls on their own
-before that gate.
-
-These commands have **not been run**. Check the log for
-`nivek relay disabled` before trusting a run.
-
-Linux, native binary, from the clean test checkout:
-
-```bash
-if [ -e nivek_relay.env ]; then
-  echo "nivek_relay.env present: use a clean checkout" >&2
-else
-  D=$(mktemp -d)
-  env -u NIVEK_DEVICE_TOKEN -u NIVEK_RELAY_URL XDG_DATA_HOME=$D \
-    /path/to/godot --headless --path . --script res://test/twitcher/pagination_test.gd
-fi
-```
-
-Windows: the same three conditions apply. Use a clean test checkout with no
-`nivek_relay.env`. In that PowerShell session, set `APPDATA` to a throwaway
-folder and remove `Env:NIVEK_DEVICE_TOKEN` and `Env:NIVEK_RELAY_URL`, as
-`tests/run_smoke.ps1` does. Use a new PowerShell window so the changed
-`APPDATA` doesn't leak into other work.
-
-Flatpak: the same three conditions apply. The clean checkout must be the
-directory passed to `--path`. Export `XDG_DATA_HOME` *inside* the sandbox,
-because Flatpak overrides the host value (see Requirements). Host variables
-such as `NIVEK_DEVICE_TOKEN` can pass into the sandbox, so unset the relay
-variables inside it too, as `tests/run_smoke.sh` does.
+**Do not run Godot on co1n** (the streaming PC) for any of this: its Flatpak
+build can touch the real overlay data.
 
 ## Requirements
 
@@ -172,10 +97,11 @@ SMOKE_SCENE=res://tests/isolation_check.tscn SMOKE_MARKER=ISOLATION_OK tests/run
 
 Prerequisites for the laser stress run:
 - Use the wrapper. It supplies the throwaway data dir and `RSO_SMOKE_DATA_DIR`.
-  Without it, `laser_stress` prints `STRESS_FAIL` and exits 1. But by then the
-  Twitcher add-on has already read your real tokens.
-- The test itself ignores `nivek_relay.env` and blanks Twitch, and it prints
-  `STRESS_FAIL` if the relay or Twitch came up anyway.
+  Without it, `laser_stress` prints `STRESS_FAIL` and exits 1. But by then
+  `RS` has already read your real settings.
+- The test itself ignores `nivek_relay.env` and blanks the relay settings, and it
+  prints `STRESS_FAIL` if the relay or the Twitch API client could connect
+  anyway.
 - Run `isolation_check` once on a new machine or engine build, from a checkout
   **without** `nivek_relay.env`. It reports `clean_checkout FAIL` if the file
   is present. It proves the stubs land before the relay starts.
@@ -205,7 +131,7 @@ How the isolation works:
   The dir sits under `$HOME` because the sandbox's `/tmp` is private. If you
   run a test by hand with `XDG_DATA_HOME=$(mktemp -d) flatpak run …`, **it uses
   your real data dir**. The test then refuses to continue (`RSO_SMOKE_DATA_DIR`
-  doesn't match), but Twitcher add-on nodes have already read your real tokens.
+  doesn't match), but `RS` has already read your real settings.
 - The Flatpak needs filesystem access to the repo. The Flathub build ships
   with `filesystems=host`.
 
@@ -250,9 +176,9 @@ What it adds on top of the wrapper:
   invocation. The first wrapper run does the one-time `--import` in its own
   throwaway data dir.
 - Requires each `ISOLATION … OK` line, including the positive control
-  `control_connects`, the `STRESS: relay and Twitch inert` line, and no
+  `control_connects`, the `STRESS: relay and Twitch API inert` line, and no
   `SMOKE … FAIL` line, on top of the pass markers.
-- Requires the M5 / #76 / #77 / #78 smoke lines (`custom_media_agreement_gate`,
+- Requires the M5 / #77 / #78 smoke lines (`custom_media_agreement_gate`,
   `custom_media_formats_load`, `custom_media_unsupported_ffmpeg_hint`,
   `custom_media_path_guard`, `custom_media_persist_remove`,
   `config_custom_media_drawer`, `custom_media_persist_failure`,
@@ -261,10 +187,14 @@ What it adds on top of the wrapper:
   `custom_media_migration_rerun`, `custom_media_migration_fallback`,
   `custom_media_migration_background`, `custom_media_async_import`,
   `custom_media_playback`, `custom_media_no_frame_fallback`,
-  `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
+  `custom_media_pick_ignored_hidden`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
   the chat command lines (`relay_commands_dispatch`, `relay_commands_ignored`,
-  `relay_commands_cursor`, `relay_commands_no_double_fire`),
+  `relay_commands_cursor`, `relay_commands_counted`),
+  the relay event lines (`relay_only_start`, `relay_redemption`,
+  `relay_follow`, `relay_subscriptions_frame`, `relay_sub_raid`,
+  `relay_identity`), the `twitch_api_*` lines,
+  `settings_old_twitch_keys_kept`,
   the OBS names lines (`obs_names_configurable`, `config_obs_names_drawer`,
   `obs_custom_names_fake_obs`),
   the Interactions toggle lines (`config_interactions_sections`,
@@ -277,7 +207,7 @@ What it adds on top of the wrapper:
   `diagnostics_no_logs`, `diagnostics_http_status`,
   `settings_share_diagnostics_default`),
   the tabbed config window (`config_tabs`, `config_tab_spacing`,
-  `config_twitch_channel_tooltip`, `config_height_lock`),
+  `config_twitch_channel`, `config_height_lock`),
   `config_shown_once OK resized_while_shown=[]` and the paid ledger's
   unreadable-file rename (`paid_ledger_bad_preserved`) and the settings file
   checks (`settings_cut_off_detection`, `settings_recovery_backup`,
@@ -289,7 +219,8 @@ What it adds on top of the wrapper:
   `interactions_toggles_default`, `interactions_toggles_saved`,
   `share_diagnostics_default`, `share_diagnostics_saved_off`,
   `obs_names_default`, `obs_names_not_written`, `obs_name_save_preserves`,
-  `not_cut_off` and `saved_end_markers` in `upgrade_preserve`,
+  `not_cut_off`, `saved_end_markers`, `old_twitch_keys_kept` and
+  `old_twitch_values_not_logged` in `upgrade_preserve`,
   `upgrade_turn_stream_off` and `upgrade_newer_keys`;
   `restart_effects_volume`, `restart_obs_names`, `restart_slots_sound` and
   `no_migration_backup` in
@@ -307,7 +238,7 @@ What it adds on top of the wrapper:
   thirteen steps pass;
   otherwise nonzero, and later steps are not run.
 
-Like the tests themselves, it covers the nivek relay and Twitch startup only.
+Like the tests themselves, it covers the nivek relay and Twitch API client startup only.
 A pass does not show the app is fully offline (see **Scope** above). Linux
 only; on Windows run the `run_smoke.ps1` commands below in the same order
 (isolation check, laser stress, smoke test), stop at the first failure, and
@@ -353,8 +284,8 @@ a usage error in the bash version).
 
 ```bash
 tests/self_check.sh --godot /path/to/Godot_v4.6.1-stable_linux.x86_64
-tests/self_check.sh --online            # also relay / Twitch reachability
-tests/self_check.sh --auth              # also relay login + Twitch token validation
+tests/self_check.sh --online            # also relay reachability
+tests/self_check.sh --auth              # also relay login
 ```
 
 ```powershell
@@ -376,44 +307,34 @@ PATH; the ps1 also tries `godot_console`), `--online` / `-Online`,
 | `class_cache` | `.godot/global_script_class_cache.cfg` exists and RSBoot's dry run (`RSO_BOOT_REPAIR_DRY_RUN=1`: no import, no restart, RS loads nothing) prints `RSBOOT missing=[]` | FAIL with the import command; SKIP (file exists, freshness unchecked) without a usable Godot |
 | `data_dir` | `settings.tres` found (the folder `settings.ini`'s `data_dir` names, else user://) | SKIP when there is no user data yet; FAIL when `settings.ini` names a missing folder |
 | `settings_file` | (only printed on failure) | FAIL when `settings.tres` is not an RSSettings text resource |
-| `device_token` | set in `NIVEK_DEVICE_TOKEN`, `nivek_relay.env` or `settings.tres` (`RSNivekRelay` order; the source is named, never the value) | SKIP when a Twitch application is set (relay off); else FAIL |
-| `twitch_app` | `RSSettings.is_twitch_app_setup()`: client ID, secret, redirect URL (blank = `http://localhost:18297`), redirect port | SKIP for a relay-only install (device token, no credentials); else FAIL naming what is missing |
-| `twitch_ready` | `RSSettings.is_twitcher_setup()`: also a `broadcaster_id` | FAIL (press Connect with Twitcher once); SKIP without an application |
-| `twitch_sign_in` | `user://auth.conf` holds a sign-in (a section with an access token and a non-zero expiry, as `RSTwitcher.cache_has_sign_in` checks) and no `twitch_sign_in_reset.pending` marker | FAIL; SKIP without an application |
-| `relay_reachable`, `twitch_reachable` | `--online` only: the relay host (from the URL `RSNivekRelay` would use, `wss` probed as `https`) and `id.twitch.tv` / `api.twitch.tv` answer any HTTP status. No token is sent, so this is reachability, not a login. | SKIP offline; FAIL when nothing answers |
+| `device_token` | set in `NIVEK_DEVICE_TOKEN`, `nivek_relay.env` or `settings.tres` (`RSNivekRelay` order; the source is named, never the value) | FAIL |
+| `relay_reachable` | `--online` only: the relay host (from the URL `RSNivekRelay` would use, `wss` probed as `https`) answers any HTTP status. No token is sent, so this is reachability, not a login. | SKIP offline; FAIL when nothing answers |
 | `relay_auth` | `--auth` only: the relay WebSocket (URL as `RSNivekRelay._url()` resolves it) accepts the hello frame `RSNivekRelay._on_open()` sends (`{"type":"hello","token":<device token>,"since":<cursor>}`, `JSON.stringify`; the cursor is the overlay's saved `user://nivek_relay_cursor.txt`, read as `RSNivekRelay.read_cursor_file` does (else a complete `.tmp`; 0 without one), never written): a `ready` frame, or replayed `event` frames (nivek sends nothing before the token is authenticated, so event frames then a close / the 15 s timeout also pass; other frames alone don't). Events are counted and dropped; the socket is closed. | SKIP without `--auth`; FAIL with no device token, without Godot, on close 1008 "handshake failed" (token rejected), another close, no connection, frames without `ready` or an event, or no answer |
-| `twitch_token` | `--auth` only: `GET https://id.twitch.tv/oauth2/validate` with the saved user token (`Authorization: OAuth`) answers 200; prints the login, the time left and the scope count (never the token, client ID or user ID). Never refreshes; no chat or Helix call. | SKIP without `--auth`, with no saved sign-in or a pending sign-in reset, or on 401 when the saved expiry has passed and the section's refresh token decrypts (in process, like the access token) to a non-empty value (normal; the overlay refreshes it when it connects; the refresh token is never printed, logged or sent, and cleared after the check). Twitcher always writes the `refresh_token` key, as an encrypted empty string when there is no refresh token (implicit flow, the default when `ridiculous_stream/twitch/publish` is on), so the key alone doesn't count; FAIL on any other 401 (revoked or invalid, or expired with an empty or undecryptable refresh token), another status, no answer, a token that can't be decrypted, a client ID that differs from `settings.tres` (compared in process), or without Godot |
 
 Safety: values are only tested for presence (in awk / PowerShell helpers;
-the bash version never holds a token in a shell variable), so no token,
-secret, client ID or broadcaster ID is printed. It reads `settings.ini`,
-`settings.tres`, `auth.conf` and `nivek_relay.env` and writes nothing there.
+the bash version never holds a token in a shell variable), so no token
+is printed. It reads `settings.ini`, `settings.tres` and `nivek_relay.env` and
+writes nothing there.
 Godot runs with a throwaway `HOME` / `XDG_*` (bash) or `APPDATA` /
 `LOCALAPPDATA` (ps1) and the relay env vars unset, so its user:// is empty.
 The settings checks read the text of `settings.tres` (a key that is absent has
-its default) instead of running the app, so they must be kept in step with
-`RSSettings.is_twitch_app_setup()` / `is_twitcher_setup()`.
+its default) instead of running the app. nivek's Twitch sign-in is not checked;
+the overlay reports a problem with it in its log and in the device token
+field's tooltip.
 
-The `--auth` checks run in `tests/self_check_auth.gd`, a `SceneTree` script
+The `--auth` check runs in `tests/self_check_auth.gd`, a `SceneTree` script
 the self-check copies into a throwaway project (a minimal `project.godot`, no
 autoloads, file logging off) under the same throwaway `HOME` / `APPDATA`, run
 with `--headless --path <throwaway> --script res://self_check_auth.gd`.
-Twitcher stores the tokens in `auth.conf` AES-ECB-encrypted with the key in
-`encryption_key.cfg` (`CryptoKeyProvider`), so a shell can't read them; the
-helper decrypts in process (section `Auth-4293`, the `OAuthToken._identifier`
-in `rs_main.tscn`, else the newest `User Access Token` section) without
-`CryptoKeyProvider`, which would create a missing key file. It reads
-`auth.conf`, `encryption_key.cfg`, `settings.tres`, `nivek_relay.env` and the
-relay cursor read-only and prints only `RSO_SC <status> <check> <detail>`
+It reads `settings.tres`, `nivek_relay.env` and the relay cursor read-only and
+prints only `RSO_SC <status> relay_auth <detail>`
 lines, which the script forwards (the rest of Godot's output is dropped;
 `RSO_SELF_CHECK_AUTH_LOG_COPY=<file>`, tests only, keeps a copy of it for the
 leak scan below). Its input is env
-vars only (`RSO_SC_CHECKS`, `RSO_SC_USER_DIR`, `RSO_SC_SETTINGS`,
+vars only (`RSO_SC_USER_DIR`, `RSO_SC_SETTINGS`,
 `RSO_SC_ENV_FILE`, and your own `NIVEK_DEVICE_TOKEN` / `NIVEK_RELAY_URL`,
 kept for this run only), so no value is on a command line.
-`RSO_SELF_CHECK_TWITCH_VALIDATE_URL` (tests only) replaces the validate URL
-with a loopback `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...`
-one and is ignored otherwise. nivek keeps one relay connection per streamer
+nivek keeps one relay connection per streamer
 (`overlayrelay.Registry.Add` closes the previous one), so running `--auth`
 while the overlay is running disconnects it; it reconnects and replays, but a
 live channel-point redeem or Turn Stream Off Power-up made in that gap is
@@ -427,31 +348,25 @@ tests the bash version offline on throwaway user dirs holding fake sentinel
 values: `ready` (every step done, split `settings.ini` layout with a space in
 the path: exit 0, PASS for every offline check including the real
 `godot_version` and `class_cache` on the checkout), `fresh` (nothing set: exit
-1), `relay` (token in an env file only: exit 0, `twitch_app` SKIP),
-`no_bc` (credentials, no broadcaster or sign-in: exit 1), `bad_godot` (exit 1,
-`godot_binary` FAIL), `online` (`--online` against a fake `curl`: both
-reachability checks PASS, no real request), and the `--auth` cases against
+1), `relay` (token in an env file only: exit 0),
+`old_twitch` (only an old Twitch client ID and secret, no device token: exit
+1), `bad_godot` (exit 1,
+`godot_binary` FAIL), `online` (`--online` against a fake `curl`:
+`relay_reachable` PASS, no real request), and the `--auth` cases against
 `tests/self_check_fake_server.gd` on 127.0.0.1 (a fake relay: the good token
 gets an event and `ready`, the no-ready token two other frames and close 1000,
-anything else close 1008; a fake
-`/oauth2/validate`: the good token 200, anything else 401), with `auth.conf` /
-`encryption_key.cfg` fixtures that script encrypts like Twitcher: `auth_ok`
-(exit 0, both PASS, saved relay cursor 42), `auth_bad` (exit 1, relay
-rejected, Twitch 401 for a revoked token that hasn't expired: FAIL),
-`auth_expired` (exit 0, relay PASS from a cursor `.tmp` of 7, Twitch 401 for
-an expired token with a refresh token: SKIP), `auth_expired_norefresh` (exit
-1, Twitch 401 for an expired token with no refresh token: FAIL; the fixture
-still has the `refresh_token` key, holding an encrypted empty string as
-Twitcher writes it),
-`auth_envfile` (token from an env file, relay PASS, `twitch_token` SKIP),
+anything else close 1008): `auth_ok` (exit 0, PASS, saved relay cursor 42),
+`auth_bad` (exit 1, token rejected), `auth_cursor_tmp` (PASS, cursor from a
+complete `.tmp` of 7),
+`auth_envfile` (token from an env file, PASS),
 `auth_noready` (exit 1, the fake relay answers with frames that are neither
 `ready` nor an event, then closes normally: `relay_auth` FAIL),
 `auth_none` and `auth_no_godot` (FAIL without a token or Godot, nothing
 sent). The fake server must have seen exactly those hello frames (`since` a
-plain int, the fixture's cursor or 0, keys `since` / `token` / `type`) and
-validate requests; it logs only whether a token matched. Each case that runs
-the helper must have kept its raw Godot log (`RSO_SELF_CHECK_AUTH_LOG_COPY`). Without `--auth` both checks
-SKIP (`ready`, `fresh`). Offline proof: fake `curl` /
+plain int, the fixture's cursor or 0, keys `since` / `token` / `type`);
+it logs only whether a token matched. Each case that runs
+the helper must have kept its raw Godot log (`RSO_SELF_CHECK_AUTH_LOG_COPY`). Without `--auth` the
+check SKIPs (`ready`, `fresh`). Offline proof: fake `curl` /
 `wget` / `nc` first on PATH must not be called outside `online`, the proxy
 variables point at a closed port, and where unprivileged network namespaces
 work (`unshare -rn`) the `fresh` case also runs with no network. Every line
@@ -485,10 +400,9 @@ pointing at a separate data folder whose path has a space (the split layout),
 `settings.tres` with the credentials and a set of non-default values,
 `auth.conf`, `encryption_key.cfg` and `nivek_relay_cursor.txt`. The wrapper
 copies it in before Godot starts. Nothing is blanked in memory: the overlay is
-never started (so `RSTwitcher.start()` never runs; the fixture's blank
-`redirect_url` now means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, so its
-Twitch setup is complete, `twitch_zero_setup_*`), `auto_connect` is off, and
-its empty `nivek_relay_url` keeps the relay disabled; the scene pins the relay's
+never started, and
+its empty `nivek_relay_url` keeps the relay and the Twitch API client
+(which uses the relay's address) disabled; the scene pins the relay's
 `nivek_relay.env` cache empty. `tests/fixtures/upgrade_v2/` holds only a
 `settings.tres` (the `upgrade_v1` one plus the pre-rename Turn Stream Off keys,
 see its README) for `upgrade_turn_stream_off`; its other user files come from
@@ -513,8 +427,8 @@ which make Godot log a parse error, in `upgrade_truncated`'s `mid_line_cuts`).
 
 | Step | CASE | What it does | Passes when |
 |---|---|---|---|
-| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Interactions toggles, not in the fixture, load with the Effects ones (`beans_effect_enabled`, `grenades_effect_enabled`, `fart_effect_enabled`, `cheer_effect_enabled`) true and the Power-up ones (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`) false although the fixture has `kevin_channel_extras = true`, the config toggles show it (`interactions_toggles_default`, also in `upgrade_turn_stream_off`), and the same holds on disk after the saves (`interactions_toggles_saved`); the Twitch app credentials drawer shows the fixture client ID, its secret field is secret and blank and says a secret is saved (`twitch_credentials_loaded`), Enter with blank fields keeps both credentials and every fixture value (`twitch_credentials_blank_keeps`), new dummy credentials (`PRESERVE_TWITCH_*`) are saved next to every other fixture value unchanged (`twitch_credentials_save_preserves`), the fixture's are entered back so the file ends as the wrapper expects (`twitch_credentials_restored`), and no line logged in the whole run (a `Logger` added at start) contains the fixture or test credentials (`twitch_credentials_not_logged`); zero hand-editing (M3 Task 2): the fixture's missing `redirect_url` loads blank, means `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, is never written to disk and the drawer shows it (`twitch_zero_setup_redirect_default`), the fixture's Twitch setup is complete with it (`twitch_zero_setup_complete`), a stubbed sign-in neither looks up the account nor replaces the fixture's `broadcaster_id` / `broadcaster_name` (`twitch_zero_setup_broadcaster_kept`), nivek's ready-frame identity (`RS.apply_relay_identity`, another account or the same one) fills, changes and saves nothing (`relay_identity_keeps_saved`), the credentials check's two client ID changes each cleared the saved sign-in and reached Twitcher's OAuthSetting at once (`twitch_zero_setup_client_switch`; the fixture's `auth.conf` has no section the token uses, so the byte check below proves nothing in it was touched), "Forget saved" clears the application in memory at once and the fixture's credentials are entered back (`twitch_zero_setup_forget_in_memory`), nothing logged contains them (`twitch_zero_setup_not_logged`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries, no `user://custom_media/` folder and no `custom_media/` folder in the fixture's data folder exists, and `RS.custom_media` uses `custom_media/` in the data folder from `settings.ini` with no legacy folder and no background move (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the OBS scene / source names (`RSSettings.OBS_NAME_DEFAULTS`), not in the fixture, load as their defaults and the config drawer shows them (`obs_names_default`), the three saves write none of them (`obs_names_not_written`), and the overlay scene name saved through the drawer (Enter) is on disk next to every fixture value unchanged (`obs_name_save_preserves`); the config window's device token field shows the fixture token and the Twitch line the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
-| 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and the since-removed reward toggle `shut_down_stream_reward_enabled = true` (now a retired key); the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the retired reward key loads without error, is not migrated and has no config toggle, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); the retired-key checks (`retired_key_in_fixture`, `retired_key_gone`, `retired_keys_dropped_*`) cover `shut_down_stream_reward_enabled` here; after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `twitch_credentials_*` checks run here too. Before the first save one verified copy of the staged file is kept as `settings.tres.pre-migration-<UTC time>` (`migration_backup`: the fixture's bytes, next to `settings.tres`, saving not blocked; 04 and 06 check that no such copy is made, `no_migration_backup`). The wrapper also greps the saved file for the new key and the three OBS lines, and that the old key and the retired reward key are gone, requires exactly one pre-migration copy byte-identical to the staged file, then runs the restart boot of 04 (`restart_no_migration`: nothing migrated again) and requires that there is still exactly that one copy. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
+| 04 | `upgrade_preserve` | Imports, stages the fixture, boots `tests/upgrade_check.tscn`, which waits for `RS.all_started`, changes a newer setting through the config window handler (real debounced save), then again and sends `NOTIFICATION_WM_CLOSE_REQUEST` to RS (close-request save), then sets the Discord invite field and presses Enter (`apply_discord_url`, direct save), re-reading `settings.tres` from disk (`CACHE_MODE_IGNORE`) after each. | Every fixture key has its fixture value in memory and on disk after all three saves (new fields may be added), except retired keys (`RETIRED_KEYS` in `upgrade_check.gd`, now `max_messages_in_chat` and `shut_down_stream_reward_enabled`): each must still be in the fixture (the old-format proof, logged as `UPGRADE retired_key <name> ...`; keys in `RETIRED_KEYS_FROM_V2`, i.e. `shut_down_stream_reward_enabled`, only in the `upgrade_v2` one) and gone from `RSSettings`, the file must load as `RSSettings` without being quarantined (`not_quarantined`), and all three saves drop the key (`retired_keys_dropped_debounced`, `retired_keys_dropped_close`, `retired_keys_dropped_discord`); `discord_url`, not in the fixture, loads as the default link and the field shows it, and the Enter save writes the new link; `thanks_position`, not in the fixture, loads as `bottom_center` with "Bottom center" selected and reads back as `bottom_center` after the saves (`thanks_position_default`, `thanks_position_save_preserves`); the Turn Stream Off Power-up toggle, not in the fixture, loads as false although the fixture has `kevin_channel_extras = true` and nothing is migrated, the fixture's OBS values show in the config window's (collapsed, secret) drawer fields and OBS is not connected (`turn_stream_off_defaults`), and the toggle is still false on disk after the saves (`turn_stream_off_saved_off`); the Interactions toggles, not in the fixture, load with the Effects ones (`beans_effect_enabled`, `grenades_effect_enabled`, `fart_effect_enabled`, `cheer_effect_enabled`) true and the Power-up ones (`mullion_beanz_power_up_enabled`, `jumpscare_enabled`) false although the fixture has `kevin_channel_extras = true`, the config toggles show it (`interactions_toggles_default`, also in `upgrade_turn_stream_off`), and the same holds on disk after the saves (`interactions_toggles_saved`); the old Twitch sign-in keys in the fixture (`RSSettings.LEGACY_TWITCH_KEYS`: client ID, secret, redirect port, scopes) are still in memory and on disk with their fixture values, are not reported as unknown keys (`old_twitch_keys_kept`), and no line logged in the whole run (a `Logger` added at start) contains the client ID or secret (`old_twitch_values_not_logged`); nivek's ready-frame identity (`RS.apply_relay_identity`, another account or the same one) fills, changes and saves nothing (`relay_identity_keeps_saved`); the custom media fields (M5), not in the fixture, load as `custom_media_copyright_agreed = false` and no entries, no `user://custom_media/` folder and no `custom_media/` folder in the fixture's data folder exists, and `RS.custom_media` uses `custom_media/` in the data folder from `settings.ini` with no legacy folder and no background move (`custom_media_defaults`), and after the three saves `settings.tres` holds no `custom_media` key (`custom_media_not_written`); the OBS scene / source names (`RSSettings.OBS_NAME_DEFAULTS`), not in the fixture, load as their defaults and the config drawer shows them (`obs_names_default`), the three saves write none of them (`obs_names_not_written`), and the overlay scene name saved through the drawer (Enter) is on disk next to every fixture value unchanged (`obs_name_save_preserves`); the config window's device token field shows the fixture token and the Channel row the fixture login; no warning; `RSSettings.data_dir` is the folder from `settings.ini`. The wrapper then requires `settings.ini`, `auth.conf`, `encryption_key.cfg` byte-identical, the cursor unchanged or higher, no file deleted, no `settings.tmp.tres`, `settings.tres` rewritten (bytes differ from the fixture, and `UPGRADE saves_ok=N` with N >= 2 successful tmp + rename saves counted by `RSLoader.settings_saves_ok`; not an inode check, since ext4 can hand the second save's tmp file the inode the first save freed) and holding the fixture credentials and `discord_url = "https://discord.gg/fixtureUpgrade"`, no `SCRIPT ERROR`. `UPGRADE_OK` + `run_upgrade: PASS (upgrade_preserve)`. |
+| 05 | `upgrade_turn_stream_off` | As 04 with `tests/fixtures/upgrade_v2/data/settings.tres` (check case `turn_stream_off_migrate`): the `upgrade_v1` settings plus the Turn Stream Off toggles as PR #66 saved them before the rename, i.e. the Power-up toggle under its old key (in `RSSettings.LEGACY_RENAMED_KEYS`) = true and the since-removed reward toggle `shut_down_stream_reward_enabled = true` (now a retired key); the other user files come from `upgrade_v1`. | Everything 04 checks, with the old key compared under its new name; `turn_stream_off_power_up_enabled` loads true and its config toggle is on, the old key is in `RSSettings.migrated_keys`, the retired reward key loads without error, is not migrated and has no config toggle, the OBS values show in the drawer and OBS is not connected (`turn_stream_off_migrated`); the retired-key checks (`retired_key_in_fixture`, `retired_key_gone`, `retired_keys_dropped_*`) cover `shut_down_stream_reward_enabled` here; after the saves the file holds `turn_stream_off_power_up_enabled = true` and not the old key (`turn_stream_off_saved_migrated`). The `old_twitch_*` checks run here too. Before the first save one verified copy of the staged file is kept as `settings.tres.pre-migration-<UTC time>` (`migration_backup`: the fixture's bytes, next to `settings.tres`, saving not blocked; 04 and 06 check that no such copy is made, `no_migration_backup`). The wrapper also greps the saved file for the new key and the three OBS lines, and that the old key and the retired reward key are gone, requires exactly one pre-migration copy byte-identical to the staged file, then runs the restart boot of 04 (`restart_no_migration`: nothing migrated again) and requires that there is still exactly that one copy. `run_upgrade: PASS (upgrade_turn_stream_off)`. |
 | 06 | `upgrade_newer_keys` | As 04 with `tests/fixtures/upgrade_v3/data/settings.tres` (check case `newer_keys`), staged with CRLF line endings and without the final newline (the repo copy stays LF, `.gitattributes`). | Everything 04 checks, with the fixture's end markers and newer keys in `expected` (so each save is compared on them too); the file is not taken for a cut-off one (`not_cut_off`, every preserve-like case); the four newer keys load in file order with their values and the retired and renamed keys are not kept as unknown keys (`newer_keys_loaded`; 04 and 05 check `no_unknown_keys`); after all saves the reloaded file still holds them (`newer_keys_saved`), and the saved file has `settings_file_begin` right after the script line and `settings_file_end` as the last line (`saved_end_markers`, all preserve-like cases). The wrapper greps the saved file for the newer keys and that the retired key is gone, checks the markers, then runs the restart boot of 04 and checks a newer key is still there; no pre-migration copy. `run_upgrade: PASS (upgrade_newer_keys)`. |
 | 07 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, not reported as cut off (`not_cut_off`), no pre-migration copy, other files as in 04. |
 | 08 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 07. |
@@ -563,15 +477,17 @@ data.
   1. **Refuses to run** unless `OS.get_user_data_dir()` is inside
      `RSO_SMOKE_DATA_DIR`. You get `SMOKE isolation FAIL` and exit 1.
   2. **Stubs the network** in memory:
-     - Clears the Twitch `client_id`/`client_secret` and `auto_connect`, so
-       `RSTwitcher.start()` aborts.
      - Clears the relay token and url, and unsets the `NIVEK_*` env vars.
+     - Replaces the network of `RS.twitch_api` with a recorder
+       (`RSTwitchApi.transport_override`), so no call to Twitch leaves the
+       process.
      - Pins the relay's `nivek_relay.env` cache empty, so the relay stays
        disabled.
 - Features are triggered through their real entry points:
   - floating-menu handlers;
   - `RSCustom` command and reward functions;
-  - `RSTwitcher.on_event(...)` with EventSub-shaped payloads;
+  - the relay's own signals (`followed`, `cheered`, ...) with events built from
+    Twitch-shaped payloads;
   - `RSNivekRelay._on_message(...)` with relay JSON frames.
 - Each check then waits on frames or timers and verifies state: body counts,
   gravity, visibility, playing audio, cursor file, settings file.
@@ -579,33 +495,32 @@ data.
   GDScript backtrace, while running (via `OS.add_logger`).
 - Users are resolved through an injected fake known user (`rso_smoke_user`), so
   no Twitch API lookups happen.
-- `event_alerts` feeds EventSub `channel.follow`, `channel.raid` and
-  `channel.subscribe` payloads into `RSTwitcher.on_event` with "Names on
-  screen" off. For each one it asserts that exactly one new `CanvasLayer` in
+- `event_alerts` sends a follow, a raid and a sub through the relay's signals
+  with "Names on screen" off. For each one it asserts that exactly one new `CanvasLayer` in
   group `rs_event_alert` (`RSCustom.EVENT_ALERT_GROUP`) appears, with meta
   `event_kind` = `follow`/`raid`/`sub` and a child Label `lb_event_alert` whose
   text contains the user's name. It then waits for the alerts to free
   themselves, sets `RS.settings.event_alerts_enabled = false`, replays the three
   events and asserts that no alert spawns. Only nodes are checked, no pixels.
-- `event_alerts_gift_bomb` fires 15 gifted `channel.subscribe` events in one
+- `event_alerts_gift_bomb` fires 15 gifted sub events in one
   frame. It asserts that at most `RSCustom.EVENT_ALERT_MAX_SLOTS` (4) alerts are
   live, that every `lb_event_alert` sits in a valid slot whose bottom fits the
   configured window height (`display/window/size/viewport_height`, not the
   64x64 headless viewport), and that the
   sfx was requested exactly once (`RS.custom.event_alert_sfx_plays`). Then it
   waits for the alerts to free themselves.
-- `follow_alert_logging` feeds one EventSub `channel.follow` (names off) and
+- `follow_alert_logging` sends one relay `follow` frame (names off) and
   captures the info lines printed meanwhile (the smoke logger's
   `capture_prints`). It asserts the follow-to-alert trace appears in order:
-  `RSTwitcher` "Follow received", `RSCustom` "on_followed", `RSEventAlerts`
+  `RSNivekRelay` "nivek relay: follow (live", `RSCustom` "on_followed", `RSEventAlerts`
   "show_event_alert(follow) called", "banner added in slot 0", "sfx 'event_alert'
   play called: playing=…", then `RSCustom` "destructibles_names(…) called".
   With `event_alerts_enabled = false` a second follow must log "skipped:
   event_alerts_enabled is off" and no banner. None of these lines may contain
-  the user id. It relies on `twitcher/logs/RSTwitcher`, `RSCustom` and
+  the user id. It relies on `ridiculous_stream/logs/RSNivekRelay`, `RSCustom` and
   `RSEventAlerts` being on in `project.godot`.
-- `reward_cheer` fires EventSub `channel.channel_points_custom_reward_redemption.add`
-  bodies titled `Cheer!` into `RSTwitcher.on_event`, with Kevin channel extras
+- `reward_cheer` sends redemptions titled `Cheer!` through the relay's
+  signal, with Kevin channel extras
   off (it is a generic reward). It checks the default title
   (`RSCustom.CHEER_REWARD_TITLE` / `RS.settings.cheer_reward_title`) and that the
   applause is ~5.04 s long (that length drives a real run). Runs are then
@@ -617,7 +532,7 @@ data.
   a third dropped (`RS.custom.cheer_dropped`). The queued run must start after
   the first, never with two layers live at once, and both must free their layer.
   Only nodes are checked, no pixels.
-- `reward_hydration` fires four EventSub redemptions titled `Hydration Check`
+- `reward_hydration` sends four redemptions titled `Hydration Check`
   (extras off, runs shortened to a fifth with `RS.hydration.seconds_scale`).
   The first shows one `CanvasLayer` (group `rs_hydration`, layer 97, below the
   speed lines, goal bar and alerts) with a full-viewport rect using
@@ -802,9 +717,7 @@ data.
   full-rect child of `RS`. `upgrade_check.gd` has a check of the same name in
   the preserve-like cases: a `settings.tres` from a version with the panel
   boots without it and keeps `chat_notifications_enabled`.
-- `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
-  for the check only (in smoke the cheer source is twitcher) and feeds anonymous
-  relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
+- `paid_dedupe_cheer`: feeds anonymous relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
   data carries `relay_event_id`/`relay_seq`), two cheers without an id both run,
   and a cheer reusing a power-up's id string is not a duplicate. Then cheers
   have their own seen-set: a power-up id is recorded in `paid_seen`, 300
@@ -814,21 +727,16 @@ data.
   exactly `RSEffects.PAID_SEEN_CAP` (256) with its oldest ids evicted (fields
   appended after the original ones).
 - `relay_redemption`: channel-point redemptions through the nivek relay.
-  `RS.redemption_source()` is twitcher with no device token (RSCustom and
-  RSSummaryMng bound to it only); with a dummy token and relay URL (no socket
-  opened) it is the relay and `RS.rebind_redemption_source()` (run twice)
-  moves both consumers there. A `redemption` frame in nivek's exact payload
-  shape gives the same `RSTwitchEventData` fields as RSTwitcher builds from
-  the equivalent Twitch body, runs a probe reward entry once and counts once
-  in the smoke user's summary; a Twitch EventSub redemption meanwhile runs and
-  counts nothing (no double firing). Frames with missing, null or wrongly
-  typed fields emit `""` / 0 defaults without errors, a non-object payload is
-  dropped, and the cursor passes every frame. With the token cleared it is
-  back on twitcher and the Twitch redemption runs. Replay and dedupe (while
-  the relay is the source): a redemption replayed before `ready`, one flagged
+  RSCustom and RSSummaryMng are bound to the relay's signal. A `redemption`
+  frame in nivek's exact payload shape gives the same `RSTwitchEventData`
+  fields as the equivalent Twitch body, runs a probe reward entry once and
+  counts once in the smoke user's summary. Frames with missing, null or
+  wrongly typed fields emit `""` / 0 defaults without errors, a non-object
+  payload is dropped, and the cursor passes every frame. Replay and dedupe: a
+  redemption replayed before `ready`, one flagged
   `replay` and a live one whose `ts` is 600 s older than the newest relay
   event run nothing (`redemptions_skipped` + 3; `redemption_stale_reason`
-  also checked directly, a direct-Twitch event is never refused), are each
+  also checked directly, an event without relay times is never refused), are each
   counted once in the summary, and the cursor (memory and file) passes each.
   The id from the first frame and the replayed id resent live run nothing
   and aren't counted again (`RSCustom.redemption_duplicates` and
@@ -839,99 +747,36 @@ data.
   summary without `counted_redemption_ids` load with none. Last, a relay redemption
   from an unseen viewer adds no names to `RSDiagnostics.collect_names()`
   (the relay registers none). `startup_before_start` / `startup_after_start`
-  also check the redemption consumers are unbound before Start and on
-  twitcher after it, and that the follow consumer and RSMain's follow router
-  are unbound before Start and wired after it, with subs and raids bound to
-  RSMain's sub / raid router (`_follow_router_wired`, `_sub_raid_router_wired`),
-  and the relay's identity hook is wired only at Start.
+  also check that every consumer of the relay's signals, RSMain's sub / raid
+  filter and the identity hook are unbound before Start and bound after it.
 - `relay_follow`: follows through the nivek relay, the same way as
   `relay_redemption` (alerts and "Names on screen" off for the check, so
   nothing renders; `RSCustom.follow_alerted` counts follows that went on to
-  their alert). `RS.follow_source()` is twitcher with no device token,
-  `RSCustom.on_followed` is bound only to `RS.followed`, the router to both
-  sources, and subs and raids to RSMain's sub / raid router; with a dummy
-  token and relay URL
-  and a ready frame confirming every type it is the relay, with no rebind. A
-  `follow` frame in nivek's exact payload shape gives the same
-  `RSTwitchEventData` fields as RSTwitcher builds from the Twitch body (relay
-  ids set) and is alerted once; Twitcher's copy meanwhile pairs with it and
-  is dropped (`RS.follow_cross_dupes`). Relay `subscribe` and `raid` frames
-  are counted once, `sub_gift` and `resub` count nothing and emit no follow,
-  the cursor passes them, and Twitcher's copies of the sub and raid are
-  dropped (`RS.sub_raid_cross_dupes` + 2). A follow replayed before `ready` is dropped by the
-  router; a follow flagged `backfill` and one 600 s older than the newest
-  relay event show nothing (`follow_skipped` + 2; `follow_stale_reason` also
-  checked directly), and the cursor (memory and file) passes each. The ids
-  again show nothing (`follow_duplicates` + 3; the dropped replay's id is not
-  in the ledger); they are in the paid ledger (`"seen"` → `"follow"`), a
-  fresh RSCustom on a copy skips them, a ledger without `"follow"` loads with
-  none, and an empty id is never a duplicate. Malformed frames (non-object
-  payload, no viewer name) are dropped (`follow_invalid`, no signal),
-  wrongly typed fields next to a name read safe defaults, and the cursor
-  passes every frame. With the token cleared it is back on twitcher and a
-  Twitch follow is alerted again; a relay follow is then dropped by the
-  router.
-- `relay_follow_gating`: ownership of follows from the ready frame's
-  `enabled_subscription_types` (nivek PR #315), dummy token and relay URL, no
-  socket. Each scenario is an offline reconnect plus a ready frame
-  (`_relay_ready`), then the follow is sent from both sources (a live relay
-  frame with a fresh id and the same Twitch EventSub event); it is alerted
-  once, from the expected owner (`RS.follow_source`, `RS.follow_routed`).
-  Every type listed: relay (a sub and a raid from both sources counted once,
-  from the relay). Only `channel.follow`: relay. Every type but
-  `channel.follow` (a 403 on it), no field (older nivek, dbbad0e), an empty
-  list, a string or junk entries: Twitcher
-  (`parse_enabled_subscription_types` also checked directly). Lifecycle:
-  `enabled_subscription_types()` reports the list sorted; after
-  `_on_closed`, after a reconnect before `ready`, and with the relay
-  unconfigured, follows are Twitcher's and the list is empty.
-- `relay_subscriptions_frame`: live
-  `{"type":"subscriptions","enabled_subscription_types":[...]}` frames, dummy
-  token, no socket, relay ready with every type. Revoking `channel.follow`
-  puts follows on Twitcher at once (the next follow from both sources is
-  alerted once from Twitcher), `enabled_subscription_types_changed` fires
-  once; every type again puts them back on the relay. Neither frame moves the
-  seq, the cursor (memory and file), `_conn_seq`, `_newest_ts`, ready or the
-  held replay. The same set again is applied without a change signal; no
-  field or a string is ignored (`subscriptions_invalid`). Before `ready` a
-  frame is stored but Twitcher keeps follows; a ready frame without the field
-  keeps that set, one with the field replaces it.
-- `relay_follow_handover`: cross-source pairing and handover of follows
-  (`RSMain._route_follow`, `_sync_follow_owner`, `_hand_over_follows`); every
-  scenario shows the follow exactly once (captured from `RS.followed`) and,
-  except in the `relay_first_*` cases below, no relay copy is refused by
-  `RSCustom`. Twitcher's copy before `ready`, the
-  relay's after: relay copy dropped (`follow_cross_dupes`). The relay's copy,
-  a revocation, Twitcher's copy: Twitcher's dropped. Two different follows
-  from the relay as owner (Twitcher's copies dropped) and two follows by one
-  user from Twitcher as owner all fire. The relay's pre-ready backlog copy,
-  `ready`, then Twitcher's copy: shown as Twitcher's (`follow_rescued`).
-  Twitcher's copy before `ready` and the relay's backlog copy, either order:
-  once. Twitcher's copy dropped while the relay owned follows, then the relay
-  closes (shown at once, `follow_handed_over`; its replayed copy after the
-  reconnect dropped), or a revocation with the relay never sending its copy
-  (shown at once; enabling and revoking again shows nothing more; the late
-  relay copy dropped), or a reset without a signal (the replayed copy's
-  arrival hands over first), or the handover skipped on purpose (the
-  replayed copy rescues Twitcher's stored copy). The relay's live copy
-  dropped while `channel.follow` was missing, then a `subscriptions` frame
-  adds it: the relay's copy shown, Twitcher's later copy dropped. The relay
-  owns follows, Twitcher's copy waits (dropped), then the relay's copy is
-  stale (> 60 s behind the newest relay event) or flagged `backfill`:
-  Twitcher's copy is alerted instead (`follow_swapped`), carrying the relay
-  envelope id; another live relay copy of the follow is dropped against it,
-  and the same envelope after the window is refused as a duplicate
-  (`follow_seen`), so one alert in all. The reverse order
-  (`relay_first_stale` / `relay_first_flagged`): the relay's stale or
-  flagged copy first is passed on and refused by `RSCustom` (its id
-  recorded, no alert), Twitcher's later copy pairs with it and is alerted
-  (`follow_rescued`), a further relay copy is dropped and the same envelope
-  again refused, so again exactly one alert. With a live relay copy instead,
-  the relay's copy is passed on (no swap). `_begin()`
-  clears the dedupe memory (`RS.clear_follow_dedupe`) so no check pairs with
-  an earlier one's events.
+  their alert). A `follow` frame in nivek's exact payload shape gives the same
+  `RSTwitchEventData` fields as the Twitch body (relay ids set) and is alerted
+  once. Relay `subscribe` and `raid` frames are counted once, `sub_gift` and
+  `resub` count nothing and emit no follow, and the cursor passes them. A
+  follow replayed before `ready`, one flagged as replay and one 600 s older
+  than the newest relay event show nothing (`follow_skipped` + 3;
+  `follow_stale_reason` also checked directly), and the cursor (memory and
+  file) passes each. The ids again show nothing (`follow_duplicates`); they are
+  in the paid ledger (`"seen"` → `"follow"`), a fresh RSCustom on a copy skips
+  them, a ledger without `"follow"` loads with none, and an empty id is never a
+  duplicate. Malformed frames (non-object payload, no viewer name) are dropped
+  (`follow_invalid`, no signal), wrongly typed fields next to a name read safe
+  defaults, and the cursor passes every frame.
+- `relay_subscriptions_frame`: which event types nivek delivers, from the ready
+  frame and from live
+  `{"type":"subscriptions","enabled_subscription_types":[...]}` frames (dummy
+  token, no socket). A live frame replaces the set and fires
+  `enabled_subscription_types_changed` once; no frame moves the seq, the cursor
+  (memory and file), `_conn_seq`, `_newest_ts` or ready. The same set again is
+  applied without a change signal; no field or a string is ignored
+  (`subscriptions_invalid`). Before `ready` a frame is stored but
+  `handles_subscription` says no; a ready frame without the field keeps that
+  set, one with the field replaces it, a close clears it.
 - `relay_identity`: the streamer's identity from nivek's ready frame, with
-  only a dummy device token (Twitcher not running).
+  a dummy device token.
   `parse_broadcaster_identity` keeps a digits id (string or number) and a
   valid login (lowercased), junk reads `""`; `RSMain.fill_blank_broadcaster`
   fills only blanks, the name only with the id or next to the same saved id.
@@ -940,32 +785,18 @@ data.
   naming another account changes nothing; missing, empty or junk fields fill
   nothing, emit nothing and leave the relay ready; a login without an id
   fills nothing.
-- `relay_sub_raid`: all seven kinds through the relay and RSMain's sub / raid
-  router, dummy token, no socket, Twitcher not running. With every type
-  confirmed, a cheer, redemption, follow, subscribe, sub_gift, resub and
-  raid in nivek's payload shapes are each delivered once from the relay
-  (fields as the Twitch bodies; sub and raid alerted and counted). The same
-  sub, raid, gift batch and resub from both sources (either order), and a
-  cheer, redemption and follow from both: once each. Two gifted subs to one
-  viewer and one raider twice (distinct envelope ids), alone and with
-  Twitcher's copies interleaved, before or after: each shown; two identical
-  gift batches both pass; a re-sent envelope is dropped
-  (`sub_raid_id_dupes`); Twitcher alone shows its repeats. Transitions:
-  Twitcher's copy before `ready` plus the relay's backlog copy: once; a
-  revocation after the relay's copy drops Twitcher's; Twitcher's copy dropped
-  while the relay owned raids is handed over when the relay closes and its
-  replay is dropped; a stale relay copy gives way to Twitcher's waiting copy;
-  a stale or flagged relay copy alone is not shown (`sub_raid_refused`). With
-  alerts on, a relay gift batch and resub spawn no alert layer, a subscribe
-  one. Malformed payloads are dropped (`sub_raid_invalid`), an anonymous gift
-  is kept, string numbers are read, and the cursor passes every frame.
-- `relay_follow_key`: follows keyed by Twitch's `followed_at`
-  (`RSMain.follow_dedupe_key`). Two follows by one user (different
-  `followed_at`): the relay's first one in the backlog, `ready`, the relay's
-  live second one, then Twitcher's copies of both: passed on second, first.
-  One follow from both sources: shown once, nothing left remembered. Keys are
-  the same for both payload shapes; empty, blank or missing `followed_at`
-  gives `follow:<user>`; login / name fallback; `""` when nobody is named.
+- `relay_sub_raid`: all seven Twitch event kinds through the relay and RSMain's
+  sub / raid filter (`_on_relay_sub_raid`), dummy token, no socket. A cheer,
+  redemption, follow, subscribe, sub_gift, resub and raid in nivek's payload
+  shapes are each delivered once (fields as the Twitch bodies; sub and raid
+  alerted and counted). Two gifted subs to one viewer, one raider twice and two
+  identical gift batches (distinct envelope ids) are each shown; a re-sent
+  envelope is dropped (`sub_raid_id_dupes`). One replayed before `ready`, a
+  stale one and a flagged one are not shown (`sub_raid_refused`), nor when
+  re-sent live. With alerts on, a gift batch and a resub spawn no alert layer,
+  a subscribe one. Malformed payloads are dropped (`sub_raid_invalid`), an
+  anonymous gift is kept, string numbers are read, and the cursor passes every
+  frame.
 - `summary_cheer_dedupe`: `RSSummaryMng._on_cheered` counts a relay cheer's
   bits once per envelope id (`cheer_duplicates` + 1 for the repeat); cheers
   without an id always count. The counted ids are saved with the summary
@@ -1240,19 +1071,15 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     `toggle_cig_overlay` / `suggest_no_ads` / `_toggle_mic_mute` /
     `change_streamer_colour` / `play_doit` actions (direct calls, plus the
     rewards `Do it!`, `Change streamer colour`, `remove the cig break
-    overlay`, `Toggle mute mic on stream` over EventSub) send no chat line, no
+    overlay`, `Toggle mute mic on stream`) send no chat line, no
     OBS action, no sound and no body, and the 12 direct calls are counted in
     `kevin_extras_refused`; the floating-menu mic / browser sound / pixelate
     buttons leave the OBS state alone; `!snow` still snows, without the
-    Manadono line; `sync_kevin_commands` (with `_commands_added` forced, no
-    Twitch connection) lists none of `KEVIN_CHAT_COMMANDS`. With the extras
-    on: exactly `KEVIN_CHAT_COMMANDS` are listed (idempotent), a local
-    `command_received` on `!irad` posts nothing, `!irad`,
+    Manadono line. With the extras on: `!irad`,
     `!toggle_music` (gingerc4t line + `Mozilla`), `!pandano` (`Panda_no`),
     `play_doit` and the `Do it!` reward (`do_it_N.mp4`), the colour, cig,
     suggest and mic (trickylady line) actions all reach the hooks, `!b vex` is
-    no longer refused and `!snow` posts the Manadono line. Turning the extras
-    off removes the commands again. Not run with the extras on: `!c_source`,
+    no longer refused and `!snow` posts the Manadono line. Not run with the extras on: `!c_source`,
     `!mika`, `!scawy` (their sounds come from the user's sfx folder, absent in
     the clean data dir) and the `!b` presets other than the refusal check (their
     images aren't in `local_res`).
@@ -1291,8 +1118,8 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
   `RSNivekRelay._on_message`, no socket:
   - `relay_commands_dispatch`: `RSCustom.relay_commands` holds exactly nivek's
     24 canonical commands. With the handlers swapped for recorders each one
-    runs once with the chatter and arguments; `!whostream`, `!add_me` and `!n`
-    by an unknown viewer don't run while Twitch is not connected. For real:
+    runs once with the chatter and arguments; `!add_me` without a viewer id and
+    `!n` without a viewer name don't run. For real:
     `b 2` (2 beans; none with the Beans toggle off), `g 2` and `g 6` (2 and 0
     grenades), `zerog 0.2` (clamped to 1 s), `d`, `quack`, `discord` (invite
     line), `irad` (refused with the extras off, two lines with them on).
@@ -1304,11 +1131,10 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     after `ready` and with stray `seq` / `id` fields, leave the cursor (memory
     and file), connection seq, held replay and paid ids alone; the next event
     still moves the cursor.
-  - `relay_commands_no_double_fire`: with the commands listed as after a Twitch
-    connect, a chat message with each of the 24 through Twitcher's EventSub
-    signal reaches its listed command and has no effect; the only listener
-    bound is the no-op. `!b 3` as a relay frame then spawns exactly 3. The
-    summary still counts real commands.
+  - `relay_commands_counted`: a command the overlay has, from a known viewer, adds
+    one to that viewer's commands in the summary; an unknown command, a
+    malformed frame and an unknown viewer add nothing. The chatter's name colour
+    is kept from the frame.
 - Interactions toggles, right after those (all required lines of step 3 in
   `tests/verify_isolation.sh`; thanks banners off, settings restored after).
   Rewards, Power-ups and SKUs are sent through the real handlers with their
@@ -1629,11 +1455,11 @@ the event consumers are not bound there yet.
   Start selected at launch, every title uncut (`clip_tabs` off, the tab bar
   fits the window, no horizontal scrollbar). Every control is on its tab
   (`RSWinConfig.tab_index_of`) and the primary button is outside the tabs.
-  `natural_height` is between `CONFIG_WINDOW_HEIGHT` (560) and
+  `natural_height` is between `CONFIG_WINDOW_HEIGHT` (573) and
   `CONFIG_WINDOW_MAX_HEIGHT` (640). Each tab is shown in turn (as a click
   does): the page is visible with no vertical scrollbar and its rows fit
   (`tab_page_needed_height` <= page height), the primary button is visible,
-  and nothing outside the pages moves; on the Start, Media & Chat and
+  and nothing outside the pages moves; on the Media & Chat and
   Advanced tabs the drawer is opened and closed with nothing outside the page
   moving. The window size and `natural_height` never change and no shown
   resize is recorded. One setting per tab changed through its own control
@@ -1658,11 +1484,13 @@ the event consumers are not bound there yet.
   TabContainer's own overrides (`tabbar_background` copy with no left margin,
   `side_margin` = left gap, `tab_separation` = inner gap, the style's right
   margin = right gap). The detail prints every gap list and the window size.
-- `config_twitch_channel_tooltip` (before `config_shown_once`): with
-  `RS.settings.broadcaster_name` set, `refresh_twitch_identity` puts
-  "Channel: <login>" in the Connect with Twitcher tooltip; with none there is
-  no channel line; the saved name is put back (memory only) and the window
-  size is unchanged.
+- `config_twitch_channel` (before `config_shown_once`): the config window has no
+  Twitch sign-in button, credentials drawer or status node. The Channel row
+  under the device token names `RS.settings.broadcaster_name`, or says nivek
+  fills it in. A sign-in problem nivek reports (`RSTwitchApi.problem_text`) is
+  added to the device token field's tooltip as soon as it is known and goes
+  away with it. The window size never changes; the saved name is put back
+  (memory only).
 - `config_height_lock` (right after `config_shown_once`, which has already
   found `resized_while_shown=[]`; re-checked here): `min_size.y == max_size.y
   == size.y`, `max_size.x` more than twice the width, `min_size.x` the
@@ -1672,14 +1500,12 @@ the event consumers are not bound there yet.
   the locked height; a size 80 px narrower than `min_size.x` is clamped back
   to it with the tab gaps still even (tab bar uncut); set back, size and gaps
   are as before.
-- `config_shown_once` (runs right after `config_twitch_button`): regression
+- `config_shown_once` (runs right after `config_twitch_channel`): regression
   check for the see-through strip under the config window's title bar on
   Wayland. From launch on (the smoke scene connects `win_config.size_changed`
   before `RS.start_everything()` resumes) until this check, the config window
   never changed size while it was shown, with no exceptions: any shown resize
-  fails, including during the Twitch connect results `config_twitch_button`
-  shows (the under-button note of PR #54 and its sanctioned grow/shrink are
-  gone). The size is recorded when the
+  fails. The size is recorded when the
   window is shown (`visibility_changed`) and a later `size_changed` counts only
   if it reports a different size: showing a window emits one `size_changed`
   with an unchanged size (Godot's `Viewport::_set_size` fires when the viewport
@@ -1695,44 +1521,7 @@ the event consumers are not bound there yet.
   the late height fit. Headless the window is embedded, so this proves what
   the scripts do; what a compositor draws next to a native title bar needs a
   look on Wayland.
-- `config_twitch_button` (runs right after `config_window`, before Start): the
-  Twitch button and the connect result shown inside it, with no network
-  (RSTwitcher test seams `authorize_hook` / `saved_sign_in_hook`; no
-  `auth.conf` is read or written). Every fade is driven deterministically: the
-  result's tween is paused and stepped with `custom_step`.
-  The button reads "Connect with Twitcher" with no saved sign-in and
-  "Reconnect with Twitcher" with a saved one at launch (`refresh_twitch_button`,
-  as `start()` runs it). `RSTwitcher.cache_has_sign_in` finds a fake section in
-  a fake cache file in the throwaway dir (and not a missing section or file).
-  Fixed size: `clip_text` on, `text_overrun_behavior` ellipsis, no autowrap,
-  and a minimum width (`twitch_button_min_width`) at least as wide as the
-  longest of "Connect with Twitcher", "Reconnect with Twitcher" and
-  "Connected!". No under-button note or spacer: no `lb_twitch_note` /
-  `sp_twitch_note` node or property, no `twitch_note_grow` /
-  `twitch_note_resizes`, and `hs_twitch` is the row right under the button.
-  A stubbed success: the button reads "Connected!" in green
-  (`TWITCH_RESULT_OK_COLOR` on `font_color` and the hover / pressed /
-  hover-pressed / focus colours; the disabled colour is never overridden), half
-  way through `TWITCH_RESULT_FADE_S` (3 s) its font colour is half way to the
-  theme's, and at the end it reads "Reconnect with Twitcher" with no colour
-  override left (theme colours) and no tween. A stubbed failure: red
-  "Connect failed: <reason>" (full text also in the tooltip), same fade, then
-  "Connect with Twitcher"; the same failure with a saved sign-in settles to
-  "Reconnect with Twitcher". A long error (wider than the button) is cut with
-  an ellipsis and moves nothing. Pressing the button while a result shows
-  drops it: while the (stubbed, one-frame) sign-in runs the button is
-  disabled, reads its normal label and uses the theme's colours. Hiding the
-  window drops a showing result (tween killed, normal label), none shows while
-  it is hidden. Throughout, the window keeps exactly its size (sampled after
-  every step and on every `size_changed`), the button keeps its minimum size,
-  and every visible Control under the panel (the button and its neighbouring
-  rows) keeps its rect. The old status labels are gone: no `lb_twitch_status` /
-  `lb_relay_status` node or property, and no Label or Button shows "Not
-  connected.", "Signed in. Chat and events connect when the overlay starts.",
-  "Connects when the overlay starts.", "Connected." or "Connecting...".
-  `config_window` now reads the relay status from the device token field's
-  tooltip and expects the button text "Connect with Twitcher".
-- `discord_url_config` (runs right after `config_twitch_button`, before
+- `discord_url_config` (runs right after `config_window`, before
   `config_shown_once`, on the shown window): the "Discord invite" field
   (`ln_discord_url`, `RSSettings.discord_url`) shows the default link on a clean
   data dir and sits in the two-column `gc_media_fields` grid on the Media &
@@ -1762,62 +1551,12 @@ the event consumers are not bound there yet.
   opening then closing it leaves the window size and `natural_height`
   unchanged with no shown resize recorded, and open, the content fits the
   width. The names are put back and saved.
-- `config_twitch_credentials_drawer` (right after `config_obs_names_drawer`, before
-  Start, on the shown window): the "Twitch app credentials & channel" drawer
-  sits right above "Connect with Twitcher" on the Start tab (`hs_twitch` is still the row under that
-  button), is collapsed by default, the secret field is `secret` and blank;
-  opening then closing it (`btn_twitch_credentials_drawer` toggled, as a
-  click does) leaves the window size and `natural_height` unchanged with no
-  shown resize recorded, and open the content fits the width. With dummy
-  values only (`SMOKE_TWITCH_*`, never real credentials): Enter
-  (`apply_twitch_credentials`) saves the trimmed ID and the secret, and
-  `settings.tres` re-read from disk holds them with every other stored
-  `RSSettings` field unchanged; blank fields keep both; a new ID alone
-  replaces only the ID; `discard_unsaved` drops an unsaved edit; "Forget
-  saved" clears both on the next save, again with every other field unchanged
-  (this also leaves `client_id`/`client_secret` empty, as the harness set
-  them, so Twitch stays off at Start). Everything logged or printed meanwhile
-  (`SmokeLogger` `capture_all` + `capture_prints`) must not contain any of the
-  dummy values. The detail prints booleans and key names, never values.
-- `twitch_zero_setup` (right after `config_twitch_credentials_drawer`, before
-  Start, on the shown window, drawer open; M3 Task 2, zero hand-editing). No
-  network: the sign-in and the account lookup are stubbed (RSTwitcher seams
-  `authorize_hook` / `current_user_hook`). Dummy values only
-  (`SMOKE_ZERO_*`). One flag per part:
-  `redirect_default` (a fresh `RSSettings` has a blank `redirect_url` whose
-  `effective_redirect_url()` is `RSSettings.TWITCH_REDIRECT_URL_DEFAULT`, the
-  redirect URL of `rs_main.tscn`'s OAuthSetting; a saved value is kept;
-  `is_twitcher_setup()` is true with it blank; the drawer's read-only
-  `ln_twitch_redirect_url` shows it), `broadcaster` (a sign-in with a blank
-  `broadcaster_id` fills id + login and saves them, re-read from disk; a saved
-  id is never replaced and no lookup is made; a saved name is kept when only
-  the id was blank; a failed lookup fails the sign-in with a reason; a stubbed
-  sign-in without `current_user_hook` makes no lookup), `forget_in_memory`
-  (drawer credentials reach Twitcher's OAuthSetting at once; "Forget saved" +
-  save clears them there at once, no restart; `apply_credentials` with blank
-  settings clears them too), `client_switch` (a fake saved sign-in, a fake
-  section under the real token's identifier in the throwaway
-  `user://auth.conf`, is cleared when the saved client ID changes, also
-  before "Connect with Twitcher" signs in; a secret-only change and the same
-  ID again keep it; the file is restored afterwards), `skip_reasons`
-  (`RSTwitcher.start_skip_reason`: relay-only for a device-token-only
-  install, waits for a sign-in with no broadcaster and no connect coming,
-  starts otherwise), `same_size` (window size, `natural_height` and shown
-  resizes unchanged through all of it, drawer opened and closed), and
-  `not_logged` (no dummy value in anything logged or printed). Settings,
-  seams, chat identity and sign-in state are restored and saved.
-- `twitch_user_lookup_timeout` (right after `twitch_zero_setup`, before Start,
-  on the shown window; PR #74 low): the signed-in user lookup
-  (`RSTwitcher.fetch_signed_in_user`) races a timeout
-  (`signed_in_user_timeout_s`, 15 s in the app, cut to 0.2 s here). Stubbed
-  sign-in and a lookup that answers after 0.8 s: `fails_cleanly` (the Connect
-  press returns before the answer, `_twitch_connecting` is false and the
-  button enabled again, its result is "Connect failed: signed in, but could
-  not read your Twitch account", `broadcaster_id` stays blank, one timeout
-  counted), `late_ignored` (the late answer fills, resolves and emits nothing and
-  leaves the error as it was), `fast_ok` (an answer in time still fills the
-  dummy id, no timeout counted), `same_size` (no shown resize). Restored and
-  saved after.
+- `settings_old_twitch_keys_kept`: an old `settings.tres` with the keys of the
+  direct Twitch sign-in (`RSSettings.LEGACY_TWITCH_KEYS`, dummy values) loads
+  with no error or warning, isn't listed as unknown, leaves the channel and
+  device token alone, and a save writes every key back unchanged.
+  `legacy_secret_values()` gives diagnostics the two values to redact; a fresh
+  `RSSettings` has none and writes none of the keys.
 - `discord_url_old_settings`: a probe `settings.tres` in the smoke data dir
   written without `discord_url` (older format) loads with every value it holds
   and the default link; saved and re-read it keeps them all plus the new
@@ -1930,9 +1669,9 @@ the event consumers are not bound there yet.
   used the hold the policy gives for it (headless: `none`).
 - `startup_before_start`: right after boot (`RS.overlay_active` false, config
   shown, floating menu hidden, primary button "Save & Start Overlay") nothing
-  is started: `RSTwitcher.started` / `is_ready` / `is_connected_to_twitch`
-  false, `RSNivekRelay.started` false and no relay socket. No event consumer is
-  bound (cheer, chat, extension, slots, goal) and `RSSummaryMng.summary` is not
+  is started: `RSNivekRelay.started` false, no relay socket and no call to
+  Twitch. No event consumer is
+  bound (cheer, extension, slots, goal) and `RSSummaryMng.summary` is not
   loaded. No slots / alert / thanks / goal element exists, the thanks Preview
   button is disabled, and the root viewport is render-gated unless the config
   window is embedded (headless: embedded, so that part only checks
@@ -1947,13 +1686,10 @@ the event consumers are not bound there yet.
   entry) wait in a stubbed relay backlog (`_stub_relay_connect`: what nivek
   sends on connect, events after the cursor, then "ready"; no network).
   `btn_primary.pressed` saves the settings once, closes the config, releases
-  the main window (not held, not minimized), lifts the render gate, starts Twitch and the relay, and binds the consumers (summary
+  the main window (not held, not minimized), lifts the render gate, starts the relay, and binds the consumers (summary
   loaded, Preview enabled). The backlog then plays: one slots run, one probe
   run, cursor at the last backlog seq. A reconnect that re-sends the same
-  backlog plays nothing again (`events_skipped` + 2). A Twitch connect result
-  showing in the button just before the press is dropped (tween stopped,
-  normal label, no colour override) and the config window kept its size
-  (`twitch_result_cleared`).
+  backlog plays nothing again (`events_skipped` + 2).
 - `startup_reopen`: floating menu "settings" reopens the config with "Save &
   Return" while the overlay keeps running (a follow still shows an alert). X
   returns to the overlay without saving (an edited token field is reverted,
@@ -1961,49 +1697,37 @@ the event consumers are not bound there yet.
   Return saves once and returns to the running overlay. The main window stays
   released (shown) through the reopen, X and Save & Return.
 - `relay_only_start` (right after `startup_reopen`): after the real "Save &
-  Start Overlay" with no Twitch application in the settings, Twitch was told
-  to start (`started`) but stayed off with no error: not ready, not connected,
-  no connect error, EventSub and chat not bound (nothing to reconnect, so no
-  reconnect loop). Then with the settings of a device-token-only install
-  (dummy token, relay URL set; `RSNivekRelay.start` is not called again, no
-  socket): the relay is the cheer source, `RSTwitcher.start()` again stays
-  off for the relay-only reason, nothing raises an error. Restored after.
-- `twitch_client_id_mid_stream` (right after `relay_only_start`, overlay
-  running, config reopened mid-stream; PR #74 low): application A is "signed
-  in" (a dummy refresh token and expiry in memory, a fake section under the
-  token's identifier in the throwaway `user://auth.conf`; the access token is
-  not faked because assigning it emits `authorized`, which TwitchIRC answers by
-  connecting). `deferred` (client ID B + Enter is saved, also on disk, but the
-  in-memory token, the in-memory application A and its secret and the saved
-  sign-in are all kept; `RSTwitcher.sign_in_reset_pending` and the marker
-  `user://twitch_sign_in_reset.pending` are set; the Connect button tooltip
-  and the drawer tooltips say what happens), `secret_deferred` (a secret change
-  while pending applies nothing), `cancelled` (A again cancels it, marker
-  gone), `save_failed_no_marker` (#75 low: B + Enter while saves are refused,
-  set on `RS.loader.settings_save_block_reason` directly so no warning band
-  enters the shown window: the reset is pending in memory, no marker, the disk
-  still holds A; the next good `RS.save_settings()` returns OK and writes the
-  marker; A again removes it; the refused save's expected error is dropped,
-  errors raised before it still fail the check), `save_return` ("Save &
-  Return" with B defers the same way),
-  `reconnect` ("Reconnect with Twitcher", stubbed sign-in that fails, no
-  network: the old sign-in is cleared and B applied before the sign-in runs,
-  nothing pending afterwards, the button is free), `restart` (a marker left by
-  a previous run clears the saved sign-in in `RSTwitcher._ready`),
-  `same_size` (shown resizes +0), `not_logged`. Token, `auth.conf`, settings
-  and window state are restored.
-- `sign_in_reset_marker_retry` (right after `twitch_client_id_mid_stream`;
-  #76 low): with a reset pending and the marker path pointed at a folder that
-  doesn't exist (`RSTwitcher.sign_in_reset_marker_path`),
-  `sync_sign_in_reset_marker()` returns false, keeps
-  `sign_in_reset_pending`, sets `sign_in_reset_marker_failed` and counts the
-  failure; `RS.save_settings()` still returns OK (settings.tres is saved) but
-  stays dirty with the debounce timer stopped (a close request or quit
-  retries; no retry loop), and the Connect button tooltip says the note is
-  retried at the next save. With the path writable again the next
-  `RS.save_settings()` writes the marker, clears the failure, the dirty flag
-  and the tooltip line, and the reset is still pending; a cancelled reset
-  then removes the marker. The real marker path and state are restored.
+  Start Overlay" with no device token the relay was started but opened no
+  socket, and nothing was asked of Twitch. With just a dummy device token in
+  the settings, relay and `RSTwitchApi` both count as configured, still without
+  a socket (`RSNivekRelay.start` is not called again). Restored after.
+- `twitch_api_*`: `RSTwitchApi`, the calls to Twitch through nivek
+  (`docs/FEATURES.md` 2e), with a dummy device token and a recorder instead of
+  the network:
+  - `twitch_api_urls`: the API base for relay URLs of every shape, and query
+    encoding.
+  - `twitch_api_requests`: each of the ten calls sends exactly its method, path,
+    query and body, the device token only in the `Authorization` header (never in
+    the URL or body), and one request; bad arguments are refused before anything
+    is sent.
+  - `twitch_api_lookups`: answers become `RSTwitchUser` / `Color` /
+    `RSTwitchStream` / `RSTwitchReward`; null, missing and wrongly typed fields
+    keep defaults; found users are remembered until `reset()`, failures are not;
+    more than 100 stream ids go out in batches of 100.
+  - `twitch_api_failures`: 401, 403 (`twitch_reauth_required`,
+    `missing_twitch_scope`, `reward_not_manageable`), other statuses, no answer
+    and a broken answer each come back as a `Result` with a code, after one
+    request, with one log line that never holds the device token, the chat text
+    or nivek's free text.
+  - `twitch_api_problem_text`: the sign-in problem shown in the config window
+    appears, stays and goes away when it should.
+  - `twitch_api_no_token`: without a device token, or with a relay URL that is
+    no address, nothing is sent and every call gives its empty value.
+  - `twitch_api_callers`: what chat replies, `!whostream`, `!add_me`, the
+    impersonate and title rewards, shoutouts and the raid alert send; then the
+    same with every call answering `twitch_reauth_required`: no error.
+  - `twitch_api_panels`: the same for the live, promo, user search, user entry
+    and rewards panels, including a refused reward change put back.
 
 ### Custom media store (M5 Task 1)
 
@@ -2163,7 +1887,7 @@ afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
   shows layer 100 with a full-viewport `AspectRatioContainer` (fit) and an
   expanding `VideoStreamPlayer` on the Effects bus, playing, mouse ignored;
   when it finishes the layer hides, the stream is dropped and `video_ended`
-  says `finished`. An EventSub channel-point reward titled like the entry
+  says `finished`. A channel-point reward titled like the entry
   plays it; an unknown title plays nothing; an entry named `Hydration Check`
   plays together with that built-in reward's water. Fallback without errors: an
   unknown id, a deleted copy, a copy overwritten with junk (corrupt video) and
@@ -2193,23 +1917,8 @@ afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
 label was child 0 of the VBox). Its top-row and height parts pass on 4441eec
 too, because hidden children take no space.
 
-All 78 checks are expected to pass (78 `SMOKE` lines including `isolation`; the
-summary reads `SMOKE summary: 78 features OK`). That is the 69 from before,
-less `config_late_fit` (removed with the late height fit), plus
-`config_shown_once`, `config_warning_band`, `config_top_edge`,
-`config_opaque`, `main_window_hold_policy`, the four `startup_*` checks and
-`config_twitch_button` (which replaced `config_twitch_note`, so the count is
-unchanged).
-
-The config window lost the Twitch status label and the relay status label
-(one to two lines each) and has no spacer or note under the Twitch button.
-It is now five tabs, fitted to 728 x 573 at runtime (width fitted to the tab
-titles with 8 px gaps; height 573 because the tallest tab needs it,
-`CONFIG_WINDOW_HEIGHT` 560 is the minimum target; locked by `lock_height`; the old
-single page was about 1094 px tall), checked by `config_tabs`,
-`config_tab_spacing` and `config_height_lock`. Its
-height never changes after it is shown: the connect result is the button's
-own text, and drawers scroll inside their tab.
+All checks are expected to pass; the summary reads
+`SMOKE summary: <n> features OK`.
 
 ### Diagnostics upload (opt-in)
 
@@ -2222,7 +1931,7 @@ sets). The logs come from a scratch folder in the
 smoke data dir (`log_dirs_override`): `godot.log` and `older.log` full of
 secrets and names (configured values written bare, short enough that only
 collecting the real values removes them; generic JSON / header / IRC / URL /
-JWT / e-mail / long-token forms; chatter names in this app's and Twitcher's
+JWT / e-mail / long-token forms; chatter names in this app's
 own log lines and in follow / sub / raid alert lines; a cached viewer whose
 display name differs from the login; `#channel` names; IRC tags
 (`display-name=`, `user-id=`, `room-id=`, `msg-param-*`); Windows, Linux and
@@ -2307,19 +2016,18 @@ position, size and whether it is native, the theme's "panel" top edges, the
 config window's opacity flags, its panel rect vs the window and viewport size,
 the minimum alpha of the top 16 rows Godot rendered, and for every run (with
 or without a state) one line
-`CAPTURE state=<state|none> height=<h> window=<size> button_rect=<rect> button_size=<size> min_alpha_all=<a> ...`
-with the config window's height and size, the Twitch button's rect and size,
-the minimum alpha over the whole captured viewport, the button's text, font
-colour and fade, and the plain fresh height, window and button rect it is
-compared with. The image is the
+`CAPTURE state=<state|none> height=<h> window=<size> channel_rect=<rect> min_alpha_all=<a> ...`
+with the config window's height and size, the Channel label's rect, the minimum
+alpha over the whole captured viewport, the label's text, and the plain
+first-start window and rect it is compared with. The image is the
 config window's own viewport, so a strip the compositor shows outside it
 (CLAUDE.md startup rule, see-through strip under the title bar; a stale
 surface region after a resize) is not in it.
 It saves the config window's image to the `--capture=<path>` user argument and
 ends with `CAPTURE_OK` (`CAPTURE_FAIL`, exit 1, otherwise, also when the
 minimum alpha of the top rows or of the whole viewport is below 1, the image
-height differs from the window height, or the window height/size or the
-button rect differ from the plain fresh layout). Wrapper (throwaway data dir,
+height differs from the window height, or the window size or the Channel
+label's rect differ from the plain first-start layout). Wrapper (throwaway data dir,
 relay env vars unset; X11 driver by default, which needs `DISPLAY`, e.g. from
 `xvfb-run`; `CAPTURE_DRIVER=wayland` uses the Wayland driver and needs
 `WAYLAND_DISPLAY`, i.e. a Wayland session or a nested/headless compositor):
@@ -2329,27 +2037,16 @@ xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config.png
 CAPTURE_DRIVER=wayland bash tests/run_capture.sh <godot> /tmp/config.png
 ```
 
-An optional third argument (or `CAPTURE_STATE`) renders the config window in
-one Twitch state, for screenshots, through the same RSTwitcher test seams as
-`config_twitch_button` (no network, no `auth.conf` read or written): `fresh`
-(no saved sign-in, "Connect with Twitcher"), `saved` (a saved sign-in at
-launch, "Reconnect with Twitcher"), `connected` (stubbed success: the button
-reads "Connected!" in green, held mid-fade), `error` (stubbed failure: red
-"Connect failed: ..." in the button, held mid-fade) or `settled` (stubbed
-success, fade stepped to the end: "Reconnect with Twitcher" in the theme's
-colours). The mid-fade captures are deterministic: the result's tween is
-paused at once and stepped with `custom_step` to `CAPTURE_FADE_AT` (0.3) of
-the way to the normal font colour, and stays paused through the settle frames
-and any hold. Before applying the state the run records the plain fresh
-layout (no saved sign-in, "Connect with Twitcher"; for `saved` it checks the
-launch label first, then shows the fresh one for the measurement) and
-prints it as `CAPTURE fresh base ...`. It fails if the button's text or colour
-is not as expected for the state, or if the window height/size or the button
-rect differ from that fresh layout (the config window never resizes after it
-is shown, and the button's size does not depend on its text).
+An optional third argument (or `CAPTURE_STATE`) renders the Channel row in one
+state: `no_channel` ("(filled in when nivek connects)") or `channel` (a dummy
+login filled in the way nivek's ready frame does it, while the window is
+shown). Before applying the state the run records the plain first-start layout
+and prints it as `CAPTURE base ...`. It fails if the row's text is not as
+expected, or if the window size or the label's rect differ from that layout
+(the config window never resizes after it is shown).
 
 ```sh
-for s in fresh saved connected error settled; do
+for s in no_channel channel; do
   xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config-$s.png $s
 done
 ```
@@ -2359,15 +2056,14 @@ anything outside Godot's viewport), set `CAPTURE_HOLD` to a number of seconds
 (default 0, which keeps the CI behaviour). Once the state is reached and drawn
 the run prints `CAPTURE_READY state=<state|none> height=<h>` (flushed; on a
 release build also on stderr) and keeps the window unchanged for that long (the
-result's fade stays paused in `connected` / `error`; the run fails if the
-window changes size or hides, or the button's text or fade changes, during the
-hold). Take the screenshot with the
+run fails if the window changes size or hides, or the Channel row's text
+changes, during the hold). Take the screenshot with the
 compositor's own tool after that line (e.g. `grim` on Wayland, `import` on
 X11); the run then saves the viewport PNG, checks the alpha as above and
 prints `CAPTURE_OK`. The hold is added to `CAPTURE_TIMEOUT`.
 
 ```sh
-CAPTURE_DRIVER=wayland CAPTURE_HOLD=6 bash tests/run_capture.sh <godot> /tmp/config-connected.png connected
+CAPTURE_DRIVER=wayland CAPTURE_HOLD=6 bash tests/run_capture.sh <godot> /tmp/config-channel.png channel
 ```
 
 Under a bare Xvfb there is no window manager, so a minimize request changes
@@ -2460,5 +2156,5 @@ gh issue create -R debugging-in-prod/ridiculous-stream-overlay \
 
 Log hygiene: the throwaway data dir means logs shouldn't contain your
 credentials. Still, skim the excerpt before posting. Never attach
-`settings.tres`, `nivek_relay.env`, `twitch_oauth_*.tres`, or a log from a run
+`settings.tres`, `nivek_relay.env`, or a log from a run
 that used your real data dir.

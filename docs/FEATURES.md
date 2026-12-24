@@ -14,21 +14,18 @@ Columns:
   no OS-specific code.
 
 How events reach `RSCustom`:
-- Twitch EventSub → `RSTwitcher.on_event` → signals `followed`,
-  `channel_points_redeemed`, `raided`, `cheered`, `subscribed`
-  (`classes/RSTwitcher.gd`).
-- Chat commands come from nivek: its bot reads chat and sends each one over
-  the relay as a live `command` frame → `RSNivekRelay.command_received` →
-  `RSCustom.on_relay_command` (2c). The chat Twitcher reads runs no command
-  except `!help`.
-- The nivek relay (`classes/RSNivekRelay.gd:_handle_event`) emits `cheered`,
-  `channel_points_redeemed`, `power_up_redeemed`, `extension_interaction`,
-  `slots_spun` and `roulette_spun`.
-- Cheers and channel-point redemptions come from exactly one source: the
-  relay when it is configured (device token and relay URL), else
-  `RSTwitcher` (`RSMain.cheer_source` / `RSMain.redemption_source`). Changing
-  the device token mid-stream re-points the consumers
-  (`rebind_cheer_source` / `rebind_redemption_source`).
+- Everything comes from the nivek relay (`classes/RSNivekRelay.gd`); the
+  overlay has no connection to Twitch of its own. `_handle_event` emits
+  `cheered`, `channel_points_redeemed`, `followed`, `subscribed`, `sub_gifted`,
+  `resubscribed`, `raided`, `power_up_redeemed`, `extension_interaction`,
+  `slots_spun`, `roulette_spun` and the goal signals. Without a device token
+  nothing arrives.
+- Chat commands: nivek's bot reads chat and sends each one over the relay as a
+  live `command` frame → `RSNivekRelay.command_received` →
+  `RSCustom.on_relay_command` (2c). Other chat messages never reach the
+  overlay.
+- What the overlay does on Twitch (chat replies, raids, lookups, ...) goes
+  through nivek too: `RS.twitch_api` (`classes/RSTwitchApi.gd`, 2e).
 - The floating menu calls handlers in `instances/btn_floating_menu.gd`.
 
 ### Kevin channel extras (`kevin_channel_extras`, off by default)
@@ -39,10 +36,6 @@ streamer's overlay only runs the generic effects. Rows below marked
 **[extras]** do nothing while it is off. The code is still there.
 
 Gated when off:
-- **Chat text triggers** in `RSCustom.on_chat`: `kiwi`, `theyagich` saying
-  `wb!`, `dawdle`. The chat notification burst is generic and still runs.
-- **First chat message of the session** (`RSCustom.on_first_session_message`),
-  which depends on OBS reporting the stream as live.
 - **Channel-point rewards** with Kevin-specific titles
   (`RSCustom.kevin_reward_effects`): `open useless website`,
   `open browser history`, `remove the cig break overlay`,
@@ -60,9 +53,7 @@ Gated when off:
 - **Channel-specific chat commands** (M2, `RSCustom.KEVIN_CHAT_COMMANDS`):
   `!c_source`, `!pandano`, `!toggle_music`, `!mika`, `!scawy`, `!irad`. They
   name other streamers or drive Kevin's OBS sources. nivek sends them for
-  every channel; each handler refuses while the extras are off. `!help` lists
-  them only while the extras are on (`RSCustom.sync_kevin_commands`, at connect
-  and when the checkbox changes, no reconnect needed)
+  every channel; each handler refuses while the extras are off
   (`RSCustom._kevin_refused`, counted in `kevin_extras_refused`).
 - **Named `!b` presets** (`RSCustom.KEVIN_BEANS_VARIANTS`): `temptic`,
   `giganzo`, `jake`, `anihan`, `vex`, `mrwho` (other streamers' looks and
@@ -178,25 +169,21 @@ release it slides to the nearest window edge (`calculate_anchored_pos`,
 
 ### 2a. Channel-point rewards: `RSCustom.on_channel_points_redeemed` (matched on `reward_title`)
 
-Trigger: `RSMain.redemption_source().channel_points_redeemed`: the nivek
-relay's `redemption` event when the relay is configured (live-only for
-effects: replayed or stale ones run nothing but are still counted, see below
-and 2d), otherwise EventSub `channel.channel_points_custom_reward_redemption.add`
-→ `RSTwitcher.on_event`. Both give the same `RSTwitchEventData`; only one
-source is bound, so a reward never runs twice. Every reward first looks up the redeemer with
+Trigger: `RSNivekRelay.channel_points_redeemed`, the relay's `redemption` event
+(live-only for effects: replayed or stale ones run nothing but are still
+counted, see below and 2d). Every reward first looks up the redeemer with
 `RSUserMng.get_any_user_from_username`. For users who aren't known, that's a
-Twitch API call.
+call to nivek (2e).
 
-Relay redemptions are live-only for effects (checked first, before the
-redeemer lookup; the direct-Twitch path is never refused):
+Redemptions are live-only for effects (checked first, before the redeemer
+lookup):
 
 - A repeated relay event id (nivek re-sending one, or re-delivering it after a
   crash) runs nothing: one "duplicate id … skipped" line,
   `RSCustom.redemption_duplicates`. The ids are in `RSCustom.redemption_seen`
   (last 256, its own set) and saved to the paid ledger
   (`user://paid_effects.json`, `"seen"` → `"redemption"`) before the effect
-  runs, so the check survives a restart. An empty id (the direct-Twitch path)
-  is never deduped.
+  runs, so the check survives a restart. An empty id is never deduped.
 - A replayed redemption (the reconnect backlog before `ready`, i.e. one made
   while the overlay was closed, or one nivek flags replay/backfill) or a stale
   one (live, but its server `ts` is more than 60 s,
@@ -213,12 +200,9 @@ redeemer lookup; the direct-Twitch path is never refused):
   (`RSSummaryMng.redemption_duplicates`; the ids are saved with the summary as
   `counted_redemption_ids`, an older summary file loads with none). Neither
   check stops the relay cursor: it advances past every frame.
-- Outage: while a device token and relay URL are set, redemptions come only
-  from the relay (`RSMain.redemption_source` checks that the relay is
-  configured, not that it is connected). If the relay is disconnected or its
-  token is rejected, there is no fallback to Twitch: no reward runs live
-  during that outage. Redemptions made meanwhile arrive in the backlog at the
-  next successful connect and are counted, but run no effect (replayed).
+- Outage: while the relay is disconnected or its token is rejected, no reward
+  runs. Redemptions made meanwhile arrive in the backlog at the next
+  successful connect and are counted, but run no effect (replayed).
 
 | Reward title | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
@@ -230,7 +214,7 @@ redeemer lookup; the direct-Twitch path is never refused):
 | `Get advice` | `get_advice` | Posts a random saved advice line to chat | no: sends Twitch chat | same |
 | `Raid kani_dev` **[extras]** | `raid_kani` → `RSAlertOverlay.initialize_raid` | An alert bar counts down, then starts a Twitch raid | no: Twitch API | same |
 | `Force raid a random streamer` | `RSAlertOverlay.wheel_of_random_raid` | Currently only posts "Raid random wheel is broken!" to chat (early `return`) | no: sends chat | same |
-| `Impersonate iRadDev` **[extras]** | vetting → `impersonate_iRad` | Sends the message as the named known user | no: Twitch | same |
+| `Impersonate iRadDev` **[extras]** | vetting → `impersonate_iRad` | Posts the message in the named known user's chat, through nivek | partial: the call, `twitch_api_callers` | same |
 | `Change Stream Title` | vetting → `change_stream_title` | Sets the stream title to `<input> - <user>` | no: Twitch API | same |
 | `Do it!` **[extras]** | `play_doit` | Restarts OBS media `do_it_<1-3>.mp4` | no: OBS. Gate (reward and direct call): `kevin_chat_commands_gated` | same |
 | `Toggle mute mic on stream` **[extras]** | `_toggle_mic_mute` | Toggles OBS `Mic/Aux`. Posts a teasing chat line if the redeemer is `trickylady`. | no: OBS. Gate: `kevin_chat_commands_gated` | same |
@@ -244,149 +228,62 @@ redeemer lookup; the direct-Twitch path is never refused):
 | exactly the name of a custom media item (M5; config window "Custom sounds & videos") | `RSCustomMediaPlayer.play_reward` (only when no built-in, Cheer! or open Kevin title matched) | Plays the streamer's own sound (Effects bus) or `.ogv` video (overlay layer, aspect-fit) from the media folder (`custom_media/` in the data folder); a missing or damaged file plays nothing (warning line) | yes, `custom_media_playback` | same |
 | any other title | none | Ignored silently | n/a | |
 
-### 2b. Other EventSub notifications
+### 2b. Follows, raids, cheers and subs
 
 | Event | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
-| `channel.follow` (unless the relay owns follows, see "Source" below) | `RSCustom.on_followed` → `show_event_alert(&"follow")` + `destructibles_names(username)` | Green "<name> just followed!" banner at the top with the discord sfx, gone after ~3.6 s (see the follow/raid/sub alert in §4). It shows even with "Names on screen" off and is gated by the "Follow / raid / sub alerts" toggle. The follower's name also drops as physics text when names are on. Each step (received, `on_followed`, `show_event_alert`, any skip or slot eviction, banner added, sfx play call with the `event_alert` player's `playing` state or the sfx skip, `destructibles_names` call) logs one info line naming the user (never ids) via the `RSTwitcher`, `RSCustom` and `RSEventAlerts` loggers (on in `project.godot`). | alert: yes, `event_alerts`; trace: `follow_alert_logging`. Names: partial, `eventsub_follow_raid_cheer_sub` checks dispatch with names disabled; text rendering isn't headless-testable (see names). | same |
-| `channel.raid` (unless the relay owns raids, see "Source" below) | `RSCustom.on_raided` → `show_event_alert(&"raid")` + `destructibles_names(raider, viewers)` | Orange "<raider> is raiding with N viewers!" banner + discord sfx (as for follow). One name per raiding viewer when names are on. | alert: yes, `event_alerts`. Names: partial (as above) | same |
-| `channel.cheer` (only when the relay is **not** configured, see `RSMain.cheer_source`) | `RSCustom.on_cheered` | Cheerer's name, `clamp(bits/100, 1, 20)` copies. Anonymous cheers do nothing. | partial (as above) | same |
-| `channel.subscribe` (unless the relay owns subs, see "Source" below) | `RSCustom.on_subscribed` → `show_event_alert(&"sub")`, and `RSSummaryMng._on_subscribed` | Purple "<name> subscribed at Tier N!" (or "<name> got a gifted Tier N sub!") banner + discord sfx (as for follow). A gift-sub bomb shows at most 4 banners at once (newest replace oldest) and plays the sfx once. No falling names. Recorded in the summary. | yes, `event_alerts` and `event_alerts_gift_bomb` (alert) and `eventsub_follow_raid_cheer_sub` (summary tracks the user) | same |
-| `channel.subscription.gift` (gift batch), `channel.subscription.message` (resub) | `RSTwitcher.sub_gifted` / `resubscribed` → `RSMain._route_sub_raid` → `RS.sub_gifted` / `RS.resubscribed` | Routed and deduped like subs, but **no alert and no summary count**, as before (a gifted sub's alert comes from each recipient's `channel.subscribe`). | yes, `relay_sub_raid` (`gift_resub_no_alert`) | same |
-| First chat message of the session **[extras]** | `RSCustom.on_first_session_message` | Only if OBS reports the stream is live: refresh the user's colour, drop their name, queue an auto shoutout | no: needs OBS and Twitch | same |
-| EventSub payload parsing | `classes/RSTwitchEventData.gd:create_from_event_body` | Fields map correctly for every type | yes, `event_payload_parse` | same |
+| `follow` | `RSCustom.on_followed` → `show_event_alert(&"follow")` + `destructibles_names(username)` | Green "<name> just followed!" banner at the top with the discord sfx, gone after ~3.6 s (see the follow/raid/sub alert in §4). It shows even with "Names on screen" off and is gated by the "Follow / raid / sub alerts" toggle. The follower's name also drops as physics text when names are on. Each step (received, `on_followed`, `show_event_alert`, any skip or slot eviction, banner added, sfx play call with the `event_alert` player's `playing` state or the sfx skip, `destructibles_names` call) logs one info line naming the user (never ids) via the `RSNivekRelay`, `RSCustom` and `RSEventAlerts` loggers (on in `project.godot`). | alert: yes, `event_alerts`; trace: `follow_alert_logging`. Names: partial, `eventsub_follow_raid_cheer_sub` checks dispatch with names disabled; text rendering isn't headless-testable (see names). | same |
+| `raid` | `RSCustom.on_raided` → `show_event_alert(&"raid")` + `destructibles_names(raider, viewers)` | Orange "<raider> is raiding with N viewers!" banner + discord sfx (as for follow). One name per raiding viewer when names are on. | alert: yes, `event_alerts`. Names: partial (as above) | same |
+| `cheer` | `RSCustom.on_cheered` | Cheerer's name, `clamp(bits/100, 1, 20)` copies. Anonymous cheers do nothing. | partial (as above) | same |
+| `subscribe` | `RSCustom.on_subscribed` → `show_event_alert(&"sub")`, and `RSSummaryMng._on_subscribed` | Purple "<name> subscribed at Tier N!" (or "<name> got a gifted Tier N sub!") banner + discord sfx (as for follow). A gift-sub bomb shows at most 4 banners at once (newest replace oldest) and plays the sfx once. No falling names. Recorded in the summary. | yes, `event_alerts` and `event_alerts_gift_bomb` (alert) and `eventsub_follow_raid_cheer_sub` (summary tracks the user) | same |
+| `sub_gift` (gift batch), `resub` | `RSNivekRelay.sub_gifted` / `resubscribed` → `RSMain._on_relay_sub_raid` → `RS.sub_gifted` / `RS.resubscribed` | Checked like subs, but **no alert and no summary count** (a gifted sub's alert comes from each recipient's `subscribe`). | yes, `relay_sub_raid` | same |
+| Event payload parsing | `classes/RSTwitchEventData.gd:create_from_event_body` (the relay rebuilds nivek's flat payload into the Twitch body shape first) | Fields map correctly for every type | yes, `event_payload_parse` | same |
 
-Source: follows are routed by `RSMain` (`RSMain.follow_source()`). Both
-EventSub through `RSTwitcher.on_event` and the nivek relay's `follow` events
-stay wired to the router, which passes each follow on from the source that
-owns follows at that moment and drops the other source's copy
-(`RSMain.follow_routed` / `follow_dropped`, debug log only).
-`RSCustom.on_followed` binds only to the router's `RS.followed`, so nothing
-needs re-pointing when the relay comes up, drops or the device token changes.
-Subs (gifted recipients included), gift batches, resubs and raids are routed
-the same way, per kind (`RSMain.sub_raid_source(kind)`, `_route_sub_raid`):
-the relay owns a kind while it is connected, `ready` and nivek's latest
-`enabled_subscription_types` lists that kind's type (`channel.subscribe`,
-`channel.subscription.gift`, `channel.subscription.message`, `channel.raid`;
-`RSNivekRelay.handles_subscription`), else Twitcher. `RSCustom` and
-`RSSummaryMng` bind only to `RS.subscribed` / `RS.raided`; nothing listens to
-`RS.sub_gifted` / `RS.resubscribed` for an alert. With only a device token
-(no Twitch application) nivek confirms the types it subscribed, so all seven
-kinds (cheer, redemption, follow, sub, gift batch, resub, raid) come from the
-relay. Cheers and channel-point redemptions bind to one source only
-(`cheer_source` / `redemption_source`), so Twitcher's copy is never seen
-while the relay is configured.
+Subs (gifted recipients included), gift batches, resubs and raids pass through
+`RSMain._on_relay_sub_raid`; `RSCustom` and `RSSummaryMng` bind only to
+`RS.subscribed` / `RS.raided`, and nothing listens to `RS.sub_gifted` /
+`RS.resubscribed` for an alert:
+- An envelope id (the EventSub message id) that was seen before is dropped
+  (`sub_raid_id_dupes`). Two real events have two ids, so two gifted subs to
+  one viewer or one raider twice both show.
+- Replayed (pre-`ready` backlog, or flagged replay/backfill) or more than 60 s
+  older than the newest relay event (`RSCustom.sub_raid_stale_reason`) is not
+  passed on (`sub_raid_refused`), so Start never shows a wall of old alerts.
+- Everything else is passed on once (`sub_raid_routed`).
 
-Repeated events and the switch between sources (`RSMain._route_sub_raid`):
-- A relay copy whose envelope id (the EventSub message id) was seen before is
-  dropped (`sub_raid_id_dupes`); two real events have two ids, so two gifted
-  subs to one viewer or one raider twice both show.
-- Twitcher and nivek get different message ids for one event (separate
-  EventSub subscriptions), so their copies are paired on content only:
-  `RSMain.sub_raid_dedupe_key` (kind, viewer or raider (id, else login,
-  else name; "anonymous" for an anonymous gift), plus tier and `is_gift`
-  (sub), tier and `total` (gift batch), tier and `cumulative_months`
-  (resub), `viewers` (raid)). A copy pairs only with the oldest unpaired copy
-  of the same key from the **other** source in the last 60 s
-  (`SUB_RAID_DEDUPE_WINDOW_MS`, at most 512), never with copies from its own
-  source. Paired with a copy that was passed on: dropped
-  (`sub_raid_cross_dupes`). Paired with one that was dropped: passed on
-  (`sub_raid_rescued` when not the owner), Twitcher's copy if the relay's is
-  replayed or stale. No pair: the owner's live copy is passed on, anything
-  else is dropped and remembered (`sub_raid_dropped`), and passed on once if
-  the kind moves to its source and the other source never delivered it
-  (`sub_raid_handed_over`).
-- Relay copies are live-only: replayed (pre-`ready` backlog, or flagged
-  replay/backfill) or more than 60 s older than the newest relay event
-  (`RSCustom.sub_raid_stale_reason`) are never passed on (`sub_raid_refused`),
-  so Start never shows a wall of old alerts (Twitcher never showed what
-  happened while the overlay was closed either).
-- Left over: if Twitcher misses its copy of an event the relay delivered, and
-  within 60 s the kind moves to Twitcher and Twitcher sends a real event with
-  the same key, that one is dropped.
+nivek only sends the event types it could subscribe for the streamer. It lists
+them as `enabled_subscription_types` in the ready frame, and in a live
+`{"type":"subscriptions","enabled_subscription_types":[...]}` frame whenever the
+set changes (a revocation, for example). Each list replaces the stored one; it
+touches no seq, cursor or replay state, and a frame without an array is ignored
+(`subscriptions_invalid`). The overlay only reports it: one log line naming the
+types that are missing, so a missing permission (follows need
+`moderator:read:followers`) is visible. The streamer fixes it by signing in
+again at peanutbudderbot.com. Smoke: `relay_subscriptions_frame`.
 
 Streamer identity: newer nivek names the streamer in its ready frame
 (`broadcaster_user_id`, `broadcaster_user_login`;
 `RSNivekRelay.parse_broadcaster_identity`, `broadcaster_identity_received`).
 `RSMain.apply_relay_identity` fills a blank `broadcaster_id` (and a blank
-`broadcaster_name` with it) and saves, like the Twitcher sign-in
-(`RSTwitcher.ensure_broadcaster_id`); a saved value is never replaced, and
+`broadcaster_name` with it) and saves; a saved value is never replaced, and
 the name is never filled next to a different saved id
 (`RSMain.fill_blank_broadcaster`). Missing, empty or invalid fields (older
 nivek, failed lookup) change nothing and leave the connection alone. Logs the
 login only. Smoke: `relay_identity`.
 
-The relay owns follows only while it is configured (device token and relay
-URL), connected and caught up (`ready`), and nivek's latest set on that
-connection lists `channel.follow` in `enabled_subscription_types` (nivek
-PR #315; `RSNivekRelay.handles_follows`; nivek needs the broadcaster's
-`moderator:read:followers`): from the ready frame, or from a live
-`{"type":"subscriptions","enabled_subscription_types":[...]}` frame that nivek
-sends whenever the set changes mid-stream (a revocation, webhook verification
-completing, its startup reconciliation finishing). Each frame is the complete
-set and replaces the stored one at once, so a revocation hands follows back
-to Twitcher and a new confirmation hands them to the relay from the next
-follow on; it touches no seq, cursor or replay state. A `subscriptions` frame
-before `ready` is stored but ownership still waits for `ready`; a ready frame
-without the field keeps that set; a `subscriptions` frame without an array is
-ignored (`subscriptions_invalid`). Otherwise Twitcher owns follows: before
-`ready`, after the socket closes or the relay restarts (the set is cleared),
-with no relay configured, when nivek leaves `channel.follow` out (e.g. a 403
-because the broadcaster never granted the scope), and with an older nivek
-(e.g. dbbad0e) that sends no `enabled_subscription_types` at all. At `ready`
-and on each `subscriptions` frame the relay logs one line naming the source of
-follows. The scope belongs to nivek's Twitch authorization of the
-broadcaster: the overlay's own Twitcher sign-in, client ID, client secret,
-`broadcaster_id` and OAuth files are unchanged.
-
-Around an ownership switch both sources can deliver the same follow. The
-router pairs the two copies (`RSMain._route_follow`, `follow_dedupe_key`:
-`follow:<user>:<followed_at>`, Twitch's timestamp passed through verbatim by
-both sources, so two follows never share a key; `follow:<user>` without it;
-user = id, else login, else display name): each copy pairs with the oldest
-not-yet-paired copy of the same key from the **other** source seen in the last
-60 s (`FOLLOW_DEDUPE_WINDOW_MS`, at most 512 remembered). If that copy was
-passed on, this one is dropped (`follow_cross_dupes`). If it was dropped and
-never passed on (the other source was not the owner, or it was the relay's
-replayed pre-ready backlog), this one is passed on, as Twitcher's copy when
-there is one (`follow_rescued` when passed on by the non-owner), so a follow
-that reached nivek while the relay was reconnecting is shown once from
-Twitcher even when `ready` moved follows to the relay first. A copy dropped
-as non-owner is passed on once if follows move to its source within the 60 s
-and the other source never delivered it (`RSMain._hand_over_follows`,
-`follow_handed_over`; never the relay's replayed backlog), and stays
-remembered as delivered so the other source's late copy is dropped. When the
-relay owns follows and its copy pairs with Twitcher's waiting copy but would
-be refused (replayed / flagged backfill, or stale; see below), Twitcher's
-live copy is passed on instead, carrying the relay envelope id so that id is
-still recorded (`follow_swapped`); it stays remembered as delivered, so one
-more relay copy of that follow inside the window is dropped. In the reverse
-order (the relay owns follows and its replayed / stale copy arrives before
-Twitcher's), the relay copy is passed on so `RSCustom` records its id (and
-refuses it), but it is remembered as not delivered: Twitcher's later copy
-pairs with it and is passed on (`follow_rescued`), then remembered as
-delivered so one more relay copy inside the window is dropped. Copies from the
-same source never pair.
-
-Relay follows are live-only for alerts, like redemptions (2a; checked first;
-the direct-Twitch path is never refused):
+Follows are live-only for alerts, like redemptions (2a; checked first):
 
 - A repeated relay event id shows nothing: one "duplicate id … skipped" line,
   `RSCustom.follow_duplicates`. The ids are in `RSCustom.follow_seen` (last
   256, own set, keyed `follow:` + id) and saved to the paid ledger (`"seen"` →
   `"follow"`) before the alert, so the check survives a restart.
-- The reconnect backlog (before `ready`) is never shown from the relay: the
-  router drops it, because Twitcher owned follows until `ready`. The relay's
-  cursor still moves past it.
-- A flagged replay/backfill or a stale one (live, more than 60 s,
+- A replayed one (the reconnect backlog before `ready`, or flagged
+  replay/backfill) or a stale one (live, more than 60 s,
   `RSCustom.FOLLOW_MAX_AGE_S`, older than the newest relay event) shows no
   alert and drops no name: one info line with the reason,
   `RSCustom.follow_skipped` (`RSCustom.follow_stale_reason`). So a long gap
   (nivek doesn't collapse follow-bot waves) never ends in a wall of old
-  alerts at Start. Follows aren't counted in the summary on either path.
-- Outage: when the relay disconnects or its token is rejected, follows fall
-  back to Twitcher at once and go back to the relay at the next `ready` that
-  confirms `channel.follow`.
+  alerts at Start. Follows aren't counted in the summary.
 
 ### 2c. Chat commands: nivek `command` frames (`RSCustom.on_relay_command`)
 
@@ -396,30 +293,28 @@ the relay (nivek `docs/OVERLAY_RELAY.md`, "Chat commands").
 `RSNivekRelay.command_parse` checks the frame and `command_received` hands it
 to `RSCustom.on_relay_command`, which looks the canonical name up in
 `RSCustom.relay_commands` and calls the handler with
-`(user_login, TwitchCommandInfo, args)`. The handlers parse and clamp the
+`(user_login, RSCommandInfo, args)`. The handlers parse and clamp the
 arguments and check their own toggles.
 
 - Live only. The frame has no `seq` and no `id`: it never moves the cursor, is
   never acked, deduped or replayed. A command sent while the overlay is not
   connected is lost.
-- **A device token is required**: without the relay there are no chat commands
-  (except `!help`), even with Twitch signed in.
+- **A device token is required**: without the relay there are no chat commands.
+  There is no `!help` (nothing in the overlay reads chat).
 - An unknown command is ignored (`relay_commands_unknown`); so is a malformed
   frame (no `command`, or a field of the wrong type; `commands_invalid`).
-- Twitcher runs none of these. After it connects, `RSCustom.add_commands`
-  lists the commands with it (`TwitchCommand` nodes bound to a no-op) only so
-  `!help`, which Twitcher still answers, and the summary's command counts keep
-  working.
-- Posting to chat and Twitch lookups still go through Twitcher. While it is
-  not connected, `!add_me`, `!whostream` and `!n` by a viewer who isn't a known
-  user do nothing, and the other commands run without their chat line.
+- Chat replies and lookups go through nivek (2e); when nivek can't do them the
+  command still runs, without its chat line. `!n` without a viewer name and
+  `!add_me` without a viewer id in the frame are skipped
+  (`_relay_command_blocked`).
+- The summary counts the commands that ran (`RSSummaryMng._on_command_received`).
 - `!slots`, `!roulette` and `!goal` are not `command` frames; they arrive as
   their own events (2d).
 
 Smoke: `relay_commands_dispatch`, `relay_commands_ignored`,
-`relay_commands_cursor`, `relay_commands_no_double_fire`. Rows marked
+`relay_commands_cursor`, `relay_commands_counted`. Rows marked
 **[extras]** refuse while `kevin_channel_extras` is off. Gate checks:
-`kevin_chat_commands_gated` (off: silent, not listed; on: listed, chat lines
+`kevin_chat_commands_gated` (off: silent; on: chat lines
 reach `RSCustom.chat_hook` and OBS actions `RSCustom.obs_hook`) and
 `kevin_extras_generic_commands` (generic commands with the extras off).
 
@@ -447,18 +342,6 @@ reach `RSCustom.chat_hook` and OBS actions `RSCustom.obs_hook`) and
 | `!g [n]` (`grenade`, `granade`, `grandma`, `grenades`) | `spawn_grenade` | n grenades, n wrapped to 0–5 (69 allowed) | yes, via `menu_grenade` (same spawn) | same |
 | TTS commands | none registered; `RSCustom.parse_tts_command` is kept but not called | n/a | n/a | `DisplayServer.tts_*` is OS-dependent |
 
-Chat text triggers in `RSCustom.on_chat` (any chat message):
-- A message not starting with `!` → `add_notification_scene`. Generic, always on.
-- **[extras]** A message containing `kiwi` → opens a hardcoded Discord CDN
-  image in the browser.
-- **[extras]** `theyagich` saying `wb!` → `yag_welcome_back`: 10× beans, then TTS.
-- **[extras]** A message containing `dawdle` → 10× small "dawdle" names.
-
-With the extras on, these aren't headless-tested (`kiwi` opens a browser,
-`wb!` looks up `theyagich` through the Twitch API, `dawdle` renders names).
-`kevin_extras_off` checks that `wb!` does nothing with the extras off. The
-notification itself is covered by `chat_notification`.
-
 ### 2d. nivek relay events (`classes/RSNivekRelay.gd`)
 
 Websocket to `NIVEK_RELAY_URL` (default
@@ -467,7 +350,7 @@ Websocket to `NIVEK_RELAY_URL` (default
 
 | Event kind | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
-| `cheer` | `_handle_event` → `cheered` → `RSCustom.on_cheered` (only when the relay is enabled, via `RSMain.cheer_source`) | Same as the EventSub cheer, with durable replay | partial: cursor and frame parsing are covered by `relay_ready_and_cursor`. The names output isn't renderable headless. | same |
+| `cheer` | `_handle_event` → `cheered` → `RSCustom.on_cheered` | See 2b, with durable replay | partial: cursor and frame parsing are covered by `relay_ready_and_cursor`. The names output isn't renderable headless. | same |
 | `power_up` `A mullion beanz` **[opt-in: "A mullion beanz" toggle]** | `RSCustom.on_power_up` | 11 × 69 fake beans (capped at 2500 bodies). Own toggle (`mullion_beanz_power_up_enabled`, default off), not a Kevin extra. | gate only: `interactions_toggle_mullion_beanz` (entry probed); the spawn itself is too heavy for the 60 s budget and is covered by `cmd_fake_beans`. | same |
 | `power_up` `jumpscare` **[opt-in: Jumpscare toggle]** | `on_power_up` → `jumpscare_woman` | Behind the Jumpscare toggle (`jumpscare_enabled`, default off, shared with the `jumpscare_woman` SKU), not a Kevin extra. Scream starts, then after 0.05 s the scary face covers the screen (CanvasLayer 128). Both cut after 1 s. Paid jumpscares (this power-up and the `jumpscare_woman` SKU) share one queue (`RSCustom.jumpscare_queue`): a purchase while one is showing waits and plays after it hides, with a 0.3 s gap (`JUMPSCARE_GAP_S`), so the two never overlap. The queue cap of 5 (`JUMPSCARE_QUEUE_CAP`) applies to cosmetic triggers only: a paid scare past it is still queued, never dropped (info log, `jumpscare_queue.over_cap`), so every scare bought plays, ~1.35 s apart. Waiting scares are saved in the paid ledger (`user://paid_effects.json`, see "Paid ledger file" below) and survive a quit or crash: at the next Start they are put back into the queue in their old order and play. A restored scare plays even if the Jumpscare toggle (`jumpscare_enabled`) was turned off since (the purchase was accepted while it was on). A scare leaves the file when it starts, so one that crashes the app is not replayed at every launch. A scare that never returns is abandoned after 10 s (`jumpscare_queue.timeouts`); its abort hook (`RSCustom.abort_jumpscare`, warning, `jumpscare_aborts`) then stops the scream and hides the face so the next queued scare plays, and a generation counter keeps the abandoned scare's coroutine from re-showing the face or hiding a newer scare when it resumes. No age limit: a replayed purchase still plays. A direct call while showing is still ignored. | yes, `relay_power_up_jumpscare`, `paid_jumpscare_queue`, `paid_over_cap_kept`, `paid_ledger_restart`, `watchdog_abort_jumpscare`, `interactions_toggle_jumpscare` | Linux: the audio device is primed at boot (`_prime_jumpscare`) to avoid a ~200 ms first-sound lag. Windows: same code. |
 | `extension` `beans` / `test_beans` | `RSCustom.on_extension_interaction` | 69 fake beans (`RSCustom.EXTENSION_BEANS`, same as `!b 69`). Generic Bits catalog, works with `kevin_channel_extras` off; behind the Beans toggle (default on). `test_beans` is the existing "In Development" console product. | yes, `relay_extension_test_beans`, `extension_sku_extras_off`, `interactions_toggle_beans` | same |
@@ -476,17 +359,57 @@ Websocket to `NIVEK_RELAY_URL` (default
 | `extension` `jumpscare_woman` | `on_extension_interaction` → `jumpscare_woman` | As above (same queue as the power-up). Generic Bits catalog, works with `kevin_channel_extras` off; behind the Jumpscare toggle (`jumpscare_enabled`, default **off**, the same toggle as the `jumpscare` Power-up). | yes, `relay_extension_jumpscare_woman`, `paid_jumpscare_queue`, `extension_sku_extras_off`, `interactions_toggle_jumpscare` | same |
 | `slots` | `_handle_event` → `slots_spun` → `RSSlots.on_slots_spun` → `slots_spin` | Slot machine widget in the top-right corner showing a spin nivek has already decided and paid (nivek PR #287). See "Slot machine widget" in §4. Invalid, duplicate (`spin_id`), stale (> 30 s; live spins judged by server timestamps only, replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged. The cursor always advances. | yes, `slots_win`, `slots_lose`, `slots_dedupe`, `slots_stale`, `slots_queue`, `slots_disabled`, `slots_malformed`, `slots_cursor` | same |
 | `roulette` | `_handle_event` → `roulette_spun` → `RSRoulette.on_roulette_spun` → `roulette_spin` | Roulette wheel widget on the right edge showing a spin nivek has already decided and paid. Payload `{spin_id, user, bet_type, bet_value, pocket, color, result, bet, payout, new_balance, unit_name, created_at}`. See "Roulette wheel widget" in §4. Invalid (no `spin_id`, pocket not a whole number 0..36, result not `win`/`loss`), duplicate (`spin_id`), stale (> 30 s, same rules as slots; replayed ones held until `ready`) spins and spins while the widget is off are dropped and logged; other fields are clamped (colour from the pocket, unknown `bet_type` blank, negative amounts 0). A non-object payload is ignored. The cursor always advances. | yes, `roulette_lands`, `roulette_dedupe`, `roulette_queue`, `roulette_stale`, `roulette_disabled`, `roulette_malformed` | same |
-| `redemption` | `_handle_event` → `channel_points_redeemed` → `RSCustom.on_channel_points_redeemed` and `RSSummaryMng._on_channel_points_redeemed` (only when the relay is enabled, via `RSMain.redemption_source`) | Same as the EventSub channel-point reward (2a), but live-only for effects: a replayed (made while the overlay was closed, or flagged replay/backfill) or stale (> 60 s older than the newest relay event) redemption runs nothing and a repeated id runs nothing (persisted in the paid ledger); the redeem counts still count a replayed one once (see 2a). No live redemptions while the relay is configured but disconnected or rejected (see 2a, "Outage"). nivek's flat payload (`user_id`, `user_login`, `user_name`, `reward_id`, `reward_title`, `reward_cost`, `user_input`, `status`) is rebuilt into the Twitch body shape (`RSNivekRelay.redemption_event_body`), so the event matches the Twitch one; there is no reward prompt and the envelope `ts` stands in for `redeemed_at`. Missing, null or wrongly typed fields read `""` / 0; a non-object payload is ignored with a warning. The cursor always advances, also past a skipped one. | yes, `relay_redemption` (source selection and rebind, exact nivek shape, same fields as the Twitch path, run and counted once, no double firing, missing fields, replayed / flagged / stale skipped but counted once, id dedupe across a restart, Twitch fallback) | same |
-| `follow` | `_handle_event` → `follow_event_body` (nivek's flat payload rebuilt as the Twitch body) → `followed` → `RSMain._route_follow` → `RSCustom.on_followed` (only while the relay owns follows: `enabled_subscription_types` from the ready frame or a later `subscriptions` frame lists `channel.follow`, `RSMain.follow_source()`; otherwise Twitcher's copy is used and this one dropped; the two copies of one follow are paired, 2b) | Same as the EventSub follow (2b), but live-only for alerts: the pre-ready backlog is dropped by the router; duplicate ids, flagged replay and stale (> 60 s) ones show nothing (2b). A payload that is not an object or names nobody (no `user_login` / `user_name`) is dropped with a warning (`follow_invalid`); other missing or wrongly typed fields read `""`. | yes, `relay_follow`, `relay_follow_gating` (all types / only `channel.follow` / without it / field absent / close and reconnect), `relay_subscriptions_frame`, `relay_follow_handover`, `relay_follow_key` | same |
-| `subscribe`, `sub_gift`, `resub`, `raid` | `_handle_event` → `sub_raid_event_body` (nivek's flat payload rebuilt as the Twitch body) → `subscribed` / `sub_gifted` / `resubscribed` / `raided` → `RSMain._route_sub_raid` → `RS.subscribed` / `RS.raided` (`RSCustom.on_subscribed` / `on_raided`, `RSSummaryMng`) and `RS.sub_gifted` / `RS.resubscribed` (no consumer) | Same as the EventSub sub and raid (2b): sub and raid alerts and summary counts; gift batch and resub routed with no alert, as on the Twitcher path. Only while the relay owns the kind (2b, "Source"), live-only, deduped on the envelope id and paired with Twitcher's copy. A payload that is not an object or names nobody (raid: no raider name; gift batch: no gifter name unless anonymous) is dropped with a warning (`sub_raid_invalid`); other missing or wrongly typed fields read `""` / 0. The cursor still advances. | yes, `relay_sub_raid`, `relay_follow`, `relay_follow_gating` | same |
+| `redemption` | `_handle_event` → `channel_points_redeemed` → `RSCustom.on_channel_points_redeemed` and `RSSummaryMng._on_channel_points_redeemed` | The channel-point rewards (2a), live-only for effects: a replayed (made while the overlay was closed, or flagged replay/backfill) or stale (> 60 s older than the newest relay event) redemption runs nothing and a repeated id runs nothing (persisted in the paid ledger); the redeem counts still count a replayed one once (see 2a). No live redemptions while the relay is disconnected or rejected (see 2a, "Outage"). nivek's flat payload (`user_id`, `user_login`, `user_name`, `reward_id`, `reward_title`, `reward_cost`, `user_input`, `status`) is rebuilt into the Twitch body shape (`RSNivekRelay.redemption_event_body`), which `RSTwitchEventData` parses; there is no reward prompt and the envelope `ts` stands in for `redeemed_at`. Missing, null or wrongly typed fields read `""` / 0; a non-object payload is ignored with a warning. The cursor always advances, also past a skipped one. | yes, `relay_redemption` (exact nivek shape, run and counted once, missing fields, replayed / flagged / stale skipped but counted once, id dedupe across a restart) | same |
+| `follow` | `_handle_event` → `follow_event_body` (nivek's flat payload rebuilt as the Twitch body) → `followed` → `RSCustom.on_followed` | The follow alert and name (2b), live-only: duplicate ids, replayed and stale (> 60 s) ones show nothing. A payload that is not an object or names nobody (no `user_login` / `user_name`) is dropped with a warning (`follow_invalid`); other missing or wrongly typed fields read `""`. | yes, `relay_follow`, `relay_subscriptions_frame` | same |
+| `subscribe`, `sub_gift`, `resub`, `raid` | `_handle_event` → `sub_raid_event_body` (nivek's flat payload rebuilt as the Twitch body) → `subscribed` / `sub_gifted` / `resubscribed` / `raided` → `RSMain._on_relay_sub_raid` → `RS.subscribed` / `RS.raided` (`RSCustom.on_subscribed` / `on_raided`, `RSSummaryMng`) and `RS.sub_gifted` / `RS.resubscribed` (no consumer) | Sub and raid alerts and summary counts (2b); gift batch and resub passed on with no alert. Live-only, deduped on the envelope id. A payload that is not an object or names nobody (raid: no raider name; gift batch: no gifter name unless anonymous) is dropped with a warning (`sub_raid_invalid`); other missing or wrongly typed fields read `""` / 0. The cursor still advances. | yes, `relay_sub_raid` | same |
 | old durable `command` event, any unknown kind (chat commands are `command` frames, 2c) | `_handle_event` | Ignored (unknown kinds are logged). The cursor still advances. | yes, `relay_ready_and_cursor`, `slots_cursor`, `relay_unknown_kinds` (several unknown kinds and data shapes, live and replayed: no signal, no widget, no error) | same |
-| Paid-event dedupe (`power_up`, `extension`, `cheer`) | `_handle_event` puts the envelope `id`/`seq` on `RSTwitchEventData.relay_event_id`/`relay_seq` → `RSCustom.on_power_up` / `on_extension_interaction` / `on_cheered` check `RSCustom.paid_seen` (power-ups, SKUs) or `RSCustom.cheer_seen` (cheers) first | A second event with the same kind and `id` (EventSub message id for power-ups and cheers, Bits transaction id for SKUs) logs one "duplicate id … skipped" line and doesn't run (`RSCustom.paid_duplicates`, all three kinds). An empty id (e.g. the direct-Twitch cheer path) is never deduped. The last 256 ids are remembered per set (`RSEffects.PAID_SEEN_CAP`): cheers have their own set, so a busy cheer stream can't evict power-up or SKU ids. A new paid id is saved to the paid ledger (`user://paid_effects.json`) before its effect runs, so an event nivek re-delivers after a crash (the relay cursor is saved after the event is handled) is skipped as a duplicate instead of running twice. Relay channel-point redemptions are deduped the same way in their own set (`RSCustom.redemption_seen`, `redemption_duplicates`, see 2a); the direct-Twitch path isn't (twitcher drops repeated EventSub ids). `RSSummaryMng._on_cheered` counts a relay cheer's bits once per envelope id (`cheer_duplicates`); the counted ids are saved with the summary. | yes, `paid_dedupe`, `paid_dedupe_cheer`, `paid_ledger_restart`, `summary_cheer_dedupe` | same |
+| Paid-event dedupe (`power_up`, `extension`, `cheer`) | `_handle_event` puts the envelope `id`/`seq` on `RSTwitchEventData.relay_event_id`/`relay_seq` → `RSCustom.on_power_up` / `on_extension_interaction` / `on_cheered` check `RSCustom.paid_seen` (power-ups, SKUs) or `RSCustom.cheer_seen` (cheers) first | A second event with the same kind and `id` (EventSub message id for power-ups and cheers, Bits transaction id for SKUs) logs one "duplicate id … skipped" line and doesn't run (`RSCustom.paid_duplicates`, all three kinds). An empty id is never deduped. The last 256 ids are remembered per set (`RSEffects.PAID_SEEN_CAP`): cheers have their own set, so a busy cheer stream can't evict power-up or SKU ids. A new paid id is saved to the paid ledger (`user://paid_effects.json`) before its effect runs, so an event nivek re-delivers after a crash (the relay cursor is saved after the event is handled) is skipped as a duplicate instead of running twice. Channel-point redemptions are deduped the same way in their own set (`RSCustom.redemption_seen`, `redemption_duplicates`, see 2a). `RSSummaryMng._on_cheered` counts a relay cheer's bits once per envelope id (`cheer_duplicates`); the counted ids are saved with the summary. | yes, `paid_dedupe`, `paid_dedupe_cheer`, `paid_ledger_restart`, `summary_cheer_dedupe` | same |
 | Paid ledger file | `RSCustom._load_paid_ledger` / `_save_paid_ledger` (`RSPaidLedger.read_file` / `write_file`) | `user://paid_effects.json` (JSON, next to the relay cursor, never in `settings.tres`) holds the seen paid, cheer, relay redemption and relay follow ids (`"seen"`: `"paid"`, `"cheer"`, `"redemption"`, `"follow"`; a file from before `"redemption"` or `"follow"` loads with none of them, still version 1) and the paid scares still waiting in `jumpscare_queue`. Read once at Start, before the relay connects; written when a paid, redemption or follow id is recorded (before its effect runs), when one is released, and on every `jumpscare_queue` change. Written to `….json.tmp` and renamed over it (same Windows remove-then-rename fallback as the cursor); a complete tmp (parses as a JSON object) wins over the main file. A missing file reads as empty. A main file that exists but can't be opened or parsed (and no complete tmp was used) reads as empty and is first renamed to `paid_effects.json.bad` (or `.bad.1`, `.bad.2`, ... if that exists; an existing `.bad` is never overwritten), with a warning naming the new file, so the next save doesn't write over the saved ids and waiting scares. If it can't be moved (no free name, or the rename fails, e.g. the file is locked on Windows) that is logged and no ledger is written for the rest of the session (`RSCustom._paid_ledger_save_blocked`; dedupe still works in memory), so its saved ids are never replaced. | yes, `paid_ledger_file`, `paid_ledger_bad_preserved`, `paid_ledger_save_blocked`, `paid_ledger_restart` | Windows: the remove-then-rename fallback isn't exercised on Linux; the unopenable-file case is tested on Linux/macOS only. |
 | Cursor skip | `_handle_event` | With `seq` > 0: a seq at or below the highest seq already seen on this connection is a re-sent frame and is skipped. Before `ready` (replay), a seq at or below the cursor (> 0) was already handled and is skipped. Both log an info line (`events_skipped`), no emit, the cursor doesn't move. After `ready`, a seq at or below the cursor can only be a live event from a server that is behind (DB restore, other nivek): it logs a warning, resets the cursor to that seq (`cursor_resets`) and is delivered. With no cursor or no seq nothing is skipped except a re-sent frame. | yes, `relay_cursor_skip`, `relay_cursor_ahead` | same |
 | Cursor file | `_persist_cursor` / `_load_cursor` (`write_cursor_file` / `read_cursor_file`) | `user://nivek_relay_cursor.txt` holds `"<seq>\n"`, written to `….txt.tmp` and renamed over it (on Windows, if the rename fails, the old file is removed and the rename retried). Loading uses the main file; if it is missing or invalid, a complete tmp (ends with a newline) is used; a complete tmp larger than the main wins. A leftover tmp is folded back into the main file at load. | yes, `relay_cursor_tmp` | Windows: the remove-then-rename fallback isn't exercised on Linux. |
 | Effect cooldown and queue policy (`RSEffects`) | `RSEffects.run` (rewards, power-ups, SKUs; never chat commands) | `Entry.cooldown_s` (0 on every shipped entry, refused on paid entries): a trigger within that many seconds of the last accepted one (run or queued, i.e. measured from the start) is skipped with an info log (`Entry.cooldown_skips`). `run()` returns a `RunResult` (`STARTED`, `QUEUED`, `ON_COOLDOWN`, `DROPPED`). Opt-in FIFO (`RSEffects.Queue` via `use_queue`; among rewards, Power-ups and SKUs only the paid jumpscares and `Hydration Check` use it): one run at a time, awaited to the end with a watchdog (`watchdog_s`, 10 s; abandoned runs counted in `timeouts`; an entry's optional abort hook, `Entry.abort` via `set_abort`, is called only then, with a warning, `aborts`), a cap on waiting cosmetic triggers (the newest dropped with a warning, `dropped`, `last_dropped_desc`; paid triggers are never dropped and queue past the cap, `over_cap`), a gap between runs, and an optional `max_age_s` measured from enqueue (`stale`), refused on paid entries (power-up and SKU tables). The queue writes nothing itself: `RSCustom` saves the waiting paid triggers in the paid ledger and restores them at Start; cosmetic triggers are not saved. Cheer!, slots, event alerts and nuke keep their own logic. | yes, `effect_cooldown`, `effect_fifo_policy`, `paid_over_cap_kept`, `effect_queue_watchdog`, `watchdog_abort_jumpscare`, `paid_cooldown_refused` | same |
 | `ready` | `_on_message` | `is_ready()` becomes true. The config window shows "Connected." when the token comes from settings. | yes, `relay_ready_and_cursor` | same |
 | Connection, replay, reconnect | `start`, `_on_open`, `_on_closed`, `restart` | hello sent, events replayed after `user://nivek_relay_cursor.txt`, auto-reconnect | no: network | same |
+
+### 2e. Calls to Twitch (`classes/RSTwitchApi.gd`, `RS.twitch_api`)
+
+Everything the overlay does or looks up on Twitch is an HTTPS call to nivek,
+which makes the Twitch call with the streamer's sign-in. The address comes from
+the relay URL (`wss://host/api/overlay/connect` →
+`https://host/api/overlay/twitch/...`), the device token goes in the
+`Authorization: Bearer` header. Contract: nivek's overlay API document.
+
+| Call | Function | Used by |
+|---|---|---|
+| `GET user?id=` / `?login=` | `request_user`, `get_user`, `get_user_by_id` (accounts found are remembered for the session) | redeemers and users who aren't known, `!add_me`, user search and update |
+| `GET user/color?user_id=` | `get_user_color` | chat colour of a user |
+| `GET streams?user_id=...` | `get_live_streamers_data` (up to 100 ids per call, more are split) | `!whostream`, live user panel, "don't watch the ads" line |
+| `POST chat` | `chat` | chat replies, chat buttons in the panels, shoutout text, `Impersonate iRadDev` |
+| `POST announcement` | `announcement` | promo panel (with its colour) |
+| `POST shoutout` | `shoutout` | `RSShoutoutMng` |
+| `POST raid` | `raid` | raid buttons, `Raid kani_dev` |
+| `PUT channel` | `set_stream_title` (cut to 140 characters) | `Change Stream Title` |
+| `GET rewards`, `PUT rewards/:id` | `request_rewards`, `update_reward` | rewards panel |
+
+- Nothing is sent before something asks for it, and nothing without a device
+  token and address (`is_configured`).
+- Every call returns a `Result` (`ok`, `status`, `code`, `required_scope`,
+  `retry_after`, `data`), never an error: callers skip the chat line, keep the
+  old value or show nothing. One warning per failure, built from the code only;
+  the token and nivek's free text are never logged.
+- 401 `invalid_device_token`: "create a new one at peanutbudderbot.com". 403
+  `twitch_reauth_required` / `missing_twitch_scope`: "sign in with Twitch again
+  at peanutbudderbot.com" (naming the missing scope). Both also show in the
+  device token field's tooltip (`problem_text`) until a call goes through or
+  the token changes. Nothing is retried on its own.
+- 403 `reward_not_manageable`: Twitch only lets the application that created a
+  reward change it. Those rewards have a disabled toggle in the rewards panel;
+  a refused change is put back.
+
+Smoke (no network, `RSTwitchApi.transport_override`): `twitch_api_urls`,
+`twitch_api_requests`, `twitch_api_lookups`, `twitch_api_failures`,
+`twitch_api_problem_text`, `twitch_api_no_token`, `twitch_api_callers`,
+`twitch_api_panels`.
 
 ### Twitch Extension Bits catalog (M4)
 
@@ -538,12 +461,15 @@ default, so they work out of the box), `jumpscare_woman` the Jumpscare toggle
 
 ## 3. Chat notifications (`instances/msg_notification.gd`)
 
-There is no on-screen chat panel. The chat Twitcher reads triggers notifications,
-the summary counts and the **[extras]** text triggers; commands come from nivek (2c).
+There is no on-screen chat panel, and nivek sends the overlay chat commands
+(2c) but no other chat message. So nothing triggers the burst below at the
+moment; its toggle in the config window is greyed out and the saved choice is
+kept. What else needed chat text and is gone for now is listed in
+[ROADMAP.md](../ROADMAP.md) ("Chat features without a chat source").
 
 | Feature | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
-| Chat notification burst | `RSCustom.add_notification_scene` → `instances/msg_notification.gd:start` | Particles in the four corners plus a per-user notification sfx. Freed after 1.5 s. Suppressed when "Chat notifications" is off. | yes, `chat_notification` | same |
+| Chat notification burst (nothing calls it today) | `RSCustom.add_notification_scene` → `instances/msg_notification.gd:start` | Particles in the four corners plus a per-user notification sfx. Freed after 1.5 s. Suppressed when "Chat notifications" is off. | yes, `chat_notification` | same |
 
 ## 4. Other panels and alerts
 
@@ -568,8 +494,8 @@ floating-menu settings button brings it back.
 
 Startup rule (`RSMain` STARTUP RULE notes, `overlay_active` /
 `overlay_activated`): at launch the scene tree loads but nothing that receives
-events or opens a connection is started: no nivek relay socket, no Twitch
-EventSub or chat, and the event consumers (`RSCustom`, `RSSlots`,
+events or opens a connection is started: no nivek relay socket, no call
+to Twitch through nivek, and the event consumers (`RSCustom`, `RSSlots`,
 `RSGoalBar`, `RSGoalUnlock`, `RSSummaryMng`, `RSShoutoutMng`) are not started.
 The main window draws no 2D (root `canvas_cull_mask` 0, skipped when this
 window is embedded) and is kept off screen until Start
@@ -585,24 +511,18 @@ mid-stream never hides it. The config window is created hidden
 (`RSWinConfig._init`), sized to its content and centered by `fit_to_content()`
 and only then shown, so it is never resized on screen at launch (a script
 resize of the shown window left a see-through strip under its title bar on
-Wayland). The shown window is never resized, with no exceptions: the Twitch
-connect result shows inside the fixed-width button (see the button row
-below). The config panel and scroll container draw the theme's own "panel"
+Wayland). The shown window is never resized, with no exceptions. The config panel and scroll container draw the theme's own "panel"
 styles (no override), and the window is explicitly opaque
 (`transparent`/`transparent_bg` off, set in `_init`).
-"Connect with Twitcher" ("Reconnect with Twitcher" once a sign-in is saved)
-only signs in (`RSTwitcher.authorize`) and reports the result as the button's
-own text ("Connected!" green / "Connect failed: ..." red), which fades back to
-the normal label; EventSub and chat connect at Start (also without
-"connect at startup" once you signed in). Save & Start Overlay starts all of it
-once (`RSMain._start_sources`). The relay then sends `since` = its cursor and
+Save & Start Overlay starts all of it once (`RSMain._start_sources`). The relay
+then sends `since` = its cursor and
 nivek replays every event stored after it, so cheers, power-ups, extension
 SKUs and slots spins that arrived before Start play once, after it. Once
 started nothing is gated. The X of this first window quits the app
 (`RSMain.quit_from_config`, which only flushes a pending debounced save).
 Reopened mid-stream the overlay keeps running; the button reads **Save &
 Return**, and X returns to the overlay without saving (the device token,
-Discord invite, OBS and Twitch app credential fields are reset to the saved values; toggles save themselves when clicked, as before).
+Discord invite and OBS fields are reset to the saved values; toggles save themselves when clicked, as before).
 The thanks Preview button is disabled until the overlay is started.
 
 Layout: five tabs (`RSWinConfig.tabs`, titles `RSWinConfig.TAB_TITLES`) above
@@ -610,16 +530,15 @@ the pinned primary button, which shows on every tab:
 
 | Tab | Rows |
 |---|---|
-| Start | "+ Twitch app credentials & channel" drawer (Client ID, Secret, Redirect URL, Channel), Connect with Twitcher, Device token, Chat notifications, Names on screen, Follow / raid / sub alerts, Effects volume |
+| Start | Device token, Channel, Chat notifications (greyed out), Names on screen, Follow / raid / sub alerts, Effects volume |
 | Widgets & Banners | Slot machine widget (with Sound toggle and volume in the same row), Roulette wheel widget, Viewer thanks banner (Slots, Rewards, Position + Preview, Duration, Min Bits), Group goal bar (position), Goal unlock effects, Goal unlock thanks |
 | Media & Chat | Discord invite, "+ Custom sounds & videos" drawer |
 | Interactions | three sections, each under a caption (`RSConfigHeader` theme variation): **Power-ups** ("Turn Stream Off" Power-up + note: Power-up only, OBS settings on Advanced; "A mullion beanz" and Jumpscare side by side), **Effects** (Beans, Grenades, Fart, Cheer in two columns), **Channel Extras** (Kevin channel extras). See "Interactions toggles" in §2. |
 | Advanced | "+ OBS WebSocket v5 connection" drawer (Host, Port, Password), "+ OBS scene & source names" drawer (one field per OBS name the Kevin channel extras OBS actions use, see below), Toggle Debug View, **Diagnostics** caption: Share diagnostics toggle + one-sentence note, Send diagnostics + status |
 
 The window gets its size once, before it is first shown (`fit_to_content`):
-728 x 573 at runtime, fitted (height: `CONFIG_WINDOW_HEIGHT` 560 is the
-minimum target, and it is 573 because the tallest tab with every drawer
-collapsed needs it; width from the tab titles: the scene's 600 or wider, and
+728 x 573 at runtime, fitted (height: `CONFIG_WINDOW_HEIGHT`, more only if a tab
+with every drawer collapsed needs it; width from the tab titles: the scene's 600 or wider, and
 with the bundled Rubik 20 px font the five tab titles with 8 px gaps
 (`TAB_GAP`) need 728). Its height is then locked
 (`lock_height`: `min_size.y == max_size.y == size.y`, `min_size.x` the fitted
@@ -647,15 +566,13 @@ settings warning, when there is one, sits above the tabs.
 
 | Option | Entry point | Correct run | Headless | Platform |
 |---|---|---|---|---|
-| Twitch channel label (`lb_twitch_login`, row "Channel" of the Twitch app credentials drawer on the Start tab) | `refresh_twitch_identity` | `<broadcaster_name>` or "(none yet: set by your first sign-in)" | covered indirectly by `config_window`; upgrade `ui_broadcaster` | same |
-| Connect with Twitcher button | `_on_btn_connect_twitch_pressed` → before Start `RSTwitcher.authorize` (sign-in only), after Start `RSTwitcher.connect_to_twitch`; text from `refresh_twitch_button` (`RSTwitcher.has_saved_sign_in`: a token section in `user://auth.conf`, or a sign-in this session) | Reads "Connect with Twitcher", or "Reconnect with Twitcher" when a sign-in is saved (from launch) or after a successful connect. Disabled while connecting (normal label, theme's disabled look). No status line or note under it: the result is the button's own text, "Connected!" (green) or "Connect failed: <short reason>" (red, `RSTwitcher.last_connect_error` / `connect_failed`; full text in the tooltip; the tooltip also names the channel, "Channel: <broadcaster_name>", once one is known, `twitch_channel_tooltip_line`, smoke `config_twitch_channel_tooltip`), whose font colour (normal, hover, pressed, focus; never the disabled one) fades into the theme's font colour over 3 s (`show_twitch_result`, `TWITCH_RESULT_FADE_S`), then the normal label is back and the colour overrides are removed. The button's size doesn't depend on its text: one line, `clip_text` with an ellipsis (a long reason ends in "…"), and a fixed minimum width that fits "Reconnect with Twitcher" / "Connected!" (`twitch_button_min_width`), so the button, the rows around it and the window never move or resize. A new result replacing a showing one restarts the fade. Hiding the window or Save & Start drops the result; none shows while the window is hidden. | real sign-in no (OAuth/network); texts, colours, fade (stepped tween), fixed size, long-error clipping, constant window size and rects with a stubbed sign-in: `config_twitch_button`; no resize of the shown window at all: `config_shown_once`; on a real display `tests/run_capture.sh` states `fresh` / `saved` / `connected` / `error` / `settled` (window and button rect equal to fresh) | Colour of the fade on the real theme and on Windows/Wayland needs a look by eye |
-| Twitch app credentials drawer (`btn_twitch_credentials_drawer` "+ Twitch app credentials & channel", first row of the Start tab, right above Connect with Twitcher; body `gc_twitch_credentials`: "Client ID" `ln_twitch_client_id`, "Secret" `ln_twitch_client_secret`, "Redirect" `ln_twitch_redirect_url` (read-only redirect URL), "Channel" `lb_twitch_login` (read-only), button "Forget saved") | `_build_twitch_credentials_controls`, `apply_twitch_credentials` / `_take_twitch_credentials` → `RSSettings.client_id` / `client_secret`, used by `RSTwitcher.apply_credentials` at every sign-in/connect | Replaces the removed welcome flow's only remaining job: a new streamer enters the Twitch application's client ID and secret (dev.twitch.tv/console) here instead of editing `settings.tres`. Collapsed by default and again whenever the window hides; it opens inside the scroll container, built before `fit_to_content`, so the window never resizes. The ID field shows the saved ID; the secret field is `secret` (dots, no copy) and is never filled with the saved secret: it stays blank, its placeholder says "Saved (hidden). Type to replace" when one is saved. Saved by Enter in a field, the primary button, or Connect with Twitcher (which signs in with what was typed). On save: text replaces the saved value (trimmed); **a blank field keeps the saved value** (so clearing a field, or the always-blank secret field, never wipes a credential); "Forget saved" is the only way to clear them: it blanks both fields and the next save clears both (text typed after it is saved instead). X while running drops unsaved edits and a pending Forget. Saved credentials are applied to Twitcher's OAuthSetting at once (`RSTwitcher.apply_credentials`; blank saved values clear it in memory, so "Forget saved" takes effect without a restart and the next sign-in fails with "no Twitch client ID in settings" instead of using the old application); nothing reconnects on save. A save that changes the client ID (another application, or Forget) first clears the saved Twitch sign-in (`RSTwitcher.forget_saved_sign_in`: the token section in `user://auth.conf` and the token in memory; a token only works with the application that issued it), so the next Connect signs in fresh; a secret-only change keeps the sign-in. While the overlay runs (`RS.overlay_active`) a client ID change is saved but not applied: the live sign-in (token in memory and in `auth.conf`, the in-memory application) stays so EventSub/chat keep working, and the reset runs at the next Reconnect with Twitcher or the next launch (`RSTwitcher.defer_sign_in_reset`, marker `user://twitch_sign_in_reset.pending`); changing the ID back cancels it; the client ID field's and drawer button's tooltips say so. A running connection is not torn down; press Reconnect. The account lookup after a sign-in times out after 15 s (`RSTwitcher.signed_in_user_timeout_s`): the connect then fails with "signed in, but could not read your Twitch account" and the button is free again; a late answer is ignored. Neither value is ever logged (`RSTwitcher.apply_credentials` no longer logs the client ID). The read-only "Redirect" row shows the OAuth redirect URL the sign-in listens on (`RSTwitcher.oauth_redirect_url`, the OAuthSetting in `rs_main.tscn`, = `RSSettings.TWITCH_REDIRECT_URL_DEFAULT` `http://localhost:18297`) to register in the Twitch application. Zero hand-editing (M3 Task 2): a blank `redirect_url` means that default (`RSSettings.effective_redirect_url`; the blank is kept, never written), and a blank `broadcaster_id` (plus `broadcaster_name` if blank) is filled from the signed-in account after the first sign-in and saved (`RSTwitcher.ensure_broadcaster_id`, Get Users with no filter); a saved value is never replaced. To change channel, edit `broadcaster_id` / `broadcaster_name` in `settings.tres` (no field for them). | yes, `config_twitch_credentials_drawer` (placement, collapsed, secret, open/close with no resize, save re-read from disk with every other stored setting unchanged, blank keeps, replace, discard, Forget, no dummy value in the log); `twitch_zero_setup` (redirect default, broadcaster fill/keep, Forget clears in memory, client ID change clears the saved sign-in before sign-in, start skip reasons, no resize, nothing logged); `twitch_user_lookup_timeout` (stalled lookup fails cleanly, late answer ignored); `twitch_client_id_mid_stream` (mid-stream client ID change keeps the live sign-in until reconnect/restart, no resize); upgrade `twitch_credentials_*` and `twitch_zero_setup_*` checks in `upgrade_preserve` / `upgrade_turn_stream_off`; real sign-in and Get Users lookup: no (network) | same |
-| Device token (Start tab, field in the `gc_fields` grid with the caption "Device token" to its left; placeholder "Paste from peanutbudder.com"; Enter or the primary button applies it) | `apply_device_token` | Saves settings immediately. Once started it also restarts the relay and rebinds cheer consumers (`RSMain.rebind_cheer_source`); before Start the relay just picks the token up when it starts | yes with an empty token, `config_window` (save + relay not started + no consumer bound yet). A real token needs network. | same |
+| Channel (`lb_twitch_login`, read-only, under the device token on the Start tab) | `refresh_twitch_identity` | `<broadcaster_name>` or "(filled in when nivek connects)". Filled in from nivek's ready frame (2b); one line, clipped with an ellipsis, so it never changes the layout | yes, `config_twitch_channel`; upgrade `ui_broadcaster`; on a real display `tests/run_capture.sh` states `no_channel` / `channel` | same |
+| Device token (Start tab, field in the `gc_fields` grid with the caption "Device token" to its left; placeholder "Paste from peanutbudder.com"; Enter or the primary button applies it) | `apply_device_token` | Saves settings immediately. Once started it also restarts the relay; before Start the relay just picks the token up when it starts | yes with an empty token, `config_window` (save + relay not started). A real token needs network. | same |
 | Discord invite (Media & Chat tab, field `ln_discord_url` in the `gc_media_fields` grid with the caption "Discord invite" to its left; Enter or the primary button applies it) | `apply_discord_url` / `_take_discord_url` → `RSSettings.discord_url` | The link `!discord` posts. Trimmed and saved on Enter (or with the primary button's save). Blank is saved as blank and turns `!discord` off. X while running puts the saved link back. The window is sized before it is first shown and editing never resizes it. | yes, `discord_url_config` (default shown, trimmed save re-read from disk with the other values kept, blank, discard, same window size throughout), `discord_url_old_settings`; on a real display `tests/run_capture.sh` prints the field's rect | same |
-| Primary button: Save & Start Overlay / Save & Return (`btn_primary`) | `_on_btn_primary_pressed` → `save_and_start` (takes the Discord invite, Twitch app credential and OBS fields, then `apply_device_token` if the token field changed, else `RS.save_settings`) → `RSMain.enter_overlay_mode` | First press: saves, closes the config, starts Twitch/relay/consumers once. Mid-stream: saves and returns, overlay keeps running | yes, `startup_after_start` / `startup_reopen` | same |
+| Primary button: Save & Start Overlay / Save & Return (`btn_primary`) | `_on_btn_primary_pressed` → `save_and_start` (takes the Discord invite and OBS fields, then `apply_device_token` if the token field changed, else `RS.save_settings`) → `RSMain.enter_overlay_mode` | First press: saves, closes the config, starts the relay and its consumers once. Mid-stream: saves and returns, overlay keeps running | yes, `startup_after_start` / `startup_reopen` | same |
 | Config window X (`close_requested`) | `RSMain._on_config_close_requested` | Before Start: quits the app (`quit_from_config`). After: back to the overlay without saving (`RSWinConfig.discard_unsaved`), no quit | yes, `startup_x_quits` / `startup_reopen` (quit intercepted with `RS.quit_hook`) | same |
-| Relay status (device token field tooltip; no label under the field) | `refresh_relay_status` → `relay_status_text` | "No device token set…", "Using NIVEK_DEVICE_TOKEN from the environment…", "Using the token in nivek_relay.env…", "Device token for the peanutbudderbot relay." (before Start), "Relay connecting...", or "Relay connected." | yes, `config_window` (unset case) | same |
-| Chat notifications toggle | `_on_ck_chat_notifications_toggled` | Turns the notification burst on/off | yes, `config_window` + `chat_notification` | same |
+| Relay status (device token field tooltip; no label under the field) | `refresh_relay_status` → `relay_status_text` | "No device token set…", "Using NIVEK_DEVICE_TOKEN from the environment…", "Using the token in nivek_relay.env…", "Device token for the peanutbudderbot relay." (before Start), "Relay connecting...", or "Relay connected."; a second line says what to do when nivek refused a call to Twitch (2e) | yes, `config_window` (unset case), `twitch_api_problem_text` | same |
+| Chat notifications toggle | `_on_ck_chat_notifications_toggled` | Greyed out: nothing sends chat messages to the overlay (§3). The saved value is kept | yes, `config_window` + `chat_notification` | same |
 | Names on screen toggle | `_on_ck_names_on_screen_toggled` | Turns names on/off for follows, raids, cheers, `!n` and the names button. Doesn't affect the follow/raid/sub alerts. | yes, `config_window` + `names_disabled_by_config` | same |
 | Follow / raid / sub alerts toggle (`ck_event_alerts`) | `_on_ck_event_alerts_toggled` → `RSSettings.event_alerts_enabled` (default on) | Turns the follow/raid/sub banner and its sound on/off | yes, `config_window` + `event_alerts` | same |
 | Slot machine widget toggle (`ck_slots_widget`) | `_on_ck_slots_widget_toggled` → `RSSettings.slots_widget_enabled` (default on) | Shows or hides the slots widget for relay `slots` spins. Off only hides the animation; spins are still settled by nivek, deduped and the cursor advances. | yes, `slots_disabled` | same |
@@ -665,7 +582,7 @@ settings warning, when there is one, sits above the tabs.
 | Custom sounds & videos drawer (`btn_custom_media_drawer` "+ Custom sounds & videos", Media & Chat tab below the Discord invite; body `vb_custom_media`: checkbox `ck_custom_media_agree` "I won't breach copyright" + the agreement text, name field `ln_custom_media_name`, "Add sound" / "Add video", status `lb_custom_media_status`, formats note + ffmpeg command `ln_custom_media_ffmpeg`, the reward note, item rows with Preview / Remove) | `_build_custom_media_controls`, `open_custom_media_picker` → `FileDialog` (`ACCESS_FILESYSTEM`, open one file, OS dialog where available) → `import_custom_media` → `RS.custom_media.import_file_async` (copy on a background thread); `remove_custom_media`; `preview_custom_media` → `RS.custom_media_player.play_entry` | Collapsed by default and on every hide; opens inside its tab's scroll area, built before `fit_to_content`, so the window never resizes (adding / removing items too). Add buttons disabled with the gate hint until the agreement is ticked (`RSSettings.custom_media_copyright_agreed`, debounced save). Picked files are copied into the data folder's `custom_media/` in the background (status "Copying ...", Add buttons disabled until done; the window stays usable) and the settings saved (a pick that arrives after the window was closed is ignored, #78 low); the status line shows the result (green) or the reason it failed (red, e.g. the ffmpeg command or a failed save). Preview: sounds at once, videos once the overlay is started. Remove stops it and deletes the copy, never the original. See "Custom media (M5)" below. | yes, `config_custom_media_drawer` (gate, filters, dialog access, add / refuse / remove, no resize), `custom_media_persist_failure`, `custom_media_playback`, `custom_media_pick_ignored_hidden`; the real file dialog: no (manual) | Linux: the OS dialog needs the XDG desktop portal, else Godot's own dialog. Windows: an item is stopped before its copy is deleted (an open file can't be deleted) |
 | Interactions toggles (built in code by `_build_interactions_controls`: `ck_mullion_beanz_power_up`, `ck_jumpscare` in `gc_interactions_power_ups`; `ck_beans_effect`, `ck_grenades_effect`, `ck_fart_effect`, `ck_cheer_effect` in `gc_interactions_effects`; captions `lb_interactions_*`) | `_on_interactions_toggle` → the `RSSettings` key (`interactions_toggles()`) | Turns the triggers listed in "Interactions toggles" (§2) on/off at once; read when a trigger arrives, no reconnect. Power-ups off by default, Effects on. | yes, `config_interactions_sections`, `interactions_toggle_*`; upgrade `interactions_toggles_default` | same |
 | Kevin channel extras toggle (Interactions tab, "Channel Extras" section) | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
-| Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields, and "connect at startup"), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing, unreadable or cut off; an existing unusable `settings.tres` is first copied to `settings.tres.unreadable-<UTC time>` (verified; written as a `.partial-*` file and renamed, never left half-written), and saving is blocked for the session if that copy fails (`RSLoader.backup_unusable_settings_before_recovery`). | yes, `settings_autosave`, `settings_recovery_backup` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
+| Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing, unreadable or cut off; an existing unusable `settings.tres` is first copied to `settings.tres.unreadable-<UTC time>` (verified; written as a `.partial-*` file and renamed, never left half-written), and saving is blocked for the session if that copy fails (`RSLoader.backup_unusable_settings_before_recovery`). | yes, `settings_autosave`, `settings_recovery_backup` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
 | OBS scene & source names drawer (Advanced tab, under the OBS WebSocket drawer, built in code by `_build_obs_names_controls`: `btn_obs_names_drawer`, grid `gc_obs_names`, fields `RSWinConfig.obs_name_edits`) | Enter in a field → `apply_obs_name_fields`; the primary button → `_take_obs_name_fields` | One field per `RSSettings.OBS_NAME_DEFAULTS` key: `obs_overlay_scene` ("Overlay Stream"), `obs_mute_icon_source` ("mute_icon"), `obs_brb_source` ("BRB_text"), `obs_mic_input` ("Mic/Aux"), `obs_browser_input` ("Brave"), `obs_music_input` ("Mozilla"), `obs_pixelate_source` ("main_desk"), `obs_pixelate_filter` ("Blur"), `obs_cam_cutout_source` ("Cam-cutout"), `obs_cam_composite_source` ("Cam-composite"), `obs_colour_filter` ("Colour Correction"), `obs_do_it_media` ("do_it_1.mp4, do_it_2.mp4, do_it_3.mp4", comma-separated, one picked at random; `\,` is a comma inside a name, `RSSettings.split_obs_name_list`, so a saved list without it reads as before), `obs_panda_no_media` ("Panda_no"). Trimmed; a blank field stores the default and shows it again. Changing the mic or browser input name while OBS is connected (extras on) reads the new input's mute state at once (`NoOBSWS.refresh_input_mute`). Collapsed by default and on every hide; X while running drops an unsaved edit. The actions using the names stay behind `kevin_channel_extras`. An older `settings.tres` has none of these keys and loads the defaults; nothing is written while a name holds its default. | yes, `config_obs_names_drawer`, `obs_names_configurable`, `obs_custom_names_fake_obs`; upgrade `obs_names_default`, `obs_names_not_written`, `obs_name_save_preserves`, `restart_obs_names` | same |
 | Toggle Debug View (Advanced tab) | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
 | Share diagnostics toggle + Send diagnostics (Advanced tab, below Toggle Debug View, built in code by `_build_diagnostics_controls`: caption `lb_diagnostics_header`, `ck_share_diagnostics`, muted note `lb_diagnostics_note`, row `hb_diagnostics` = `btn_send_diagnostics` + status `lb_diagnostics_status`) | `_on_ck_share_diagnostics_toggled` → `RSSettings.share_diagnostics_enabled` (default off; debounced save); `send_diagnostics` → `RS.diagnostics.send_report("manual")` | Opt-in log upload, see "Diagnostics upload (opt-in)" below. Off: the button is disabled, the status reads "Turn on Share diagnostics first" and nothing is sent (the handler refuses too). On without a device token: the button is disabled and the status reads "Pair this overlay with a device token to send diagnostics" (nothing is sent, the startup report neither). On and paired: the button sends one sanitized report, also before Start; the status shows "Sending...", "Sent", "No log files to send", "Device token rejected, pair again", "Report too large", "Try again in N min" or "Failed: ...". The status label clips its text next to the taller button, so the window never resizes. | yes, `config_diagnostics`, `diagnostics_off_sends_nothing`, `diagnostics_manual_sanitized`, `diagnostics_no_token`; upgrade `share_diagnostics_default`, `share_diagnostics_saved_off` | same |
@@ -935,29 +852,18 @@ behind it (a browser, a video).
      it on screen.
    - [ ] The config window's bottom button reads "Save & Start Overlay". While
      it is open nothing of the overlay shows or plays and the log shows no
-     relay or EventSub connection. "Connect with Twitcher" signs in: the
-     button itself reads "Connected!" in green, its text colour fades to the
-     normal button colour over about 3 s, and then it reads "Reconnect with
-     Twitcher" (also on the next launch). A failed sign-in shows a red
-     "Connect failed: ..." in the button the same way (a long reason ends in
-     "…"; hover for the full text), then the normal label. The window keeps
-     its size, the button keeps its width and no row moves while the result
-     shows or fades (no strip, gap or shift anywhere, also on Wayland), there
-     is no line under the button, and hover/press still look as before.
-   - [ ] Fresh data dir (zero hand-editing): open "+ Twitch app credentials & channel",
-     enter a client ID and secret, register the URL shown under "Redirect" on the
-     Twitch application, press "Connect with Twitcher" and sign in. Without
-     touching `settings.tres`: your login shows in the drawer's "Channel" row, and
-     `settings.tres` now holds `broadcaster_id` / `broadcaster_name` (no
-     `redirect_url` line). Save & Start Overlay: chat and events connect.
-   - [ ] Enter a different client ID and press Connect: the browser asks to
-     sign in again (the old sign-in was cleared). "Forget saved", Enter, then
-     Connect right away: "Connect failed: no Twitch client ID in settings",
-     no restart needed.
-   - [ ] Fresh data dir with only a peanutbudder device token (no Twitch
-     application): Save & Start Overlay starts the relay, the log has one
-     "Twitch not started: ... (relay-only)" warning, no errors and no
-     EventSub reconnects; cheers/extension events play.
+     relay connection. There is no Twitch sign-in button.
+   - [ ] Fresh data dir with only a device token pasted: Save & Start Overlay
+     connects the relay, your login then shows in the config window's "Channel"
+     row (reopen it from the menu), `settings.tres` holds `broadcaster_id` /
+     `broadcaster_name`, and `!discord` in chat gets its reply.
+   - [ ] Without a device token: Save & Start Overlay still shows the overlay
+     and the menu effects work; the log says calls to Twitch are skipped, no
+     errors.
+   - [ ] With an account that has not signed in again at peanutbudderbot.com:
+     `!discord` plays its sound, no chat reply, one warning in the log, and the
+     device token field's tooltip asks to sign in again. After signing in, the
+     next `!discord` posts.
    - [ ] Send a cheer / extension purchase / slots spin while the window is
      open (or while the app is closed). Press Save & Start Overlay: the relay
      connects and the event plays once, after the window closes.
@@ -965,9 +871,9 @@ behind it (a browser, a video).
      quits.
    - [ ] No empty band between the title bar and the tabs in the config
      window (unless a red settings warning is shown there).
-   - [ ] Click through all five tabs and open / close each drawer ("+ Twitch
-     app credentials & channel", "+ Custom sounds & videos", "+ OBS WebSocket
-     v5 connection"): the window never changes size, no see-through strip
+   - [ ] Click through all five tabs and open / close each drawer ("+ Custom
+     sounds & videos", "+ OBS WebSocket v5 connection", "+ OBS scene & source
+     names"): the window never changes size, no see-through strip
      appears (Wayland and Windows), Save & Start Overlay stays at the bottom on
      every tab, and only a tab with an open drawer shows a scrollbar.
    - [ ] Interactions tab: three captions (Power-ups, Effects, Channel Extras)
@@ -1300,8 +1206,8 @@ Diagnostics rows on the config window's Advanced tab (§5).
   1. ANSI colour codes are stripped.
   2. Configured secrets are replaced verbatim, case-insensitively, longest
      first (3+ characters): the nivek device token (settings,
-     `NIVEK_DEVICE_TOKEN`, `nivek_relay.env`), the Twitch client secret and
-     client ID, Twitcher's in-memory access and refresh tokens, the OBS
+     `NIVEK_DEVICE_TOKEN`, `nivek_relay.env`), an old Twitch client ID and
+     secret still in `settings.tres`, the OBS
      password → `<redacted>`.
   3. Generic patterns: `Authorization:` header values, `oauth:...`, IRC
      `PASS`, `Bearer` / `Basic` credentials, URL user info and secret query
@@ -1316,7 +1222,7 @@ Diagnostics rows on the config window's Advanced tab (§5).
      `USERNOTICE`, `CLEARCHAT`, ...), IRC numeric replies carrying nicks
      (`353` NAMES list, welcome), `nick!user@host` and `<login>.tmi.twitch.tv`;
      channels written as `#name`; e-mail addresses; JWTs; RSVetting chat and
-     Impersonate lines; this app's and Twitcher's own name-carrying lines
+     Impersonate lines; this app's own name-carrying lines, also from older versions
      ("Channel points redeemed. X", "Chat identity -> X", "Chat of X",
      "Twitch sign-in: X", "X joined", "Adding user X", "destructibles_names(X)",
      shoutout lines, "from X" / "by X" in follow, sub, raid, cheer and Power-up

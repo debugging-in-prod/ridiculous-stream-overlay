@@ -266,7 +266,7 @@ Summarised, not listed per file:
 
 ## Add-ons
 
-`addons/godot-rapier2d`, `kanban_tasks`, `script-ide` and `twitcher` ship 31
+`addons/godot-rapier2d`, `kanban_tasks` and `script-ide` ship
 icons/images with their own `LICENSE` files (third-party, MIT-style). Out of
 scope for replacement; keep their licences with them.
 
