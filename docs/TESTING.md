@@ -521,7 +521,7 @@ which make Godot log a parse error, in `upgrade_truncated`'s `mid_line_cuts`).
 
 In 11 and 12 the log shows `Parse Error: Identifier "RSThanks" not declared`
 and similar `SCRIPT ERROR` lines (e.g. `Invalid access to property or key ...`
-in `pnl_mods.gd`, `entry_beans.gd`, `pnl_user_stats.gd`) between
+in `entry_beans.gd`, `pnl_user_stats.gd`) between
 `RSBOOT repaired: restarting` and `RSBOOT ok ... after_repair=1`. They come
 from the pre-restart process, which still loads the autoloads and finishes its
 frame with the stale cache after RSBoot calls `quit()`. That is expected and
@@ -779,23 +779,13 @@ data.
   sorts use the per-stream values exactly as before (equal values compare
   false both ways, no username tiebreak). Restores the summary, known users,
   list, `sort_func` and `order_ascendant`.
-- `chat_context_menu` (after `menu_panel_toggles`): the chat panel's
-  `%context_menu_chat` (`instances/objects/context_menu_chat.tscn`, a
-  `PopupMenu`) must not be saved as `visible = true` (file text, and a fresh
-  instance not in the tree is hidden), must be hidden when the smoke script's
-  `_ready` runs and must not have been shown before the check. It then shows
-  the chat panel and opens the menu twice through the real path (a chat entry
-  wired like `RSPnlChat.put_chat_entry`, sent a left-button release on its
-  username label, so `_on_chat_entry_username_pressed` populates it and calls
-  `popup_on_parent`): visible, with the four `ContextMenuChat.Items` (text and
-  icon) and the pressed user; after `hide()` it is hidden and `popup_hide`
-  fired. No error may be logged during the opens and hides (`capture_all`;
-  warnings are counted in the detail, not failed). No item is pressed (no
-  Twitch calls). Restores the hidden, empty menu and the chat panel's
-  visibility. Headless runs embed the popup in the root viewport, so this
-  can't reproduce a Wayland startup error; it only proves the scene no longer
-  asks for the popup to be shown when it enters the tree, and that the menu
-  still opens and closes.
+- `chat_panel_removed` (after `menu_panel_toggles`): the removed on-screen
+  chat panel left nothing behind: no `pnl_chat` / `split_chat` node, no
+  `RS.pnl_chat`, no floating menu button, none of its files. The panels
+  sub-menu lists only settings and summary, and the settings panel is a
+  full-rect child of `RS`. `upgrade_check.gd` has a check of the same name in
+  the preserve-like cases: a `settings.tres` from a version with the panel
+  boots without it and keeps `chat_notifications_enabled`.
 - `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
   for the check only (in smoke the cheer source is twitcher) and feeds anonymous
   relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
@@ -1806,7 +1796,7 @@ the event consumers are not bound there yet.
   `RSCustom.tts_hook` (nothing spoken), and skips the call at 0 %;
   `RSSfx.tts_volume` clamps to 0..100.
 - `audio_buses` (after the event alert checks): every AudioStreamPlayer(2D/3D)
-  and VideoStreamPlayer is on its bus. Notifications: `pnl_chat.tscn` `chat_msg`,
+  and VideoStreamPlayer is on its bus. Notifications:
   `pnl_notifications.tscn` `sfx_notif`, `msg_notification.tscn` `sfx`,
   `rs_main.tscn` `sfx/event_alert` (the follow / raid / sub alert sound; `!d`
   keeps `sfx/discord` on Effects). Everything else: Effects. Checked in every
@@ -1822,7 +1812,7 @@ the event consumers are not bound there yet.
   every AudioStreamPlayer(2D/3D) / VideoStreamPlayer that enters the tree
   during the whole run, checking its bus one frame later (deferred, so a bus
   set after `add_child` is caught too). Every one must be on its expected bus
-  (the four notification players above on Notifications, everything else on
+  (the three notification players above on Notifications, everything else on
   Effects); the runtime spawn paths `sfx_slots_spin`, `sfx_slots_win`,
   `sfx_roulette_spin`, `sfx_cheer`, the grenade's `sfx_boom` and the chat
   notification's `sfx` must all have been seen (so the watch provably reached

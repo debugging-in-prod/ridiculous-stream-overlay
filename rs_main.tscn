@@ -28,7 +28,6 @@
 [ext_resource type="PackedScene" uid="uid://dseoyhiylvwnu" path="res://instances/settings/pnl_settings.tscn" id="15_8wfva"]
 [ext_resource type="Script" uid="uid://wkh0l2xsyapj" path="res://addons/twitcher/irc/twitch_irc.gd" id="15_jmoph"]
 [ext_resource type="Script" uid="uid://blnbogtrshw4r" path="res://addons/twitcher/auth/twitch_token_handler.gd" id="15_xfrgx"]
-[ext_resource type="PackedScene" uid="uid://jchfk7d78ss5" path="res://instances/pnl_chat.tscn" id="16_ege2h"]
 [ext_resource type="Script" uid="uid://c8mv0lq0a2l8f" path="res://addons/twitcher/irc/twitch_irc_setting.gd" id="16_xfrgx"]
 [ext_resource type="PackedScene" uid="uid://bhjtpi0nfv415" path="res://instances/pnl_notifications.tscn" id="17_sodyi"]
 [ext_resource type="Script" uid="uid://blmhj3j00yk45" path="res://addons/twitcher/eventsub/twitch_eventsub.gd" id="17_stwwt"]
@@ -529,39 +528,10 @@ bus = &"Effects"
 stream = ExtResource("14_38gvb")
 bus = &"Notifications"
 
-[node name="split_chat" type="HSplitContainer" parent="." unique_id=1920066784]
-unique_name_in_owner = true
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-size_flags_horizontal = 3
-size_flags_vertical = 3
-mouse_filter = 2
-metadata/_edit_lock_ = true
-
-[node name="empty" type="Control" parent="split_chat" unique_id=65593741]
-layout_mode = 2
-size_flags_horizontal = 3
-size_flags_stretch_ratio = 0.75
-mouse_filter = 2
-metadata/_edit_lock_ = true
-
-[node name="pnl_settings" parent="split_chat/empty" unique_id=1895194918 instance=ExtResource("15_8wfva")]
+[node name="pnl_settings" parent="." unique_id=1895194918 instance=ExtResource("15_8wfva")]
 unique_name_in_owner = true
 visible = false
 layout_mode = 1
-
-[node name="pnl_chat" parent="split_chat" unique_id=1908141559 instance=ExtResource("16_ege2h")]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-size_flags_horizontal = 3
-size_flags_vertical = 3
-size_flags_stretch_ratio = 0.25
-theme = null
 
 [node name="pnl_summary" parent="." unique_id=832781967 instance=ExtResource("25_ht5xl")]
 unique_name_in_owner = true

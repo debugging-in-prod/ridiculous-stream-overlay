@@ -124,8 +124,6 @@ func _on_btn_granade_pressed() -> void: RS.physic_scene.spawn_grenade()
 
 
 #region Panels Signals
-func _on_btn_chat_pressed() -> void:
-	RS.pnl_chat.visible = !RS.pnl_chat.visible
 func _on_btn_user_list_pressed() -> void:
 	RS.pnl_settings.open_tab(1)
 	RS.pnl_settings.visible = !RS.pnl_settings.visible

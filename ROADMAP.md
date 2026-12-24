@@ -209,8 +209,6 @@ Done when:
 - Each notification is covered by the smoke test and the feature checklist.
 
 Remaining work items:
-- Decide whether the chat panel (`instances/pnl_chat.gd`) should be visible by
-  default, and check how it looks on a real stream.
 - Check the banners on a real stream (font size, colours, stacking). The smoke
   test checks nodes only.
 
@@ -322,17 +320,16 @@ Work items, in order:
 - To stream, go back to the stable tag.
 - Move the tag only after a release passes the checklist on both OSes.
 
-## 7. Next five steps
+## 7. Next four steps
 
 1. Keep replacing Twitcher with nivek for Twitch auth and events (Near-term,
    section 4; issue #80): the next steps wait on nivek relaying chat and the
    API calls listed there.
 2. M1: run the tests and the manual checklist on the Windows laptop,
    including window fit at boot; look into the Rapier warnings on 4.6.3.
-3. M2: decide the chat panel default.
-4. M4: create the Bits products in the developer console and start Hosted
+3. M4: create the Bits products in the developer console and start Hosted
    Test.
-5. M5: replace the flagged built-in assets once Kevin decides (section 8).
+4. M5: replace the flagged built-in assets once Kevin decides (section 8).
 
 ## 8. Needs Kevin's decision
 
