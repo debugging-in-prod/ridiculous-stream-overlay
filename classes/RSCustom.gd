@@ -497,6 +497,10 @@ func _build_effects() -> void:
 	r.add("Change Stream Title", change_stream_title, true)
 	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade(), false, GATE_GRENADES)
 	r.add("fart", func(_u, _d): play_fart(), false, GATE_FART)
+	# Ungated. Awaited by its own queue (one run at a time): returns once drained.
+	r.add(RSHydration.REWARD_TITLE, func(_u, _d): await hydration_check())
+	r.use_queue(RSHydration.REWARD_TITLE, RS.hydration.queue)
+	r.set_abort(RSHydration.REWARD_TITLE, RS.hydration.stop_now)
 	reward_effects = r
 
 	# Behind the "Cheer" Effects toggle (default on).
@@ -1851,6 +1855,15 @@ func _prime_jumpscare() -> void:
 	await get_tree().create_timer(0.2).timeout
 	jumpscare_sfx.stop()
 	jumpscare_sfx.volume_db = restore_db
+
+
+## "Hydration Check" channel-point reward: the water fill (RSHydration). Custom
+## media the streamer named like this reward still plays, together with the water:
+## it did before the title became a built-in one, which otherwise wins over it.
+func hydration_check() -> void:
+	if is_instance_valid(RS.custom_media_player):
+		RS.custom_media_player.play_reward(RSHydration.REWARD_TITLE)
+	await RS.hydration.play()
 
 
 #region Cheer! forwarders (see RSCheer)

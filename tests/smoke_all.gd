@@ -768,6 +768,8 @@ func _run() -> void:
 	await _test_reward_beans()
 	await _test_fake_beans()
 	await _test_reward_cheer()
+	await _test_reward_hydration()
+	await _test_hydration_stop()
 	# The generic Extension SKU catalog needs no extras: run test_beans with them off.
 	await _test_relay_extension_beans()
 	# From here on the Kevin-specific triggers are under test (Beer Nye!, smoke
@@ -7462,6 +7464,118 @@ func _test_reward_cheer() -> void:
 		title_ok, audio_s, started, sprites, layer_ok, sfx_ok, queued, dropped, not_stacked, second, finished, max_layers[0], total_runs])
 
 
+## Live water layers (RSHydration), not queued for deletion.
+func _water_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(RSHydration.HYDRATION_GROUP):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+## "Hydration Check" reward over EventSub, extras off, runs shortened with
+## RSHydration.seconds_scale. The first redemption shows one full-screen shader
+## rect below every alert layer that takes no mouse input (the collector RSMain
+## fills the "UI" group with finds nothing in it). Two more redemptions wait, a
+## fourth is dropped. The shader's level only rises to 1, holds there, then only
+## falls. All three runs play one at a time and leave nothing behind. Nodes and
+## shader parameters only: headless compiles no shader and draws no pixels.
+func _test_reward_hydration() -> void:
+	_begin()
+	const TYPE := "channel.channel_points_custom_reward_redemption.add"
+	var h: RSHydration = RS.hydration
+	var q: RSEffects.Queue = h.queue
+	var e: RSEffects.Entry = RS.custom.reward_effects.find("Hydration Check")
+	var wired: bool = e != null and e.queue == q and e.gate == RSEffects.GATE_NONE and not e.paid \
+		and e.abort.is_valid() and q.watchdog_s > h.run_s()
+	var runs0: int = h.runs
+	var finished0: int = h.finished_runs
+	var dropped0: int = q.dropped
+	var clean_before: bool = _water_layers().is_empty() and h.level == 0.0 and not q.is_busy()
+	h.seconds_scale = 0.2
+
+	_eventsub(TYPE, _reward_body("Hydration Check"))
+	var started: bool = await _until(func(): return h.runs == runs0 + 1 and _water_layers().size() == 1, 2.0)
+	var layer: CanvasLayer = _water_layers()[0] as CanvasLayer if started else null
+	var rect: ColorRect = layer.get_node_or_null("water") as ColorRect if layer else null
+	var mat: ShaderMaterial = rect.material as ShaderMaterial if rect else null
+	var look_ok := false
+	var click_through := false
+	if mat:
+		var vp: Vector2 = get_viewport().get_visible_rect().size
+		look_ok = layer.layer == RSHydration.HYDRATION_LAYER and layer.layer < RSGoalUnlock.SPEED_LINES_LAYER \
+			and layer.layer < RSGoalBar.GOAL_LAYER and layer.layer < RSCustom.EVENT_ALERT_LAYER \
+			and mat.shader != null and mat.shader.resource_path == RSHydration.SHADER \
+			and rect.size.is_equal_approx(vp) \
+			and is_equal_approx(float(mat.get_shader_parameter("aspect")), vp.x / vp.y)
+		click_through = rect.mouse_filter == Control.MOUSE_FILTER_IGNORE and not rect.is_in_group("UI") \
+			and not layer.is_in_group("UI") and RS.get_all_control_nodes(layer).is_empty()
+
+	for i: int in 3:
+		_eventsub(TYPE, _reward_body("Hydration Check"))
+	var queued: bool = await _until(func(): return q.waiting_count() == 2 and q.dropped == dropped0 + 1, 1.0)
+	var not_stacked: bool = _water_layers().size() == 1 and h.runs == runs0 + 1
+
+	# Every frame of the first run: the level the shader was given.
+	var levels: Array[float] = []
+	var sample_first := func() -> bool:
+		if h.finished_runs > finished0:
+			return true
+		if mat != null:
+			levels.append(float(mat.get_shader_parameter("level")))
+		return false
+	var first_over: bool = await _until(sample_first, h.run_s() + 2.0)
+	var top: int = levels.find(1.0)
+	var held: int = levels.count(1.0)
+	var rises: bool = top > 0 and levels[0] < 0.5
+	var drains: bool = top >= 0 and levels.back() < 0.5
+	for i: int in range(1, levels.size()):
+		if i <= top and levels[i] < levels[i - 1]:
+			rises = false
+		elif i > top and levels[i] > levels[i - 1]:
+			drains = false
+
+	var max_layers := [0]
+	var queue_done := func() -> bool:
+		max_layers[0] = maxi(max_layers[0], _water_layers().size())
+		return not q.is_busy()
+	var all_done: bool = await _until(queue_done, 3.0 * (h.run_s() + RSHydration.QUEUE_GAP_S) + 2.0)
+	var cleaned: bool = all_done and _water_layers().is_empty() and not h.is_showing() and h.level == 0.0 \
+		and h.runs == runs0 + 3 and h.finished_runs == finished0 + 3 and max_layers[0] == 1
+	h.seconds_scale = 1.0
+
+	_report("reward_hydration", wired and clean_before and started and look_ok and click_through and queued \
+			and not_stacked and first_over and rises and held >= 2 and drains and cleaned,
+		"wired=%s clean_before=%s started=%s look_ok=%s click_through=%s two_wait_fourth_dropped=%s not_stacked=%s first_over=%s rises=%s frames_full=%d drains=%s cleaned=%s runs=%d finished=%d max_layers=%d" % [
+		wired, clean_before, started, look_ok, click_through, queued, not_stacked, first_over, rises, held, drains,
+		cleaned, h.runs - runs0, h.finished_runs - finished0, max_layers[0]])
+
+
+## RSHydration.stop_now (the queue's abort hook) in the middle of a run removes
+## the water at once, the stopped run does nothing more when its timer ends (not
+## counted as finished), and the next redemption plays normally.
+func _test_hydration_stop() -> void:
+	_begin()
+	const TYPE := "channel.channel_points_custom_reward_redemption.add"
+	var h: RSHydration = RS.hydration
+	var q: RSEffects.Queue = h.queue
+	h.seconds_scale = 0.1
+	var finished0: int = h.finished_runs
+	_eventsub(TYPE, _reward_body("Hydration Check"))
+	var rising: bool = await _until(func(): return h.level > 0.1, 2.0)
+	h.stop_now()
+	var gone: bool = _water_layers().is_empty() and not h.is_showing() and h.level == 0.0
+	var idle: bool = await _until(func(): return not q.is_busy(), h.run_s() + 2.0)
+	var stayed_gone: bool = _water_layers().is_empty() and h.level == 0.0 and h.finished_runs == finished0
+	_eventsub(TYPE, _reward_body("Hydration Check"))
+	var next_ok: bool = await _until(func(): return h.finished_runs == finished0 + 1 and not q.is_busy(),
+		h.run_s() + RSHydration.QUEUE_GAP_S + 2.0)
+	next_ok = next_ok and _water_layers().is_empty()
+	h.seconds_scale = 1.0
+	_report("hydration_stop", rising and gone and idle and stayed_gone and next_ok,
+		"rising=%s gone_at_once=%s queue_idle=%s stayed_gone=%s next_run_plays=%s" % [rising, gone, idle, stayed_gone, next_ok])
+
+
 func _test_relay_extension_beans() -> void:
 	_begin()
 	var before := _bodies()
@@ -12315,6 +12429,16 @@ func _test_custom_media_playback() -> void:
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Smoke custom reward"))
 	var reward_ok: bool = await _until(func(): return p.audio_players.size() > n1, 2.0)
 	p.stop_audio()
+	# Media named like the built-in "Hydration Check" reward still plays, with the water.
+	for me: Dictionary in s.custom_media_entries:
+		if str(me.get("id", "")) == str(a.entry.id):
+			me["name"] = RSHydration.REWARD_TITLE
+	RS.hydration.seconds_scale = 0.1
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body(RSHydration.REWARD_TITLE))
+	var hydration_ok: bool = await _until(func(): return p.audio_players.size() > 0 and RS.hydration.is_showing(), 2.0)
+	hydration_ok = await _until(func(): return not RS.hydration.queue.is_busy(), 3.0) and hydration_ok
+	RS.hydration.seconds_scale = 1.0
+	p.stop_audio()
 	var not_named: bool = not p.play_reward("No entry has this title") and p.audio_players.is_empty() and not p.is_video_showing()
 
 	# Fallback: unknown id, missing copy, corrupt video, empty file.
@@ -12338,10 +12462,10 @@ func _test_custom_media_playback() -> void:
 	p.store = null
 	_cm_rmdir(CM_ROOT)
 	_cm_rmdir(CM_SRC)
-	_report(NAME, audio_ok and audio_freed and video_ok and video_done and reward_ok and not_named \
+	_report(NAME, audio_ok and audio_freed and video_ok and video_done and reward_ok and hydration_ok and not_named \
 			and unknown_ok and missing_ok and corrupt_ok and empty_ok and counted,
-		"audio_effects_bus=%s audio_freed_on_finish=%s video_overlay_fit=%s(viewport %s box %s) video_hidden_on_finish=%s(%s) reward_title_plays=%s unknown_title_silent=%s refused_unknown=%s refused_missing=%s refused_corrupt=%s refused_empty=%s refusals_counted=%s last_error='%s'" % [
-		audio_ok, audio_freed, video_ok, vp_size, p.video_box.size, video_done, ended, reward_ok, not_named,
+		"audio_effects_bus=%s audio_freed_on_finish=%s video_overlay_fit=%s(viewport %s box %s) video_hidden_on_finish=%s(%s) reward_title_plays=%s hydration_title_plays_both=%s unknown_title_silent=%s refused_unknown=%s refused_missing=%s refused_corrupt=%s refused_empty=%s refusals_counted=%s last_error='%s'" % [
+		audio_ok, audio_freed, video_ok, vp_size, p.video_box.size, video_done, ended, reward_ok, hydration_ok, not_named,
 		unknown_ok, missing_ok, corrupt_ok, empty_ok, counted, p.last_error])
 
 

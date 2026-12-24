@@ -598,6 +598,8 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE interactions_toggle_grenades OK' \
 	'^SMOKE interactions_toggle_fart OK' \
 	'^SMOKE interactions_toggle_cheer OK' \
+	'^SMOKE reward_hydration OK' \
+	'^SMOKE hydration_stop OK' \
 	'^SMOKE config_diagnostics OK' \
 	'^SMOKE diagnostics_off_sends_nothing OK' \
 	'^SMOKE diagnostics_manual_sanitized OK' \
