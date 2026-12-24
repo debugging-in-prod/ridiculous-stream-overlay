@@ -537,8 +537,8 @@ func _on_btn_connect_twitch_pressed() -> void:
 	var ok: bool = false
 	if RS.overlay_active:
 		# connect_to_twitch() applies the chat identity, runs the OAuth setup, and
-		# (via the fix in RSTwitcher) subscribes to channel.chat.message so local
-		# chat commands work. It is idempotent enough to re-run from this button.
+		# (via the fix in RSTwitcher) subscribes to channel.chat.message for the
+		# chat notifications and summary. It is idempotent enough to re-run from this button.
 		ok = await RS.twitcher.connect_to_twitch()
 	else:
 		# Before the overlay is started: sign in only. EventSub and chat start
@@ -929,8 +929,8 @@ func _on_ck_roulette_widget_toggled(toggled_on: bool) -> void:
 func _on_ck_kevin_channel_extras_toggled(toggled_on: bool) -> void:
 	RS.settings.kevin_channel_extras = toggled_on
 	RS.mark_settings_dirty()
-	# Kevin's channel-specific chat commands follow the gate without a reconnect
-	# (a no-op before the Twitch connection added the commands).
+	# Kevin's channel-specific chat commands join or leave !help without a
+	# reconnect (a no-op before the Twitch connection listed the commands).
 	if is_instance_valid(RS.custom):
 		RS.custom.sync_kevin_commands()
 

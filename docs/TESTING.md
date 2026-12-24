@@ -263,6 +263,8 @@ What it adds on top of the wrapper:
   `custom_media_playback`, `custom_media_no_frame_fallback`,
   `custom_media_pick_ignored_hidden`, `sign_in_reset_marker_retry`), the M2
   gate lines (`kevin_chat_commands_gated`, `kevin_extras_generic_commands`),
+  the chat command lines (`relay_commands_dispatch`, `relay_commands_ignored`,
+  `relay_commands_cursor`, `relay_commands_no_double_fire`),
   the OBS names lines (`obs_names_configurable`, `config_obs_names_drawer`,
   `obs_custom_names_fake_obs`),
   the Interactions toggle lines (`config_interactions_sections`,
@@ -1243,9 +1245,9 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     `kevin_extras_refused`; the floating-menu mic / browser sound / pixelate
     buttons leave the OBS state alone; `!snow` still snows, without the
     Manadono line; `sync_kevin_commands` (with `_commands_added` forced, no
-    Twitch connection) registers none of `KEVIN_CHAT_COMMANDS`. With the extras
-    on: exactly `KEVIN_CHAT_COMMANDS` are registered (idempotent), a
-    `command_received` on `!irad` posts its two lines, `!irad`,
+    Twitch connection) lists none of `KEVIN_CHAT_COMMANDS`. With the extras
+    on: exactly `KEVIN_CHAT_COMMANDS` are listed (idempotent), a local
+    `command_received` on `!irad` posts nothing, `!irad`,
     `!toggle_music` (gingerc4t line + `Mozilla`), `!pandano` (`Panda_no`),
     `play_doit` and the `Do it!` reward (`do_it_N.mp4`), the colour, cig,
     suggest and mic (trickylady line) actions all reach the hooks, `!b vex` is
@@ -1284,6 +1286,29 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     `!snow` snows with no chat line, every `GENERIC_EXTENSION_SKUS` entry is
     gated only by its Interactions toggle (never `GATE_KEVIN`), and none of it
     counts as a Kevin refusal.
+- Chat commands from nivek (issue #108), right after those (all required lines
+  of step 3 in `tests/verify_isolation.sh`). Frames go through
+  `RSNivekRelay._on_message`, no socket:
+  - `relay_commands_dispatch`: `RSCustom.relay_commands` holds exactly nivek's
+    24 canonical commands. With the handlers swapped for recorders each one
+    runs once with the chatter and arguments; `!whostream`, `!add_me` and `!n`
+    by an unknown viewer don't run while Twitch is not connected. For real:
+    `b 2` (2 beans; none with the Beans toggle off), `g 2` and `g 6` (2 and 0
+    grenades), `zerog 0.2` (clamped to 1 s), `d`, `quack`, `discord` (invite
+    line), `irad` (refused with the extras off, two lines with them on).
+    `laser` and `nuke` are checked for routing only.
+  - `relay_commands_ignored`: unknown names (also `B`, `!b`, `slots`,
+    `roulette`, `goal`) and malformed frames (missing, null, blank or wrongly
+    typed fields) run nothing, raise nothing and are counted.
+  - `relay_commands_cursor`: good, unknown and malformed frames, before and
+    after `ready` and with stray `seq` / `id` fields, leave the cursor (memory
+    and file), connection seq, held replay and paid ids alone; the next event
+    still moves the cursor.
+  - `relay_commands_no_double_fire`: with the commands listed as after a Twitch
+    connect, a chat message with each of the 24 through Twitcher's EventSub
+    signal reaches its listed command and has no effect; the only listener
+    bound is the no-op. `!b 3` as a relay frame then spawns exactly 3. The
+    summary still counts real commands.
 - Interactions toggles, right after those (all required lines of step 3 in
   `tests/verify_isolation.sh`; thanks banners off, settings restored after).
   Rewards, Power-ups and SKUs are sent through the real handlers with their

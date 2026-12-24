@@ -123,9 +123,8 @@ that removes the need for users to bring their own Twitch client ID/secret.
   ("Design: Zero-click setup vs local Twitcher auth tradeoff"). Decided in
   favour of its first alternative, server-side token exchange via nivek,
   since nivek already holds the Twitch app credentials on the server.
-- This is not the old chat-through-nivek design: its dead relay command code
-  was removed in 18ebabc ("Remove dead relay command code (old
-  chat-through-nivek design)") and is not to be restored.
+- Chat itself never goes through the relay, only typed `command` frames. The
+  old chat-through-nivek code (removed in 18ebabc) is not to be restored.
 - Deferred concern: overlay traffic plus peanutbudderbot command traffic
   could be heavy on nivek. Kevin will deal with load when we get there.
 - Requirement: an existing `settings.tres` loads with every other setting
@@ -140,22 +139,25 @@ that removes the need for users to bring their own Twitch client ID/secret.
   `enabled_subscription_types` lists the kind's type, else Twitcher
   (`RS.follow_source()`, `RS.sub_raid_source()`; see `docs/FEATURES.md` 2b).
   The streamer's identity comes from nivek's ready frame and fills a blank
-  `broadcaster_id` / `broadcaster_name`. Everything else stays on Twitcher.
+  `broadcaster_id` / `broadcaster_name`. Chat commands come only from nivek
+  (live `command` frames, `docs/FEATURES.md` 2c). Everything else stays on
+  Twitcher.
 - Open (overlay side, not blocked): whether to show a gift-batch alert from
   `sub_gift` (instead of, or collapsing, the per-recipient gifted-sub alerts)
   and a resub alert from `resub`; neither path shows one today. Live
   follow-bot waves are not throttled or collapsed (replayed ones are skipped).
 - Blocked on nivek before Twitcher can be removed (don't guess the wire
   format of the rest, wait for nivek to define it):
-  - live chat: messages, chat commands, the first-session message, chat
-    colours, sending chat and announcements;
+  - what still needs Twitcher's own chat connection: the chat notification
+    burst, Kevin's text triggers, the first-session message, chat colours,
+    summary message counts and `!help`; and sending chat and announcements;
   - the broadcaster API calls the overlay makes (user lookups for the
     redeemer and for follower names, custom rewards, stream title, raids,
     shoutouts and the rest `RSTwitcher` wraps);
   - one-click pairing in the browser, replacing the pasted device token.
-- Open questions: the relay event shape and ordering for chat; how the
-  streamer signs in through nivek (browser consent stays with the streamer);
-  what replaces
+- Open questions: what replaces or drops those chat features (chat is not
+  relayed); how the streamer signs in through nivek (browser consent stays
+  with the streamer); what replaces
   "Connect with Twitcher" in the config window; what `RS.cheer_source()`,
   `RS.redemption_source()` and `RS.follow_source()` fall back to without a
   relay token once Twitcher is gone; whether cheers and redemptions should
@@ -322,8 +324,8 @@ Work items, in order:
 ## 7. Next four steps
 
 1. Keep replacing Twitcher with nivek for Twitch auth and events (Near-term,
-   section 4; issue #80): the next steps wait on nivek relaying chat and the
-   API calls listed there.
+   section 4; issue #80): the next steps wait on the nivek API calls and the
+   chat decisions listed there.
 2. M1: run the tests and the manual checklist on the Windows laptop,
    including window fit at boot; look into the Rapier warnings on 4.6.3.
 3. M4: create the Bits products in the developer console and start Hosted
@@ -346,8 +348,8 @@ Work items, in order:
   nivek alike; (b) it preserves connection reliability, so it never drops
   mid-stream. Kevin isn't sure about opening it up yet. Current state: no CLI
   exists; the test scripts fire effects only in headless runs, and nivek
-  reaches the overlay only through Twitch events, the Extension and chat
-  commands. Open questions: localhost-only binding and auth, how it relates
+  reaches the overlay only through the relay (events and chat commands).
+  Open questions: localhost-only binding and auth, how it relates
   to the nivek relay, and a command set shared with the chat commands.
 - **ESPN football tracker — scoreboard overlay element polling ESPN API for
   live scores (parked behind the Twitcher-to-nivek swap, section 4; needs

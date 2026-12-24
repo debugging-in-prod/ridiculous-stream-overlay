@@ -740,6 +740,11 @@ func _run() -> void:
 	await _test_kevin_chat_commands_gated()
 	await _test_obs_names_configurable()
 	await _test_kevin_extras_generic_commands()
+	# --- Chat commands come from nivek as live `command` frames (issue #108);
+	# the same commands in the chat Twitcher reads run nothing ---
+	await _test_relay_commands_dispatch()
+	_test_relay_commands_ignored()
+	await _test_relay_commands_no_double_fire()
 	# --- Interactions toggles: each of the six blocks its triggers when off and
 	# allows them when on; the two Power-ups are not Kevin extras ---
 	await _test_interactions_toggles()
@@ -6483,9 +6488,9 @@ func _test_kevin_extras_off() -> void:
 ##   action, no sound, no body; each direct call is counted in
 ##   kevin_extras_refused; the floating-menu mic / Brave / pixelate buttons
 ##   change no OBS state; !snow still snows but without the Manadono line;
-##   sync_kevin_commands registers none of KEVIN_CHAT_COMMANDS.
-## - extras on: sync_kevin_commands registers exactly KEVIN_CHAT_COMMANDS (a
-##   command_received on !irad posts its two lines), !irad / !toggle_music
+##   sync_kevin_commands lists none of KEVIN_CHAT_COMMANDS.
+## - extras on: sync_kevin_commands lists exactly KEVIN_CHAT_COMMANDS (a local
+##   command_received on !irad posts nothing, issue #108), !irad / !toggle_music
 ##   (gingerc4t line + Mozilla mute) / !pandano / Do it! / colour / cig / suggest
 ##   / mic (trickylady line) reach chat_hook / obs_hook, the "Do it!" reward does
 ##   too, "!b vex" is no longer refused, !snow posts the Manadono line; turning
@@ -6567,7 +6572,7 @@ func _test_kevin_chat_commands_gated() -> void:
 	for cmd: TwitchCommand in c._kevin_commands:
 		if cmd.command == "irad":
 			cmd.command_received.emit(SMOKE_USER, null, PackedStringArray())
-	var dispatched: bool = sent.size() == 2 and sent[0].contains("cigarette break")
+	var local_silent: bool = sent.is_empty()
 
 	# --- extras on ---
 	sent.clear()
@@ -6611,9 +6616,9 @@ func _test_kevin_chat_commands_gated() -> void:
 	c.chat_hook = Callable()
 	c.obs_hook = Callable()
 	s.kevin_channel_extras = extras_was
-	_report(NAME, default_off and off_silent and none_registered and all_registered and dispatched and on_works and removed,
-		"default_off=%s off_silent=%s(%s) off_registers_none=%s on_registers=%s(%s) irad_dispatch=%s on_works=%s(obs=[%s] chat=[%s] snow=%s) off_again_removed=%s" % [
-		default_off, off_silent, off_detail, none_registered, all_registered, names, dispatched, on_works, joined, chat_joined, snow_on, removed])
+	_report(NAME, default_off and off_silent and none_registered and all_registered and local_silent and on_works and removed,
+		"default_off=%s off_silent=%s(%s) off_registers_none=%s on_registers=%s(%s) irad_local_silent=%s on_works=%s(obs=[%s] chat=[%s] snow=%s) off_again_removed=%s" % [
+		default_off, off_silent, off_detail, none_registered, all_registered, names, local_silent, on_works, joined, chat_joined, snow_on, removed])
 
 
 ## A TwitchCommand named `cmd_name` is in the tree (TwitchCommand.ALL_COMMANDS).
@@ -6676,6 +6681,315 @@ func _test_kevin_extras_generic_commands() -> void:
 	_report(NAME, discord_ok and knock_ok and d_ok and beans_ok and snow_ok and skus_ok and not_refused,
 		"discord_configured=%s knock=%s d=%s b_2_beans=%s(%d -> %d) snow_no_shoutout=%s extension_skus_ungated=%s not_refused=%s" % [
 		discord_ok, knock_ok, d_ok, beans_ok, bodies0, _bodies(), snow_ok, skus_ok, not_refused])
+
+
+# ===================== Chat commands from nivek (issue #108) ==================
+## Every canonical command in nivek's `command` frame table
+## (docs/OVERLAY_RELAY.md in nivek).
+const NIVEK_COMMANDS: Array[String] = ["b", "g", "laser", "zerog", "n", "nuke", "shake", "snow", "beginning", "d",
+	"fart", "knock", "quack", "twist_it", "yippee", "add_me", "discord", "whostream", "c_source", "irad", "mika",
+	"pandano", "scawy", "toggle_music"]
+
+
+## A live `command` frame as nivek sends it, from the smoke user; `extra`
+## overrides or adds fields.
+func _command_frame(command: String, args: Array = [], extra: Dictionary = {}) -> void:
+	var frame := {"type": "command", "command": command, "args": args, "user_id": str(SMOKE_USER_ID),
+		"user_login": SMOKE_USER, "user_name": "RsoSmokeUser", "user_color": "#FF7F50", "is_mod": false,
+		"is_broadcaster": false, "ts": "2026-12-24T12:00:00Z"}
+	frame.merge(extra, true)
+	RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
+
+
+## Everything a `command` frame must never touch.
+func _command_relay_state() -> Array:
+	var r: RSNivekRelay = RS.nivek_relay
+	return [r._last_seq, _slots_cursor_file(), r._conn_seq, r._newest_ts, r._ready_seen, r.events_skipped,
+		r.cursor_resets, r._replayed_slots.size(), r._replayed_roulette.size(), r._replayed_goal.size(),
+		r._enabled_subscription_types.size(), RS.custom.paid_seen.size()]
+
+
+## Swaps every handler in RSCustom.relay_commands for a recorder that appends
+## [command, login, info.username, chatter id, args] to `calls`. Returns the real
+## table; put it back afterwards.
+func _probe_relay_commands(calls: Array) -> Dictionary[String, Callable]:
+	var c: RSCustom = RS.custom
+	var real: Dictionary[String, Callable] = c.relay_commands.duplicate()
+	for command: String in real:
+		c.relay_commands[command] = func(login: String, info: TwitchCommandInfo, args: PackedStringArray) -> void:
+			calls.append([command, login, info.username, info.original_message.chatter_user_id, Array(args)])
+	return real
+
+
+## relay_commands_dispatch: `command` frames through RSNivekRelay._on_message.
+## - table: RSCustom.relay_commands holds exactly NIVEK_COMMANDS.
+## - routing (handlers swapped for recorders): each command runs its own handler
+##   once with the chatter and the arguments; !whostream, !add_me and !n by an
+##   unknown viewer run only while Twitch is connected, !n / !add_me without a
+##   chatter never.
+## - for real: "b 2" spawns 2 beans, and none with the Beans toggle off; "g 2"
+##   two grenades and "g 6" none (wrapped to 0); "zerog 0.2" is clamped to 1 s;
+##   "d" and "quack" play; "discord" posts the invite; "irad" is refused with
+##   the Kevin extras off and posts its two lines with them on.
+func _test_relay_commands_dispatch() -> void:
+	await _settle()
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var ps: RSPhysicsScene = RS.physic_scene
+	var bad: PackedStringArray = []
+
+	var have := PackedStringArray(c.relay_commands.keys())
+	var want := PackedStringArray(NIVEK_COMMANDS)
+	have.sort()
+	want.sort()
+	if have != want:
+		bad.append("table %s" % [have])
+
+	# --- routing ---
+	var calls: Array = []
+	var connected_was: bool = RS.twitcher.is_connected_to_twitch
+	var real: Dictionary[String, Callable] = _probe_relay_commands(calls)
+	RS.twitcher.is_connected_to_twitch = true
+	for command: String in NIVEK_COMMANDS:
+		calls.clear()
+		_command_frame(command, ["7"])
+		if calls != [[command, SMOKE_USER, SMOKE_USER, str(SMOKE_USER_ID), ["7"]]]:
+			bad.append("route %s %s" % [command, calls])
+	calls.clear()
+	_command_frame("b")
+	if calls.size() != 1 or calls[0][4] != []:
+		bad.append("no args %s" % [calls])
+	calls.clear()
+	_command_frame("n", [], {"user_login": ""})
+	_command_frame("add_me", [], {"user_id": ""})
+	RS.twitcher.is_connected_to_twitch = false
+	_command_frame("whostream")
+	_command_frame("add_me")
+	_command_frame("n", [], {"user_login": "rso_smoke_stranger"})
+	if not calls.is_empty():
+		bad.append("not blocked %s" % [calls])
+	_command_frame("n") # a known viewer needs no lookup
+	if calls.size() != 1:
+		bad.append("known !n %s" % [calls])
+	RS.twitcher.is_connected_to_twitch = connected_was
+	c.relay_commands = real
+
+	# --- for real ---
+	var beans_was: bool = s.beans_effect_enabled
+	var bodies0 := _bodies()
+	s.beans_effect_enabled = false
+	var refused0: int = c.effect_toggle_refused
+	_command_frame("b", ["2"])
+	await _physics_frames(10)
+	if _bodies() != bodies0 or c.effect_toggle_refused != refused0 + 1:
+		bad.append("b with the toggle off")
+	s.beans_effect_enabled = true
+	_command_frame("b", ["2"])
+	await _until(func(): return _bodies() >= bodies0 + 2, 2.0)
+	await _physics_frames(10)
+	if _bodies() != bodies0 + 2:
+		bad.append("b 2: bodies %d -> %d" % [bodies0, _bodies()])
+	s.beans_effect_enabled = beans_was
+
+	var grenades0: int = ps.current_granades.size()
+	_command_frame("g", ["6"])
+	await _physics_frames(10)
+	if ps.current_granades.size() != grenades0:
+		bad.append("g 6 spawned")
+	_command_frame("g", ["2"])
+	await _until(func(): return ps.current_granades.size() >= grenades0 + 2, 2.0)
+	await _physics_frames(10)
+	if ps.current_granades.size() != grenades0 + 2:
+		bad.append("g 2: grenades %d -> %d" % [grenades0, ps.current_granades.size()])
+	# Freed before the fuse ends, so they don't blow up a later check's bodies.
+	for g: RigidBody2D in ps.current_granades.duplicate():
+		g.queue_free()
+
+	var duration_was: float = ps.duration
+	var ramp_was: float = ps.gravity_ramp_s
+	ps.gravity_ramp_s = 0.1
+	_command_frame("zerog", ["0.2"])
+	await _physics_frames(2)
+	if not is_equal_approx(ps.duration, 1.0) or not is_zero_approx(_gravity()):
+		bad.append("zerog 0.2: duration=%.2f gravity=%.1f" % [ps.duration, _gravity()])
+	if not await _until(func(): return is_equal_approx(_gravity(), ps.default_gravity), 4.0):
+		bad.append("gravity not restored")
+	ps.gravity_ramp_s = ramp_was
+	ps.duration = duration_was
+
+	for pair: Array in [["d", RS.get_node("sfx/discord")], ["quack", RS.get_node("sfx/quack")]]:
+		var player: AudioStreamPlayer = pair[1]
+		player.stop()
+		_command_frame(pair[0])
+		if not await _until(func(): return player.playing, 1.0):
+			bad.append("%s silent" % pair[0])
+		player.stop()
+
+	var sent: Array[String] = []
+	c.chat_hook = func(m: String) -> void: sent.append(m)
+	var url_was: String = s.discord_url
+	var extras_was: bool = s.kevin_channel_extras
+	s.discord_url = "https://discord.gg/smokeRelay"
+	_command_frame("discord")
+	if sent.size() != 1 or sent[0] != "Join Discord: https://discord.gg/smokeRelay":
+		bad.append("discord %s" % [sent])
+	sent.clear()
+	s.kevin_channel_extras = false
+	refused0 = c.kevin_extras_refused
+	_command_frame("irad")
+	if not sent.is_empty() or c.kevin_extras_refused != refused0 + 1:
+		bad.append("irad with the extras off %s" % [sent])
+	s.kevin_channel_extras = true
+	_command_frame("irad")
+	if sent.size() != 2:
+		bad.append("irad with the extras on %s" % [sent])
+	c.chat_hook = Callable()
+	s.discord_url = url_was
+	s.kevin_channel_extras = extras_was
+
+	_report("relay_commands_dispatch", bad.is_empty(), "commands=%d problems: %s" % [
+		have.size(), "none" if bad.is_empty() else "; ".join(bad)])
+
+
+## relay_commands_ignored: unknown and malformed `command` frames run nothing,
+## raise no error and are counted (relay_commands_unknown / commands_invalid).
+## relay_commands_cursor: `command` frames, good, unknown and malformed, before
+## and after `ready`, leave the cursor (memory and file), the connection seq,
+## held replay and paid ids alone, even with stray seq / id fields; the next
+## event is still delivered and moves the cursor.
+func _test_relay_commands_ignored() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved_relay := _goal_relay_save()
+	var calls: Array = []
+	var real: Dictionary[String, Callable] = _probe_relay_commands(calls)
+
+	var state0: Array = _command_relay_state()
+	var unknown0: int = c.relay_commands_unknown
+	var invalid0: int = relay.commands_invalid
+	var unknown: Array[String] = ["smoke_future_command", "B", "!b", "slots", "roulette", "goal"]
+	for command: String in unknown:
+		_command_frame(command, ["1"])
+	var bad_fields: Array[Dictionary] = [{"command": null}, {"command": ""}, {"command": 5}, {"command": ["b"]},
+		{"args": "2"}, {"args": null}, {"args": [2]}, {"args": {"0": "2"}}, {"user_id": 12345}, {"user_login": null},
+		{"user_name": []}, {"user_color": 0}, {"is_mod": "false"}, {"is_broadcaster": 1}, {"ts": 1}]
+	for extra: Dictionary in bad_fields:
+		_command_frame("b", ["2"], extra)
+	relay._on_message(JSON.stringify({"type": "command"}).to_utf8_buffer())
+	var malformed: int = bad_fields.size() + 1
+	var ignored: bool = calls.is_empty() and c.relay_commands_unknown == unknown0 + unknown.size() \
+		and relay.commands_invalid == invalid0 + malformed
+	_report("relay_commands_ignored", ignored, "ran=%d unknown=%d/%d malformed=%d/%d" % [calls.size(),
+		c.relay_commands_unknown - unknown0, unknown.size(), relay.commands_invalid - invalid0, malformed])
+
+	_begin()
+	calls.clear()
+	var untouched: bool = _command_relay_state() == state0
+	_command_frame("b", ["2"])
+	_command_frame("nuke", [], {"seq": 999999999, "id": "smoke-command-id"})
+	untouched = untouched and calls.size() == 2 and _command_relay_state() == state0
+	# On a fresh connection, before `ready`.
+	relay._reset_connection_state()
+	var fresh: Array = _command_relay_state()
+	_command_frame("shake")
+	var before_ready: bool = calls.size() == 3 and _command_relay_state() == fresh and not relay.is_ready()
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	_command_frame("shake")
+	var seq: int = _relay_frame("smoke_future_kind", {})
+	var next_event: bool = relay._last_seq == seq and _slots_cursor_file() == str(seq) and calls.size() == 4
+	c.relay_commands = real
+	_goal_relay_restore(saved_relay)
+	_report("relay_commands_cursor", untouched and before_ready and next_event,
+		"state_untouched=%s before_ready=%s next_event_moves_cursor=%s (sent %d, at %d)" % [
+		untouched, before_ready, next_event, seq, relay._last_seq])
+
+
+## relay_commands_no_double_fire: with the commands listed for !help as after a
+## Twitch connect (Kevin extras on, twice: a reconnect lists nothing again), a
+## chat message with each command through Twitcher's EventSub signal reaches the
+## listed command (so the message does match) and runs nothing: no body, no
+## grenade, no gravity change, no chat line, no OBS action, no sound, and no
+## other listener is on it. RSCustom.on_chat runs nothing for "!b 3" either. The
+## same "!b 3" as a relay frame then spawns exactly 3. The summary still tells
+## real commands from made-up ones.
+func _test_relay_commands_no_double_fire() -> void:
+	await _settle()
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSettings = RS.settings
+	var ps: RSPhysicsScene = RS.physic_scene
+	var extras_was: bool = s.kevin_channel_extras
+	var added_was: bool = c._commands_added
+	s.kevin_channel_extras = true
+	c._commands_added = false
+	c.add_commands()
+	c.add_commands()
+	var listed: Array[TwitchCommand] = []
+	var names: PackedStringArray = []
+	for cmd: TwitchCommand in TwitchCommand.ALL_COMMANDS:
+		if c.relay_commands.has(cmd.command.to_lower()):
+			listed.append(cmd)
+			names.append(cmd.command.to_lower())
+	names.sort()
+	var want := PackedStringArray(NIVEK_COMMANDS)
+	want.sort()
+	var listed_ok: bool = names == want
+	var inert := true
+	var heard: Array[String] = []
+	for cmd: TwitchCommand in listed:
+		for conn: Dictionary in cmd.command_received.get_connections():
+			inert = inert and conn["callable"] == Callable(c, &"_on_local_command")
+		var heard_name: String = cmd.command.to_lower()
+		cmd.command_received.connect(func(_u, _i, _a) -> void: heard.append(heard_name))
+
+	var sent: Array[String] = []
+	var obs: Array = []
+	c.chat_hook = func(m: String) -> void: sent.append(m)
+	c.obs_hook = func(action: String, args: Array) -> void: obs.append([action, args])
+	var custom_sfx: AudioStreamPlayer = c.get_node("sfx_custom")
+	var d_player: AudioStreamPlayer = RS.get_node("sfx/discord")
+	var quack: AudioStreamPlayer = RS.get_node("sfx/quack")
+	for player: AudioStreamPlayer in [custom_sfx, d_player, quack]:
+		player.stop()
+	RS.manadono_snow.hide()
+	var bodies0 := _bodies()
+	var grenades0: int = ps.current_granades.size()
+	var gravity0 := _gravity()
+	var chat := TwitchChatMessage.new()
+	for command: String in NIVEK_COMMANDS:
+		var text := "!" + command + (" 3" if command in ["b", "g", "laser", "zerog"] else "")
+		var body := {"message": {"text": text, "fragments": []}, "chatter_user_id": str(SMOKE_USER_ID),
+			"chatter_user_login": SMOKE_USER, "chatter_user_name": "RsoSmokeUser",
+			"broadcaster_user_id": "1", "broadcaster_user_login": "rso_smoke_channel"}
+		RS.twitcher.eventsub.event.emit(TwitchEventsubDefinition.CHANNEL_CHAT_MESSAGE.value, body)
+		if command == "b":
+			chat = TwitchChatMessage.from_json(body)
+	c.on_chat(chat)
+	await _wait(0.4)
+	var heard_all: bool = heard.size() == NIVEK_COMMANDS.size()
+	var silent: bool = _bodies() == bodies0 and ps.current_granades.size() == grenades0 \
+		and is_equal_approx(_gravity(), gravity0) and not ps.is_nuking and not RS.manadono_snow.visible \
+		and sent.is_empty() and obs.is_empty() and not custom_sfx.playing and not d_player.playing and not quack.playing
+	var bodies1 := _bodies()
+	_command_frame("b", ["3"])
+	await _until(func(): return _bodies() >= bodies1 + 3, 2.0)
+	await _physics_frames(10)
+	var once: bool = _bodies() == bodies1 + 3
+	var summary_ok: bool = RS.summary_mng._is_command("!nuke") and not RS.summary_mng._is_command("!smoke_not_a_command")
+
+	for cmd: TwitchCommand in listed:
+		cmd.queue_free()
+	c._kevin_commands.clear()
+	c._commands_added = added_was
+	await get_tree().process_frame
+	c.chat_hook = Callable()
+	c.obs_hook = Callable()
+	s.kevin_channel_extras = extras_was
+	_report("relay_commands_no_double_fire", listed_ok and inert and heard_all and silent and once and summary_ok,
+		"listed=%s(%d) only_noop_bound=%s heard=%d/%d local_silent=%s(bodies %d -> %d chat=%s obs=%s) relay_b_3_once=%s summary_counts=%s" % [
+		listed_ok, listed.size(), inert, heard.size(), NIVEK_COMMANDS.size(), silent, bodies0, bodies1, sent, obs, once, summary_ok])
 
 
 # ===================== Interactions tab toggles ===============================
