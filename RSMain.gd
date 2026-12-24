@@ -32,6 +32,8 @@ var nivek_relay: RSNivekRelay
 var event_alerts: RSEventAlerts
 var cheer: RSCheer
 var slots: RSSlots
+# "Hydration Check" reward: the screen fills with water and drains (RSHydration).
+var hydration: RSHydration
 # Roulette wheel widget for the relay's "roulette" spins (RSRoulette).
 var roulette: RSRoulette
 # Viewer credit banner for cheers, power-ups and extension purchases (RSThanks).
@@ -236,13 +238,16 @@ func start_everything() -> void:
 	user_mng.start()
 	# Split out of RSCustom. Created before custom.start() so its forwarders
 	# always resolve. custom / slots / roulette / goal_bar / goal_unlock are started with the
-	# sources in _start_sources(); cheer and thanks only load assets / log here.
+	# sources in _start_sources(); cheer, hydration and thanks only load assets / log here.
 	event_alerts = RSEventAlerts.new()
 	event_alerts.name = &"RSEventAlerts"
 	$Modules.add_child(event_alerts)
 	cheer = RSCheer.new()
 	cheer.name = &"RSCheer"
 	$Modules.add_child(cheer)
+	hydration = RSHydration.new()
+	hydration.name = &"RSHydration"
+	$Modules.add_child(hydration)
 	slots = RSSlots.new()
 	slots.name = &"RSSlots"
 	$Modules.add_child(slots)
@@ -262,6 +267,7 @@ func start_everything() -> void:
 	custom_media_player.name = &"RSCustomMediaPlayer"
 	$Modules.add_child(custom_media_player)
 	cheer.start()
+	hydration.start()
 	thanks.start()
 	vetting.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.

@@ -613,6 +613,18 @@ data.
   a third dropped (`RS.custom.cheer_dropped`). The queued run must start after
   the first, never with two layers live at once, and both must free their layer.
   Only nodes are checked, no pixels.
+- `reward_hydration` fires four EventSub redemptions titled `Hydration Check`
+  (extras off, runs shortened to a fifth with `RS.hydration.seconds_scale`).
+  The first shows one `CanvasLayer` (group `rs_hydration`, layer 97, below the
+  speed lines, goal bar and alerts) with a full-viewport rect using
+  `shaders/water_fill.gdshader`, ignoring the mouse and with nothing for
+  `RSMain.get_all_control_nodes` to add to the `UI` group. Two redemptions wait
+  and the fourth is dropped. The shader's `level`, sampled every frame, only
+  rises to 1, holds, then only falls. The three runs never overlap and leave no
+  layer behind. `hydration_stop`: `RSHydration.stop_now` mid-run removes the
+  water at once, the stopped run doesn't count as finished, and the next
+  redemption plays. Headless compiles no shader, so shader errors and the look
+  need a run with a display (manual checklist in `docs/FEATURES.md`).
 - `paid_dedupe` (extras on) feeds relay `power_up` and `extension` frames with
   an envelope `id`. Runs are counted with a probe entry added to
   `RS.custom.power_up_effects` / `extension_effects` for the check and removed
@@ -2102,7 +2114,8 @@ afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
   expanding `VideoStreamPlayer` on the Effects bus, playing, mouse ignored;
   when it finishes the layer hides, the stream is dropped and `video_ended`
   says `finished`. An EventSub channel-point reward titled like the entry
-  plays it; an unknown title plays nothing. Fallback without errors: an
+  plays it; an unknown title plays nothing; an entry named `Hydration Check`
+  plays together with that built-in reward's water. Fallback without errors: an
   unknown id, a deleted copy, a copy overwritten with junk (corrupt video) and
   an emptied copy are all refused (`last_error` says why), nothing is added or
   shown, four refusals counted.
