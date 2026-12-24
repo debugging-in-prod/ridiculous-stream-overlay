@@ -498,6 +498,10 @@ func _build_effects() -> void:
 	r.add("Change Stream Title", _credit_redemption_first(change_stream_title), true)
 	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade(), false, GATE_GRENADES)
 	r.add("fart", func(_u, _d): play_fart(), false, GATE_FART)
+	# Ungated. Awaited by its own queue (one run at a time): returns once drained.
+	r.add(RSHydration.REWARD_TITLE, func(_u, _d): await hydration_check())
+	r.use_queue(RSHydration.REWARD_TITLE, RS.hydration.queue)
+	r.set_abort(RSHydration.REWARD_TITLE, RS.hydration.stop_now)
 	reward_effects = r
 
 	# Behind the "Cheer" Effects toggle (default on).
@@ -1873,6 +1877,15 @@ func _prime_jumpscare() -> void:
 	jumpscare_sfx.volume_db = restore_db
 
 
+## "Hydration Check" channel-point reward: the water fill (RSHydration). Custom
+## media the streamer named like this reward still plays, together with the water:
+## it did before the title became a built-in one, which otherwise wins over it.
+func hydration_check() -> void:
+	if is_instance_valid(RS.custom_media_player):
+		RS.custom_media_player.play_reward(RSHydration.REWARD_TITLE)
+	await RS.hydration.play()
+
+
 #region Cheer! forwarders (see RSCheer)
 func cheer_reward_title() -> String:
 	return RS.cheer.cheer_reward_title()
@@ -1908,8 +1921,8 @@ func slots_pending_spin_id() -> String:
 	return RS.slots.slots_pending_spin_id()
 
 
-func slots_run_seconds(win: bool) -> float:
-	return RS.slots.slots_run_seconds(win)
+func slots_run_seconds(win: bool, tier: int = RSSlots.SLOTS_TIER_WIN) -> float:
+	return RS.slots.slots_run_seconds(win, tier)
 
 
 func on_slots_spun(payload: Dictionary, ctx: Dictionary = {}) -> void:

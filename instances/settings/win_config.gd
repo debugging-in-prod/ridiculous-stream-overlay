@@ -22,6 +22,7 @@ class_name RSWinConfig
 @onready var ck_chat_notifications: CheckButton = %ck_chat_notifications
 @onready var ck_names_on_screen: CheckButton = %ck_names_on_screen
 @onready var ck_event_alerts: CheckButton = %ck_event_alerts
+@onready var hb_slots: HBoxContainer = %hb_slots
 @onready var ck_slots_widget: CheckButton = %ck_slots_widget
 @onready var ck_roulette_widget: CheckButton = %ck_roulette_widget
 @onready var ck_kevin_channel_extras: CheckButton = %ck_kevin_channel_extras
@@ -41,8 +42,9 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ##   0 Start: Twitch app credentials drawer (client ID, secret, redirect URL,
 ##     channel), Connect with Twitcher, device token, chat notifications, names
 ##     on screen, follow / raid / sub alerts, Effects volume.
-##   1 Widgets & Banners: slot machine, roulette wheel, viewer thanks banner
-##     (Slots / Rewards, position + Preview, duration, min Bits), group goal bar (position),
+##   1 Widgets & Banners: slot machine (with its Sound toggle and volume in the
+##     same row), roulette wheel, viewer thanks banner (Slots / Rewards,
+##     position + Preview, duration, min Bits), group goal bar (position),
 ##     goal unlock effects, goal unlock thanks.
 ##   2 Media & Chat: Discord invite, custom sounds & videos drawer.
 ##   3 Interactions, three sections (RSConfigHeader captions): Power-ups
@@ -377,6 +379,8 @@ func start() -> void:
 	# Start tab, right above Connect with Twitcher.
 	_build_twitch_credentials_controls()
 	_build_settings_warning()
+	# Widgets & Banners tab, in the slot machine toggle's row.
+	_build_slots_sound_controls()
 	# Widgets & Banners tab, below the slots / roulette toggles.
 	_build_thanks_controls()
 	_build_goal_bar_controls()
@@ -847,6 +851,68 @@ func _on_ck_event_alerts_toggled(toggled_on: bool) -> void:
 ## Slot machine widget for nivek "slots" spins (RSSettings.slots_widget_enabled).
 func _on_ck_slots_widget_toggled(toggled_on: bool) -> void:
 	RS.settings.slots_widget_enabled = toggled_on
+	RS.mark_settings_dirty()
+
+
+# Slots sound (RSSlots): the "Sound" toggle and a volume slider with its "NN%"
+# readout, built in code to the right of "Slot machine widget" in the same row
+# (hb_slots). Not a row of their own: this tab is the one that sets the window's
+# height, which must not grow. Like the toggles, applied at once (also to a spin
+# that is playing) and saved by the debounced autosave.
+var ck_slots_sound: CheckButton
+var sl_slots_volume: HSlider
+var lb_slots_volume_value: Label
+
+
+func _build_slots_sound_controls() -> void:
+	if ck_slots_sound != null:
+		return
+	var pct: int = RSSfx.clamp_percent(RS.settings.slots_volume_percent)
+	ck_slots_sound = CheckButton.new()
+	ck_slots_sound.name = &"ck_slots_sound"
+	ck_slots_sound.text = "Sound"
+	ck_slots_sound.tooltip_text = "Slot machine sounds (reels, wins, jackpots). Off keeps the widget but plays it silently."
+	ck_slots_sound.set_pressed_no_signal(RS.settings.slots_sound_enabled)
+	ck_slots_sound.toggled.connect(_on_ck_slots_sound_toggled)
+	sl_slots_volume = HSlider.new()
+	sl_slots_volume.name = &"sl_slots_volume"
+	sl_slots_volume.min_value = 0
+	sl_slots_volume.max_value = 100
+	sl_slots_volume.step = 1
+	# The mouse wheel scrolls the window, never changes the volume by accident.
+	sl_slots_volume.scrollable = false
+	sl_slots_volume.custom_minimum_size.x = 80.0
+	sl_slots_volume.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl_slots_volume.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sl_slots_volume.tooltip_text = "Volume of the slot machine sounds only. \"Effects volume\" on the Start tab scales them too."
+	sl_slots_volume.set_value_no_signal(pct)
+	sl_slots_volume.value_changed.connect(_on_sl_slots_volume_changed)
+	lb_slots_volume_value = Label.new()
+	lb_slots_volume_value.name = &"lb_slots_volume_value"
+	lb_slots_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lb_slots_volume_value.text = effects_volume_text(pct)
+	for n: Control in [ck_slots_sound, sl_slots_volume, lb_slots_volume_value]:
+		hb_slots.add_child(n)
+	# Fixed width (fits "100%"), measured in the window's theme.
+	var font: Font = lb_slots_volume_value.get_theme_font(&"font")
+	var font_size: int = lb_slots_volume_value.get_theme_font_size(&"font_size")
+	lb_slots_volume_value.custom_minimum_size.x = ceili(font.get_string_size(effects_volume_text(100),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x) + 2
+
+
+func _on_ck_slots_sound_toggled(toggled_on: bool) -> void:
+	RS.settings.slots_sound_enabled = toggled_on
+	if RS.slots:
+		RS.slots.apply_sound_settings()
+	RS.mark_settings_dirty()
+
+
+func _on_sl_slots_volume_changed(value: float) -> void:
+	var pct: int = RSSfx.clamp_percent(roundi(value))
+	RS.settings.slots_volume_percent = pct
+	lb_slots_volume_value.text = effects_volume_text(pct)
+	if RS.slots:
+		RS.slots.apply_sound_settings()
 	RS.mark_settings_dirty()
 
 

@@ -26,7 +26,6 @@
 [ext_resource type="Texture2D" uid="uid://sleoevcdhxgh" path="res://ui/icons/bootstrap_icons/record2-fill.svg" id="19_3caay"]
 [ext_resource type="Texture2D" uid="uid://3of8pnnembdr" path="res://ui/icons/bootstrap_icons/person-video2.png" id="19_mqodr"]
 [ext_resource type="Texture2D" uid="uid://bx4kxmi3jmddo" path="res://ui/icons/bootstrap_icons/gear-fill.svg" id="20_edp4g"]
-[ext_resource type="Texture2D" uid="uid://cg4butekaabq0" path="res://ui/icons/bootstrap_icons/chat-fill.svg" id="20_yin7d"]
 [ext_resource type="Texture2D" uid="uid://dkwjjit1g51x" path="res://ui/sprites/scroll-quill.svg" id="24_waudl"]
 [ext_resource type="Texture2D" uid="uid://br65d5wxxjoca" path="res://ui/icons/bootstrap_icons/stop-circle.svg" id="26_yin7d"]
 [ext_resource type="Texture2D" uid="uid://bd2hjbrstb28k" path="res://ui/sprites/scroll-unfurled.svg" id="29_yin7d"]
@@ -288,17 +287,6 @@ offset_bottom = 72.0
 icon = ExtResource("5_dltuo")
 icon_alignment = 1
 
-[node name="btn_chat" type="Button" parent="." unique_id=192519746]
-visible = false
-custom_minimum_size = Vector2(32, 32)
-layout_mode = 0
-offset_left = -67.0
-offset_top = 3.0
-offset_right = -17.0
-offset_bottom = 53.0
-icon = ExtResource("20_yin7d")
-icon_alignment = 1
-
 [node name="btn_user_list" type="Button" parent="." unique_id=2068895607]
 visible = false
 custom_minimum_size = Vector2(32, 32)
@@ -435,7 +423,6 @@ icon_alignment = 1
 [connection signal="pressed" from="btn_obs/btn_mic" to="." method="_on_btn_mic_pressed"]
 [connection signal="pressed" from="btn_obs/btn_brave_sound" to="." method="_on_btn_brave_sound_pressed"]
 [connection signal="pressed" from="btn_obs/btn_pixelate" to="." method="_on_btn_pixelate_pressed"]
-[connection signal="pressed" from="btn_chat" to="." method="_on_btn_chat_pressed"]
 [connection signal="pressed" from="btn_user_list" to="." method="_on_btn_user_list_pressed"]
 [connection signal="pressed" from="btn_settings_v2" to="." method="_on_btn_settings_v2_pressed"]
 [connection signal="pressed" from="btn_settings/btn_test" to="." method="_on_btn_test_pressed"]

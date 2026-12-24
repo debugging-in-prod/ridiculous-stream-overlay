@@ -219,12 +219,6 @@ arrive normally. This needs
 build — Godot's existing `window_set_mouse_passthrough()` takes a single polygon,
 whereas the UI is several disjoint panels.
 
-One subtlety worth knowing if you touch this: `RSMain` deliberately adds
-`%split_chat` to the `UI` group even though it is a full-screen
-`HSplitContainer`, because only its drag grabber is interactive. Taking its whole
-rect claims the entire screen as input region and nothing passes through
-anywhere.
-
 ---
 
 ## 8. Known limitations

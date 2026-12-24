@@ -49,6 +49,7 @@ const SLOTS_SFX_SPIN := SLOTS_DIR + "spin.ogg"
 const SLOTS_SFX_WIN := SLOTS_DIR + "win.ogg"
 # Volume of the spin and win players: 40% amplitude, 20*log10(0.4), about
 # -8 dB. Only the slots players; Cheer!, alerts and the buses are untouched.
+# The base level at slots_volume_percent 100 (see slots_sfx_db).
 const SLOTS_SFX_VOLUME_DB := -7.9588
 const SLOTS_SYMBOLS := ["cherry", "lemon", "bell", "star", "seven", "bar"]
 # Age cut-off for spins (see slots_stale_reason): a live spin is only dropped
@@ -87,6 +88,41 @@ const SLOTS_WIN_HOLD := 2.0
 const SLOTS_OUT := 0.4
 const SLOTS_SPIN_RATE := 14.0 # symbols scrolled per second of reel run
 const SLOTS_GOLD := Color("ffd23f")
+# Win tiers, by the winning symbol (nivek's payload has no tier field; a win is
+# always three of a kind). Symbols not listed are SLOTS_TIER_WIN.
+const SLOTS_TIER_WIN := 0 # the ordinary win (cherry, lemon, bell, star)
+const SLOTS_TIER_BIG := 1 # BAR-BAR-BAR
+const SLOTS_TIER_JACKPOT := 2 # 7-7-7
+const SLOTS_SYMBOL_TIERS := {"bar": SLOTS_TIER_BIG, "seven": SLOTS_TIER_JACKPOT}
+# How each tier celebrates, indexed by tier:
+#   title     banner under the panel ("" = none)
+#   flash_s, pulses   length of the reveal flash and its number of pulses
+#             (the bigger tiers pulse slower: under three flashes a second)
+#   hold_s, breaths   hold after the flash; the back-light breathes this often
+#   color, glow       gold border / amount text, and back-light colour
+#   rainbow   border, back-light and banner cycle through the hues instead
+#   sparkles, coins, rain   particles: off the panel, coins thrown from the
+#             panel, coins falling across the whole screen (0 = none)
+#   encores   the win jingle again, [seconds after the reveal, pitch] each.
+#             win.ogg is 2.1 s long; every encore ends before the fade-out.
+const SLOTS_TIERS := [
+	{"title": "", "flash_s": SLOTS_WIN_FLASH, "pulses": 3, "hold_s": SLOTS_WIN_HOLD, "breaths": 2,
+		"color": SLOTS_GOLD, "glow": SLOTS_GLOW_COLOR, "rainbow": false,
+		"sparkles": SLOTS_SPARKLE_AMOUNT, "coins": 0, "rain": 0, "encores": []},
+	{"title": "BIG WIN!", "flash_s": 1.4, "pulses": 4, "hold_s": 3.0, "breaths": 3,
+		"color": Color("6fdcff"), "glow": Color("3fa9ff"), "rainbow": false,
+		"sparkles": 80, "coins": 30, "rain": 0, "encores": [[2.1, 1.12]]},
+	{"title": "JACKPOT!", "flash_s": 2.4, "pulses": 6, "hold_s": 5.0, "breaths": 5,
+		"color": SLOTS_GOLD, "glow": Color.WHITE, "rainbow": true,
+		"sparkles": 140, "coins": 50, "rain": 120, "encores": [[2.1, 1.12], [4.0, 1.26]]},
+]
+const SLOTS_BANNER_FONT_PX := 20.0 # before SLOTS_SCALE_UP
+const SLOTS_BANNER_GAP := 1.0 * SLOTS_SCALE_UP
+const SLOTS_BANNER_H := 24.0 * SLOTS_SCALE_UP # stays inside the back-light's overflow
+const SLOTS_REEL_POP := 1.08 # big win / jackpot: the reels grow by this for a moment
+const SLOTS_RAINBOW_S := 1.5 # seconds per trip through the hues
+const SLOTS_COIN_LIFETIME := 1.3 # seconds, not scaled by slots_seconds_scale
+const SLOTS_RAIN_LIFETIME := 1.9
 
 ## Slots counters (read by tests/smoke_all.gd): runs started; pending spins
 ## replaced by a newer one before they could play; and spins that never reached
@@ -102,6 +138,10 @@ var slots_suppressed := 0
 ## even when the file could not be loaded (read by tests/smoke_all.gd).
 var slots_spin_sfx_plays := 0
 var slots_win_sfx_plays := 0
+## Times the win jingle was played again for a big win or jackpot (the first
+## play is in slots_win_sfx_plays). With the slots sound off or at 0 % none of
+## the three sound counters moves.
+var slots_encore_sfx_plays := 0
 ## Tests only: every slots duration is multiplied by this (> 0).
 var slots_seconds_scale := 1.0
 ## Tests only: when each step of the latest run happened, in seconds since its
@@ -141,11 +181,50 @@ func slots_pending_spin_id() -> String:
 	return str(_slots_pending.get("spin_id", ""))
 
 
-## Length of one run in seconds (before slots_seconds_scale).
-func slots_run_seconds(win: bool) -> float:
+## Length of one run in seconds (before slots_seconds_scale). `tier` (see
+## slots_tier) only matters for a win.
+func slots_run_seconds(win: bool, tier: int = SLOTS_TIER_WIN) -> float:
 	if win:
-		return SLOTS_REVEAL + SLOTS_WIN_FLASH + SLOTS_WIN_HOLD + SLOTS_OUT
+		var look: Dictionary = SLOTS_TIERS[tier]
+		return SLOTS_REVEAL + float(look["flash_s"]) + float(look["hold_s"]) + SLOTS_OUT
 	return SLOTS_REVEAL + SLOTS_LOSE_DIM + SLOTS_LOSE_HOLD + SLOTS_OUT
+
+
+## Celebration tier of three reel symbols: SLOTS_TIER_JACKPOT for 7-7-7,
+## SLOTS_TIER_BIG for BAR-BAR-BAR, else SLOTS_TIER_WIN (also for anything that
+## isn't three of a kind; a loss never celebrates).
+static func slots_tier(symbols: PackedStringArray) -> int:
+	if symbols.size() != 3 or symbols[0] != symbols[1] or symbols[1] != symbols[2]:
+		return SLOTS_TIER_WIN
+	return int(SLOTS_SYMBOL_TIERS.get(symbols[0], SLOTS_TIER_WIN))
+
+
+## Player volume for the "slots volume" setting: SLOTS_SFX_VOLUME_DB at 100 %,
+## scaled by the linear amplitude percent / 100 below that, RSSfx.SILENT_DB at
+## 0. The Effects bus (the "Effects volume" slider) comes on top.
+static func slots_sfx_db(percent: int) -> float:
+	var p := RSSfx.clamp_percent(percent)
+	if p <= 0:
+		return RSSfx.SILENT_DB
+	return SLOTS_SFX_VOLUME_DB + linear_to_db(p / 100.0)
+
+
+## The slots sounds are on (RS.settings.slots_sound_enabled) and not at 0 %.
+func is_slots_sound_on() -> bool:
+	return RS.settings.slots_sound_enabled and RS.settings.slots_volume_percent > 0
+
+
+## Applies a changed slots sound toggle / volume to a run that is playing: its
+## players follow the volume at once and stop when the sound is turned off.
+## Turned back on, the run's next sound plays again.
+func apply_sound_settings() -> void:
+	if not is_slots_running():
+		return
+	for n: Node in _slots_layer.find_children("*", "AudioStreamPlayer", false, false):
+		var player := n as AudioStreamPlayer
+		player.volume_db = slots_sfx_db(RS.settings.slots_volume_percent)
+		if not is_slots_sound_on():
+			player.stop()
 
 
 ## Relay kind "slots" (RSNivekRelay.slots_spun). nivek has already decided and
@@ -370,12 +449,15 @@ func slots_spin(data: Dictionary) -> void:
 
 
 ## One run: a CanvasLayer (group SLOTS_GROUP, layer SLOTS_LAYER, metas
-## slots_result / slots_symbols / slots_spin_id) holding the panel. Every tween
+## slots_result / slots_symbols / slots_spin_id / slots_tier) holding the panel. Every tween
 ## belongs to a node under the layer, so freeing the layer (or the whole scene)
 ## stops everything; the last tween step frees the layer and starts the pending
 ## spin. All Controls ignore the mouse and none joins "UI", so it's click-through.
 ## Sounds (sfx_slots_spin, sfx_slots_win) and the win-only back-light and
-## sparkles (slots_glow, slots_sparkles) live under the same layer.
+## sparkles (slots_glow, slots_sparkles) live under the same layer. A big win or
+## jackpot (slots_tier, SLOTS_TIERS) celebrates longer and adds a banner
+## (lb_slots_jackpot), coins (slots_coins), for the jackpot a coin rain over the
+## whole screen (slots_coin_rain) and rainbow lights, and repeats the jingle.
 func _slots_start(data: Dictionary) -> void:
 	slots_runs += 1
 	_slots_load_sfx()
@@ -386,6 +468,8 @@ func _slots_start(data: Dictionary) -> void:
 	var result: String = data["result"]
 	var win := result == "win"
 	var symbols: PackedStringArray = data["symbols"]
+	var tier := slots_tier(symbols) if win else SLOTS_TIER_WIN
+	var look: Dictionary = SLOTS_TIERS[tier]
 	var who := slots_clean_text(str(data["user_name"]))
 	if who.is_empty():
 		who = slots_clean_text(str(data["user_login"]))
@@ -408,6 +492,7 @@ func _slots_start(data: Dictionary) -> void:
 	layer.set_meta("slots_result", result)
 	layer.set_meta("slots_symbols", symbols)
 	layer.set_meta("slots_spin_id", spin_id)
+	layer.set_meta("slots_tier", tier)
 	add_child(layer)
 	_slots_layer = layer
 
@@ -433,17 +518,24 @@ func _slots_start(data: Dictionary) -> void:
 	style.set_border_width_all(_slots_px(SLOTS_BORDER_PX))
 	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
 	root.add_theme_stylebox_override("panel", style)
+	# Jackpot only: coins falling across the whole screen, behind the panel.
+	var rain: CPUParticles2D = null
+	if win and int(look["rain"]) > 0:
+		rain = _slots_coin_rain(int(look["rain"]), vp)
+		layer.add_child(rain)
 	layer.add_child(root)
 
 	# Win only: back-light (drawn behind the panel) and sparkles (over it), both
 	# children of the panel so they slide, scale and fade with it. Invisible /
 	# not emitting until the reveal (_slots_win_fx).
 	var backlight: TextureRect = null
-	var sparkles: CPUParticles2D = null
+	var emitters: Array[CPUParticles2D] = []
 	if win:
-		backlight = _slots_backlight()
+		backlight = _slots_backlight(look["glow"])
 		root.add_child(backlight)
-		sparkles = _slots_sparkles()
+		emitters.append(_slots_sparkles(int(look["sparkles"])))
+		if int(look["coins"]) > 0:
+			emitters.append(_slots_coins(int(look["coins"])))
 
 	# Gold border over the panel, invisible until a win pulses it (added below).
 	var glow := Panel.new()
@@ -455,7 +547,8 @@ func _slots_start(data: Dictionary) -> void:
 	glow_style.draw_center = false
 	glow_style.set_corner_radius_all(_slots_px(SLOTS_CORNER_PX))
 	glow_style.set_border_width_all(_slots_px(SLOTS_GOLD_BORDER_PX))
-	glow_style.border_color = SLOTS_GOLD
+	# White under the rainbow, which tints the whole node (_slots_rainbow).
+	glow_style.border_color = Color.WHITE if look["rainbow"] else look["color"]
 	glow.add_theme_stylebox_override("panel", glow_style)
 
 	var reels := Control.new()
@@ -464,6 +557,7 @@ func _slots_start(data: Dictionary) -> void:
 	var reels_w := 3.0 * SLOTS_REEL_SIZE.x + 2.0 * SLOTS_REEL_GAP
 	reels.position = Vector2((SLOTS_SIZE.x - reels_w) / 2.0, SLOTS_REELS_Y)
 	reels.size = Vector2(reels_w, SLOTS_REEL_SIZE.y)
+	reels.pivot_offset = reels.size / 2.0
 	root.add_child(reels)
 	for i in 3:
 		var reel := SlotsReel.new()
@@ -491,36 +585,58 @@ func _slots_start(data: Dictionary) -> void:
 	lb_amount.modulate.a = 0.0
 	root.add_child(lb_amount)
 	root.add_child(glow) # so the gold border draws over the reels and text
-	if sparkles:
-		root.add_child(sparkles) # over everything
+	for p: CPUParticles2D in emitters:
+		root.add_child(p) # over everything
+	if rain:
+		emitters.append(rain) # started and stopped with the others
+	# Big win / jackpot: a banner right under the panel, on the back-light.
+	var title: String = look["title"]
+	var lb_banner: Label = null
+	if win and not title.is_empty():
+		lb_banner = _slots_label("lb_slots_jackpot", title, _slots_px(SLOTS_BANNER_FONT_PX),
+			Color.WHITE if look["rainbow"] else look["color"])
+		lb_banner.position = Vector2(0.0, SLOTS_SIZE.y + SLOTS_BANNER_GAP)
+		lb_banner.size = Vector2(SLOTS_SIZE.x, SLOTS_BANNER_H)
+		lb_banner.modulate.a = 0.0
+		root.add_child(lb_banner)
 
 	# One player per sound, owned by the layer: _slots_finish stops them and
 	# freeing the layer (end of run, or from outside) stops and frees them too.
 	# Effects bus (RSSfx; scaled by the "Effects volume" slider) at
-	# SLOTS_SFX_VOLUME_DB, relative to the other effects. A null
-	# stream gives a player that never starts.
-	var sfx_spin := RSSfx.make_player("sfx_slots_spin", _slots_spin_sfx, SLOTS_SFX_VOLUME_DB)
+	# SLOTS_SFX_VOLUME_DB, relative to the other effects, times the slots volume
+	# setting (slots_sfx_db). A null stream gives a player that never starts, and
+	# with the slots sound off nothing is played (_slots_play).
+	var sfx_db := slots_sfx_db(RS.settings.slots_volume_percent)
+	var sfx_spin := RSSfx.make_player("sfx_slots_spin", _slots_spin_sfx, sfx_db)
 	layer.add_child(sfx_spin)
 	var sfx_win: AudioStreamPlayer = null
 	if win:
-		sfx_win = RSSfx.make_player("sfx_slots_win", _slots_win_sfx, SLOTS_SFX_VOLUME_DB)
+		sfx_win = RSSfx.make_player("sfx_slots_win", _slots_win_sfx, sfx_db)
 		layer.add_child(sfx_win)
 	# The reels start now. spin.ogg is started in full at SLOTS_SFX_SPIN_AT, so
 	# its baked clunks (SLOTS_SFX_CLUNKS) land on SLOTS_REEL_STOPS at k = 1 (the
 	# sound is not stretched when tests shorten the timeline). Before that, the
 	# lead-in plays only the clunk-free start of the same file. One player, so
 	# a run never has two slots sounds at once. Counted once per run.
-	slots_spin_sfx_plays += 1
+	if is_slots_sound_on():
+		slots_spin_sfx_plays += 1
 	var sfx_tw := layer.create_tween()
 	var lead_in := minf(SLOTS_SFX_LEAD_IN_S, SLOTS_SFX_SPIN_AT)
 	if lead_in > 0.0:
-		RSSfx.play(sfx_spin)
+		_slots_play(sfx_spin)
 		_slots_mark(spin_id, "lead_in")
 		sfx_tw.tween_interval(lead_in * k)
 		sfx_tw.tween_callback(_slots_spin_lead_cut.bind(sfx_spin, spin_id))
 	if SLOTS_SFX_SPIN_AT > lead_in:
 		sfx_tw.tween_interval((SLOTS_SFX_SPIN_AT - lead_in) * k)
 	sfx_tw.tween_callback(_slots_spin_sfx_start.bind(sfx_spin, spin_id))
+	if win:
+		# Big win / jackpot: the jingle again, higher each time. Same player, so
+		# there is still only one slots sound at once.
+		for encore: Array in look["encores"]:
+			var enc_tw := layer.create_tween()
+			enc_tw.tween_interval((SLOTS_REVEAL + float(encore[0])) * k)
+			enc_tw.tween_callback(_slots_encore.bind(sfx_win, float(encore[1])))
 
 	var tw := layer.create_tween()
 	tw.tween_property(root, "position:x", x_shown, SLOTS_IN * k) \
@@ -530,30 +646,49 @@ func _slots_start(data: Dictionary) -> void:
 	tw.tween_callback(_slots_mark.bind(spin_id, "reveal"))
 	if win:
 		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, "%s won!" % who,
-			slots_amount_text(payout, unit), SLOTS_GOLD))
-		tw.tween_callback(_slots_win_fx.bind(sfx_spin, sfx_win, sparkles))
+			slots_amount_text(payout, unit), look["color"]))
+		tw.tween_callback(_slots_win_fx.bind(sfx_spin, sfx_win, emitters))
 		tw.tween_callback(_slots_mark.bind(spin_id, "win_fx"))
-		# Three pulses: gold border, back-light and reels up, then back down.
-		var step := SLOTS_WIN_FLASH / 6.0 * k
-		for p in 3:
+		var flash_s: float = look["flash_s"]
+		var hold_s: float = look["hold_s"]
+		var pulses: int = look["pulses"]
+		var breaths: int = look["breaths"]
+		if tier != SLOTS_TIER_WIN:
+			var pop := reels.create_tween()
+			pop.tween_interval(SLOTS_REVEAL * k)
+			pop.tween_property(reels, "scale", Vector2.ONE * SLOTS_REEL_POP, 0.15 * k)
+			pop.tween_interval(maxf(flash_s - 0.3, 0.0) * k)
+			pop.tween_property(reels, "scale", Vector2.ONE, 0.15 * k)
+		if look["rainbow"]:
+			var hue_tw := glow.create_tween()
+			hue_tw.tween_interval(SLOTS_REVEAL * k)
+			hue_tw.tween_method(_slots_rainbow.bind([glow, backlight, lb_banner]),
+				0.0, (flash_s + hold_s) / SLOTS_RAINBOW_S, (flash_s + hold_s) * k)
+		# The pulses (three on an ordinary win): border, back-light and reels up,
+		# then back down.
+		var step := flash_s / (2.0 * pulses) * k
+		for p in pulses:
 			tw.tween_property(glow, "modulate:a", 1.0, step)
 			tw.parallel().tween_property(reels, "modulate", Color(1.5, 1.4, 0.9), step)
 			tw.parallel().tween_property(backlight, "modulate:a", 1.0, step)
 			if p == 0:
 				tw.parallel().tween_property(lb_amount, "modulate:a", 1.0, step)
+				if lb_banner:
+					tw.parallel().tween_property(lb_banner, "modulate:a", 1.0, step)
 			tw.tween_property(glow, "modulate:a", 0.35, step)
 			tw.parallel().tween_property(reels, "modulate", Color.WHITE, step)
 			tw.parallel().tween_property(backlight, "modulate:a", 0.6, step)
-		# Hold: the back-light breathes twice (same total length as before).
-		var breath := SLOTS_WIN_HOLD / 4.0 * k
-		for _b in 2:
+		# Hold: the back-light breathes (twice on an ordinary win).
+		var breath := hold_s / (2.0 * breaths) * k
+		for _b in breaths:
 			tw.tween_property(backlight, "modulate:a", 0.9, breath) \
 				.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			tw.tween_property(backlight, "modulate:a", 0.6, breath) \
 				.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-		# No new sparkles during the fade-out; live ones fade with the panel and
-		# are freed with the layer.
-		tw.tween_callback(sparkles.set.bind(&"emitting", false))
+		# No new particles during the fade-out; live ones fade with the panel (the
+		# coin rain has its own fade below) and are freed with the layer.
+		for p: CPUParticles2D in emitters:
+			tw.tween_callback(p.set.bind(&"emitting", false))
 	else:
 		var lost := "-%d %s" % [bet, unit] if bet > 0 else ""
 		tw.tween_callback(_slots_reveal.bind(lb_name, lb_amount, who, lost, Color(0.78, 0.78, 0.82)))
@@ -561,9 +696,11 @@ func _slots_start(data: Dictionary) -> void:
 		tw.parallel().tween_property(lb_amount, "modulate:a", 0.85, SLOTS_LOSE_DIM * k)
 		tw.tween_interval(SLOTS_LOSE_HOLD * k)
 	tw.tween_property(root, "modulate:a", 0.0, SLOTS_OUT * k)
+	if rain:
+		tw.parallel().tween_property(rain, "modulate:a", 0.0, SLOTS_OUT * k)
 	tw.tween_callback(_slots_finish.bind(layer))
-	_log.i("Slots: run %d, spin %s: %s %s (bet %d, payout %d)" % [
-		slots_runs, spin_id, who, result, bet, payout])
+	_log.i("Slots: run %d, spin %s: %s %s (bet %d, payout %d, tier %d)" % [
+		slots_runs, spin_id, who, result, bet, payout, tier])
 
 
 ## Win flourish text for the payload's gross `payout`, matching nivek's chat win
@@ -619,10 +756,34 @@ func _slots_spin_lead_cut(sfx_spin: AudioStreamPlayer, spin_id: String) -> void:
 	_slots_mark(spin_id, "lead_in_cut")
 
 
+## Starts a slots player, unless the slots sound is off or at 0 %.
+func _slots_play(player: AudioStreamPlayer) -> bool:
+	if not is_slots_sound_on():
+		return false
+	RSSfx.play(player)
+	return true
+
+
+## Big win / jackpot (tween callback): the win jingle from the start again at
+## `pitch`.
+func _slots_encore(sfx_win: AudioStreamPlayer, pitch: float) -> void:
+	sfx_win.pitch_scale = pitch
+	if _slots_play(sfx_win):
+		slots_encore_sfx_plays += 1
+
+
+## Jackpot (tween_method): tints the canvas items in `items`; `t` counts trips
+## through the hues.
+func _slots_rainbow(t: float, items: Array) -> void:
+	var tint := Color.from_hsv(fposmod(SLOTS_GOLD.h + t, 1.0), 0.65, 1.0)
+	for item: CanvasItem in items:
+		item.self_modulate = tint
+
+
 ## SLOTS_SFX_SPIN_AT (tween callback): spin.ogg from the start, so its clunks
 ## fall on the reel stops.
 func _slots_spin_sfx_start(sfx_spin: AudioStreamPlayer, spin_id: String) -> void:
-	RSSfx.play(sfx_spin)
+	_slots_play(sfx_spin)
 	_slots_mark(spin_id, "spin_sfx")
 
 
@@ -634,12 +795,14 @@ func _slots_reveal(lb_name: Label, lb_amount: Label, name_text: String, amount_t
 
 ## Win reveal (tween callback, after _slots_reveal): the reel-stop clunks are
 ## over by now and only the whir's decay is left, so the spin sound is cut to
-## keep the jingle clean; then the jingle, and the sparkles start.
-func _slots_win_fx(sfx_spin: AudioStreamPlayer, sfx_win: AudioStreamPlayer, sparkles: CPUParticles2D) -> void:
+## keep the jingle clean; then the jingle, and the sparkles (big win / jackpot:
+## also the coins) start.
+func _slots_win_fx(sfx_spin: AudioStreamPlayer, sfx_win: AudioStreamPlayer, emitters: Array[CPUParticles2D]) -> void:
 	sfx_spin.stop()
-	slots_win_sfx_plays += 1
-	RSSfx.play(sfx_win)
-	sparkles.emitting = true
+	if _slots_play(sfx_win):
+		slots_win_sfx_plays += 1
+	for p: CPUParticles2D in emitters:
+		p.emitting = true
 
 
 ## Last step of a run's timeline: free the layer and start the pending spin.
@@ -728,12 +891,12 @@ static func _slots_radial(px: int, offsets: PackedFloat32Array, colors: PackedCo
 	return tex
 
 
-## Win back-light "slots_glow": a warm radial glow SLOTS_GLOW_SPREAD times the
+## Win back-light "slots_glow": a radial glow of colour `c` (warm gold on an
+## ordinary win), SLOTS_GLOW_SPREAD times the
 ## panel size, centered on it and drawn behind it (show_behind_parent). Starts
 ## transparent; the win timeline pulses it. The panel is placed with
 ## slots_inset() so the whole glow stays on screen.
-func _slots_backlight() -> TextureRect:
-	var c := SLOTS_GLOW_COLOR
+func _slots_backlight(c: Color) -> TextureRect:
 	var rect := TextureRect.new()
 	rect.name = "slots_glow"
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -754,11 +917,11 @@ func _slots_backlight() -> TextureRect:
 ## of the panel, drifting outwards and floating up. Not emitting until the
 ## reveal; local coordinates, so they follow the panel's position, fit scale and
 ## fade. Freed with the layer.
-func _slots_sparkles() -> CPUParticles2D:
+func _slots_sparkles(amount: int) -> CPUParticles2D:
 	var p := CPUParticles2D.new()
 	p.name = "slots_sparkles"
 	p.emitting = false
-	p.amount = SLOTS_SPARKLE_AMOUNT
+	p.amount = amount
 	p.lifetime = SLOTS_SPARKLE_LIFETIME
 	p.lifetime_randomness = 0.3
 	p.one_shot = false
@@ -788,6 +951,57 @@ func _slots_sparkles() -> CPUParticles2D:
 	fade.offsets = PackedFloat32Array([0.0, 0.15, 0.6, 1.0])
 	fade.colors = PackedColorArray([Color(1.0, 1.0, 1.0, 0.0), Color.WHITE, Color.WHITE, Color(1.0, 1.0, 1.0, 0.0)])
 	p.color_ramp = fade
+	return p
+
+
+## A stopped emitter of round gold coins (procedural texture, normal blending):
+## what "slots_coins" and "slots_coin_rain" share.
+func _slots_coin_emitter(node_name: String, amount: int, lifetime: float) -> CPUParticles2D:
+	var p := CPUParticles2D.new()
+	p.name = node_name
+	p.emitting = false
+	p.amount = amount
+	p.lifetime = lifetime
+	p.lifetime_randomness = 0.2
+	p.local_coords = true
+	p.texture = _slots_radial(24,
+		PackedFloat32Array([0.0, 0.6, 0.7, 0.9, 1.0]),
+		PackedColorArray([Color("fff0a8"), SLOTS_GOLD, Color("b8860b"), Color("b8860b"), Color("b8860b", 0.0)]))
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	return p
+
+
+## Big win / jackpot "slots_coins": coins thrown up from the panel that fall
+## back past it. Child of the panel, so it scales and fades with it.
+func _slots_coins(amount: int) -> CPUParticles2D:
+	var p := _slots_coin_emitter("slots_coins", amount, SLOTS_COIN_LIFETIME)
+	p.position = SLOTS_SIZE / 2.0
+	p.emission_rect_extents = Vector2(SLOTS_SIZE.x * 0.4, SLOTS_SIZE.y * 0.1)
+	p.direction = Vector2(0.0, -1.0)
+	p.spread = 50.0
+	p.gravity = Vector2(0.0, 220.0 * SLOTS_SCALE_UP)
+	p.initial_velocity_min = 70.0 * SLOTS_SCALE_UP
+	p.initial_velocity_max = 140.0 * SLOTS_SCALE_UP
+	p.scale_amount_min = 0.3 * SLOTS_SCALE_UP
+	p.scale_amount_max = 0.5 * SLOTS_SCALE_UP
+	return p
+
+
+## Jackpot "slots_coin_rain": coins falling from just above the top edge across
+## the whole viewport `vp`, reaching the bottom within their lifetime at any
+## size (speeds scale with the height). Child of the layer, not of the panel.
+func _slots_coin_rain(amount: int, vp: Vector2) -> CPUParticles2D:
+	var s := vp.y / 1080.0
+	var p := _slots_coin_emitter("slots_coin_rain", amount, SLOTS_RAIN_LIFETIME)
+	p.position = Vector2(vp.x / 2.0, -30.0 * s)
+	p.emission_rect_extents = Vector2(vp.x / 2.0, 10.0 * s)
+	p.direction = Vector2(0.0, 1.0)
+	p.spread = 5.0
+	p.gravity = Vector2(0.0, 500.0 * s)
+	p.initial_velocity_min = 250.0 * s
+	p.initial_velocity_max = 420.0 * s
+	p.scale_amount_min = 0.9 * s
+	p.scale_amount_max = 1.8 * s
 	return p
 
 

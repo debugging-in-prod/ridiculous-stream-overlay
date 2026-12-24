@@ -32,6 +32,8 @@ var nivek_relay: RSNivekRelay
 var event_alerts: RSEventAlerts
 var cheer: RSCheer
 var slots: RSSlots
+# "Hydration Check" reward: the screen fills with water and drains (RSHydration).
+var hydration: RSHydration
 # Roulette wheel widget for the relay's "roulette" spins (RSRoulette).
 var roulette: RSRoulette
 # Viewer credit banner for cheers, power-ups and extension purchases (RSThanks).
@@ -52,7 +54,6 @@ var diagnostics: RSDiagnostics
 
 # Panels
 @onready var pnl_notifications: PanelContainer = %pnl_notifications
-@onready var pnl_chat: RSPnlChat = %pnl_chat
 @onready var pnl_settings: RSPnlSettings = %pnl_settings
 @onready var pnl_summary: PnlSummary = %pnl_summary
 @onready var win_config: RSWinConfig = %win_config
@@ -90,7 +91,6 @@ var _tmr_settings_save: Timer
 var _settings_ini_locked := false
 
 @onready var pnls_to_start: Array[Control] = [
-	pnl_chat,
 	pnl_settings,
 	pnl_summary,
 ]
@@ -200,7 +200,6 @@ func _exit_tree() -> void:
 
 func setup_mouse_passthrough():
 	var ui_elements = get_all_control_nodes(self)
-	ui_elements.append(%split_chat)
 	for control: Control in ui_elements:
 		control.add_to_group("UI")
 	mouse_tracker.mouse_track_updated.connect(mouse_pass.set_click_through)
@@ -239,13 +238,16 @@ func start_everything() -> void:
 	user_mng.start()
 	# Split out of RSCustom. Created before custom.start() so its forwarders
 	# always resolve. custom / slots / roulette / goal_bar / goal_unlock are started with the
-	# sources in _start_sources(); cheer and thanks only load assets / log here.
+	# sources in _start_sources(); cheer, hydration and thanks only load assets / log here.
 	event_alerts = RSEventAlerts.new()
 	event_alerts.name = &"RSEventAlerts"
 	$Modules.add_child(event_alerts)
 	cheer = RSCheer.new()
 	cheer.name = &"RSCheer"
 	$Modules.add_child(cheer)
+	hydration = RSHydration.new()
+	hydration.name = &"RSHydration"
+	$Modules.add_child(hydration)
 	slots = RSSlots.new()
 	slots.name = &"RSSlots"
 	$Modules.add_child(slots)
@@ -265,6 +267,7 @@ func start_everything() -> void:
 	custom_media_player.name = &"RSCustomMediaPlayer"
 	$Modules.add_child(custom_media_player)
 	cheer.start()
+	hydration.start()
 	thanks.start()
 	vetting.start()
 	# noOBS temporarily disabled — leave the module wired but do not connect.

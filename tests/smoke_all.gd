@@ -406,25 +406,7 @@ func _ready() -> void:
 	# Connected after RSMain's own node_added hook (RSMain._enter_tree), so it
 	# sees the bus that hook assigned.
 	get_tree().node_added.connect(_on_audio_node_added)
-	# chat_context_menu: the chat panel's context menu as the app left it at
-	# launch, and every time it is shown before the check opens it itself.
-	var chat_menu: PopupMenu = RS.pnl_chat.get_node("%context_menu_chat")
-	_chat_menu_startup_visible = chat_menu.visible
-	chat_menu.visibility_changed.connect(_on_chat_menu_visibility_changed)
 	_run.call_deferred()
-
-
-## chat_context_menu: %context_menu_chat.visible when this script's _ready ran
-## (after RS and the chat panel are ready, before any interaction).
-var _chat_menu_startup_visible := true
-## chat_context_menu: times the menu was shown from launch until the check
-## disconnects the counter (the check's own opens are not counted).
-var _chat_menu_shows_before_check := 0
-
-
-func _on_chat_menu_visibility_changed() -> void:
-	if RS.pnl_chat.get_node("%context_menu_chat").visible:
-		_chat_menu_shows_before_check += 1
 
 
 ## Size changes of the config window while it was shown, as [from, to]
@@ -744,7 +726,7 @@ func _run() -> void:
 	_test_sign_in_reset_marker_retry()
 	await _test_overlay_mode()
 	await _test_panels()
-	await _test_chat_context_menu(user)
+	_test_chat_panel_removed()
 	await _test_eventsub_parse()
 
 	# --- Kevin's channel extras: off by default, gated triggers must stay silent ---
@@ -768,6 +750,8 @@ func _run() -> void:
 	await _test_reward_beans()
 	await _test_fake_beans()
 	await _test_reward_cheer()
+	await _test_reward_hydration()
+	await _test_hydration_stop()
 	# The generic Extension SKU catalog needs no extras: run test_beans with them off.
 	await _test_relay_extension_beans()
 	# From here on the Kevin-specific triggers are under test (Beer Nye!, smoke
@@ -804,8 +788,10 @@ func _run() -> void:
 	# resubs and raids routed once across both sources, repeats still shown.
 	await _test_relay_sub_raid()
 	# Slot machine widget (relay kind "slots"); generic, extras on or off.
-	await _test_slots_result("slots_win", "win", ["seven", "seven", "seven"])
+	await _test_slots_result("slots_win", "win", ["star", "star", "star"])
 	await _test_slots_result("slots_lose", "lose", ["cherry", "bell", "bar"])
+	await _test_slots_jackpot_tiers()
+	await _test_slots_sound_settings()
 	await _test_slots_spin_duration()
 	await _test_slots_dedupe()
 	await _test_slots_stale()
@@ -1359,7 +1345,6 @@ func _test_effects_volume_tts() -> void:
 ## Notification players: "<scene path>::<node path in that scene>". Every other
 ## AudioStreamPlayer(2D/3D) / VideoStreamPlayer must be on the Effects bus.
 const NOTIFICATION_PLAYERS: Array[String] = [
-	"res://instances/pnl_chat.tscn::chat_msg",
 	"res://instances/pnl_notifications.tscn::sfx_notif",
 	"res://instances/msg_notification.tscn::sfx",
 	"res://rs_main.tscn::sfx/event_alert",
@@ -1410,7 +1395,7 @@ func _scenes_with_players(dir: String, out: PackedStringArray) -> void:
 				break
 
 
-## Every sound player is on its bus (RSSfx): the four notification players on
+## Every sound player is on its bus (RSSfx): the three notification players on
 ## Notifications, everything else on Effects.
 ## - scenes: every player node in every .tscn (SceneState, nothing instantiated)
 ##   must set `bus` explicitly to the expected bus;
@@ -1474,8 +1459,8 @@ func _test_audio_buses(user: RSUser) -> void:
 			bad.append("live %s bus=%s want %s" % [n.get_path(), got, want])
 		elif want == RSSfx.NOTIFICATIONS_BUS:
 			live_notif.append("%s::%s" % [n.owner.scene_file_path.get_file(), n.owner.get_path_to(n)])
-	# All four notification players were found live (chat, notifications panel,
-	# the runtime chat notification, the event alert player).
+	# All three notification players were found live (notifications panel, the
+	# runtime chat notification, the event alert player).
 	var notif_all: bool = live_notif.size() >= NOTIFICATION_PLAYERS.size()
 	for key: String in NOTIFICATION_PLAYERS:
 		var short := "%s::%s" % [key.get_slice("::", 0).get_file(), key.get_slice("::", 1)]
@@ -1601,7 +1586,7 @@ func _check_audio_player_later(ref: WeakRef, key: String, want: StringName, ente
 ## audio_buses_runtime: every AudioStreamPlayer(2D/3D) / VideoStreamPlayer that
 ## entered the tree during the whole smoke run (slots and roulette spin/win
 ## players, Cheer! applause, grenade booms, chat notifications, chaos and every
-## other effect the run triggers) was on its expected bus (the four notification
+## other effect the run triggers) was on its expected bus (the three notification
 ## players on Notifications, everything else on Effects), every runtime spawn
 ## path in AUDIO_RUNTIME_REQUIRED was actually seen, and a final sweep of the
 ## live tree finds no player on the wrong bus.
@@ -5575,7 +5560,8 @@ func _test_config_tabs() -> void:
 		RSWinConfig.TAB_START: [wc.btn_twitch_credentials_drawer, wc.gc_twitch_credentials, wc.ln_twitch_client_id,
 			wc.ln_twitch_client_secret, wc.ln_twitch_redirect_url, wc.lb_twitch_login, wc.btn_connect_twitch,
 			wc.ln_device_token, wc.ck_chat_notifications, wc.ck_names_on_screen, wc.ck_event_alerts, wc.sl_effects_volume],
-		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_roulette_widget, wc.ck_thanks, wc.ck_thanks_slots,
+		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_slots_sound, wc.sl_slots_volume,
+			wc.lb_slots_volume_value, wc.ck_roulette_widget, wc.ck_thanks, wc.ck_thanks_slots,
 			wc.ck_thanks_redemptions, wc.opt_thanks_position,
 			wc.btn_thanks_preview, wc.sp_thanks_duration, wc.sp_thanks_min_bits, wc.ck_goal_bar, wc.opt_goal_bar_position,
 			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks],
@@ -6293,7 +6279,7 @@ func _test_startup_start() -> void:
 	await _physics_frames(5)
 	var once: bool = played and RS.slots.slots_runs == slots_runs0 + 1 and probe_runs[0] == 1 \
 		and relay.events_skipped == skipped0 + 2 and relay._last_seq == last_seq
-	var idle: bool = await _slots_idle(c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0)
+	var idle: bool = await _slots_idle(c.slots_run_seconds(true, RSSlots.SLOTS_TIER_JACKPOT) * SLOTS_TEST_SCALE + 2.0)
 	c.slots_seconds_scale = 1.0
 	c.extension_effects._entries.erase(PROBE)
 	_report("startup_after_start", started and bound and once and idle,
@@ -6368,7 +6354,6 @@ func _test_panels() -> void:
 	var results: PackedStringArray = []
 	var ok := true
 	var cases := [
-		["chat", RS.pnl_chat, menu._on_btn_chat_pressed],
 		["summary", RS.pnl_summary, menu._on_btn_summary_pressed],
 		["debug", RS.debug_view, menu._on_btn_debug_pressed],
 		["user_list", RS.pnl_settings, menu._on_btn_user_list_pressed],
@@ -6387,126 +6372,36 @@ func _test_panels() -> void:
 	_report("menu_panel_toggles", ok, " ".join(results))
 
 
-## Opens the chat panel's context menu the way a username press does: a chat
-## entry wired as RSPnlChat.put_chat_entry wires it, sent a left-button release on
-## its username label. Returns the entry (in %vb_messages; the caller frees it).
-func _chat_menu_press_username(user: RSUser) -> EntryChatMessage:
-	var entry: EntryChatMessage = preload("res://instances/entries/entry_chat_message.tscn").instantiate()
-	entry.username_pressed.connect(RS.pnl_chat._on_chat_entry_username_pressed)
-	# No t_message: EntryChatMessage._ready returns early (no lookups, no badges).
-	RS.pnl_chat.get_node("%vb_messages").add_child(entry)
-	entry.user = user
-	var release := InputEventMouseButton.new()
-	release.button_index = MOUSE_BUTTON_LEFT
-	release.pressed = false
-	entry._on_lb_username_gui_input(release)
-	return entry
-
-
-## Item ids of the menu in order, or the reason it is not populated as
-## ContextMenuChat.populate leaves it.
-func _chat_menu_items_problem(menu: ContextMenuChat, user: RSUser) -> String:
-	var want: Array = ContextMenuChat.Items.values()
-	var got: Array = []
-	for i: int in menu.item_count:
-		got.append(menu.get_item_id(i))
-	if got != want:
-		return "item ids %s, want %s" % [got, want]
-	for i: int in menu.item_count:
-		if menu.get_item_text(i).is_empty() or menu.get_item_icon(i) == null:
-			return "item %d has no text or icon" % i
-	if menu.user != user:
-		return "menu.user is not the pressed user"
-	return ""
-
-
-func _test_chat_context_menu(user: RSUser) -> void:
+## The on-screen chat panel is gone (issue #108): no node in rs_main.tscn, no RS
+## property, no floating menu button, none of its files; the panels sub-menu
+## lists only the settings and summary panels, and the settings panel, which
+## shared a split container with it, still covers the whole overlay. That an old
+## settings.tres with the panel's key still loads is settings_retired_max_messages.
+func _test_chat_panel_removed() -> void:
 	_begin()
-	const NAME := "chat_context_menu"
-	const SCENE := "res://instances/objects/context_menu_chat.tscn"
-	var chat: RSPnlChat = RS.pnl_chat
-	var menu: ContextMenuChat = chat.get_node("%context_menu_chat")
-	# Stop counting launch-time shows; the opens below are the check's own.
-	if menu.visibility_changed.is_connected(_on_chat_menu_visibility_changed):
-		menu.visibility_changed.disconnect(_on_chat_menu_visibility_changed)
 	var problems := PackedStringArray()
-
-	# --- the scene no longer saves the popup as visible ---
-	var f := FileAccess.open(SCENE, FileAccess.READ)
-	var scene_text := f.get_as_text() if f else ""
-	if scene_text.is_empty():
-		problems.append("cannot read %s" % SCENE)
-	elif scene_text.contains("visible = true"):
-		problems.append("%s still contains 'visible = true'" % SCENE)
-	var fresh: Node = load(SCENE).instantiate() # not added to the tree: the saved state only
-	var fresh_visible: bool = fresh.get("visible") == true
-	fresh.free()
-	if fresh_visible:
-		problems.append("a fresh instance of the scene is visible before entering the tree")
-
-	# --- startup, before any interaction ---
-	if _chat_menu_startup_visible:
-		problems.append("menu visible at startup")
-	if _chat_menu_shows_before_check > 0:
-		problems.append("menu shown %d time(s) before the check" % _chat_menu_shows_before_check)
-	if menu.visible:
-		problems.append("menu visible before the check opened it")
-
-	# --- open, hide, open again, hide (the chat panel shown, as when clicked) ---
-	var saved_chat_visible: bool = chat.visible
-	chat.visible = true
-	await get_tree().process_frame
-	var hides := [0]
-	var on_hide := func() -> void: hides[0] += 1
-	menu.popup_hide.connect(on_hide)
-	var entries: Array[EntryChatMessage] = []
-	_logger.take_all()
-	_logger.capture_all = true
-	for round_i: int in 2:
-		entries.append(_chat_menu_press_username(user))
-		await get_tree().process_frame
-		if not menu.visible:
-			problems.append("open %d: menu not visible after the username press" % (round_i + 1))
-		var items_problem := _chat_menu_items_problem(menu, user)
-		if not items_problem.is_empty():
-			problems.append("open %d: %s" % [round_i + 1, items_problem])
-		menu.hide()
-		await get_tree().process_frame
-		if menu.visible:
-			problems.append("hide %d: menu still visible" % (round_i + 1))
-		if hides[0] != round_i + 1:
-			problems.append("hide %d: popup_hide emitted %d time(s) in total" % [round_i + 1, hides[0]])
-	_logger.capture_all = false
-	var logged := _logger.take_all()
-	var errors := PackedStringArray()
-	var warnings := 0
-	for line: String in logged:
-		if line.begins_with("WARNING"):
-			warnings += 1
-		else:
-			errors.append(line)
-	if not errors.is_empty():
-		problems.append("%d error(s) logged during open/hide, first: %s" % [errors.size(), errors[0]])
-
-	# --- restore: hidden, never-populated menu, chat panel as it was ---
-	menu.popup_hide.disconnect(on_hide)
-	if menu.visible:
-		menu.hide()
-	menu.clear(true)
-	menu.user = null
-	for e: EntryChatMessage in entries:
-		e.free()
-	chat.visible = saved_chat_visible
-	await get_tree().process_frame
-	if menu.visible or chat.visible != saved_chat_visible or menu.item_count != 0:
-		problems.append("not restored (menu.visible=%s chat.visible=%s items=%d)" % [menu.visible, chat.visible, menu.item_count])
-
-	_report(NAME, problems.is_empty(),
-		"scene_hidden=%s startup_hidden=%s opened_and_hidden_twice=%s errors=%d warnings=%d%s" % [
-		not fresh_visible and not scene_text.contains("visible = true"),
-		not _chat_menu_startup_visible and _chat_menu_shows_before_check == 0,
-		hides[0] == 2, errors.size(), warnings,
-		"" if problems.is_empty() else " | " + "; ".join(problems)])
+	for node_name: String in ["%pnl_chat", "%split_chat"]:
+		if RS.get_node_or_null(NodePath(node_name)) != null:
+			problems.append("%s still in the main scene" % node_name)
+	if "pnl_chat" in RS:
+		problems.append("RS.pnl_chat still exists")
+	if RS.btn_floating_menu.get_node_or_null(^"btn_chat") != null:
+		problems.append("floating menu still has btn_chat")
+	for path: String in ["res://instances/pnl_chat.tscn", "res://instances/pnl_chat.gd",
+			"res://instances/pnl_mods.tscn", "res://instances/entries/entry_chat_message.tscn",
+			"res://instances/objects/context_menu_chat.tscn"]:
+		if ResourceLoader.exists(path):
+			problems.append("%s still exists" % path)
+	var labels := PackedStringArray()
+	for child: Node in RS.btn_floating_menu.btn_panels.get_children():
+		if child is Button:
+			labels.append((child as Button).text)
+	if RS.pnls_to_start.size() != 2 or labels != PackedStringArray(["set", "sum"]):
+		problems.append("panels=%s buttons=[%s]" % [RS.pnls_to_start, ", ".join(labels)])
+	if RS.pnl_settings.get_parent() != RS or RS.pnl_settings.anchor_right != 1.0 or RS.pnl_settings.anchor_bottom != 1.0:
+		problems.append("settings panel is not a full-rect child of RS")
+	_report("chat_panel_removed", problems.is_empty(), "panel_buttons=[%s] problems: %s" % [
+		", ".join(labels), "none" if problems.is_empty() else "; ".join(problems)])
 
 
 func _test_eventsub_parse() -> void:
@@ -7466,6 +7361,118 @@ func _test_reward_cheer() -> void:
 		title_ok, audio_s, started, sprites, layer_ok, sfx_ok, queued, dropped, not_stacked, second, finished, max_layers[0], total_runs])
 
 
+## Live water layers (RSHydration), not queued for deletion.
+func _water_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(RSHydration.HYDRATION_GROUP):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+## "Hydration Check" reward over EventSub, extras off, runs shortened with
+## RSHydration.seconds_scale. The first redemption shows one full-screen shader
+## rect below every alert layer that takes no mouse input (the collector RSMain
+## fills the "UI" group with finds nothing in it). Two more redemptions wait, a
+## fourth is dropped. The shader's level only rises to 1, holds there, then only
+## falls. All three runs play one at a time and leave nothing behind. Nodes and
+## shader parameters only: headless compiles no shader and draws no pixels.
+func _test_reward_hydration() -> void:
+	_begin()
+	const TYPE := "channel.channel_points_custom_reward_redemption.add"
+	var h: RSHydration = RS.hydration
+	var q: RSEffects.Queue = h.queue
+	var e: RSEffects.Entry = RS.custom.reward_effects.find("Hydration Check")
+	var wired: bool = e != null and e.queue == q and e.gate == RSEffects.GATE_NONE and not e.paid \
+		and e.abort.is_valid() and q.watchdog_s > h.run_s()
+	var runs0: int = h.runs
+	var finished0: int = h.finished_runs
+	var dropped0: int = q.dropped
+	var clean_before: bool = _water_layers().is_empty() and h.level == 0.0 and not q.is_busy()
+	h.seconds_scale = 0.2
+
+	_eventsub(TYPE, _reward_body("Hydration Check"))
+	var started: bool = await _until(func(): return h.runs == runs0 + 1 and _water_layers().size() == 1, 2.0)
+	var layer: CanvasLayer = _water_layers()[0] as CanvasLayer if started else null
+	var rect: ColorRect = layer.get_node_or_null("water") as ColorRect if layer else null
+	var mat: ShaderMaterial = rect.material as ShaderMaterial if rect else null
+	var look_ok := false
+	var click_through := false
+	if mat:
+		var vp: Vector2 = get_viewport().get_visible_rect().size
+		look_ok = layer.layer == RSHydration.HYDRATION_LAYER and layer.layer < RSGoalUnlock.SPEED_LINES_LAYER \
+			and layer.layer < RSGoalBar.GOAL_LAYER and layer.layer < RSCustom.EVENT_ALERT_LAYER \
+			and mat.shader != null and mat.shader.resource_path == RSHydration.SHADER \
+			and rect.size.is_equal_approx(vp) \
+			and is_equal_approx(float(mat.get_shader_parameter("aspect")), vp.x / vp.y)
+		click_through = rect.mouse_filter == Control.MOUSE_FILTER_IGNORE and not rect.is_in_group("UI") \
+			and not layer.is_in_group("UI") and RS.get_all_control_nodes(layer).is_empty()
+
+	for i: int in 3:
+		_eventsub(TYPE, _reward_body("Hydration Check"))
+	var queued: bool = await _until(func(): return q.waiting_count() == 2 and q.dropped == dropped0 + 1, 1.0)
+	var not_stacked: bool = _water_layers().size() == 1 and h.runs == runs0 + 1
+
+	# Every frame of the first run: the level the shader was given.
+	var levels: Array[float] = []
+	var sample_first := func() -> bool:
+		if h.finished_runs > finished0:
+			return true
+		if mat != null:
+			levels.append(float(mat.get_shader_parameter("level")))
+		return false
+	var first_over: bool = await _until(sample_first, h.run_s() + 2.0)
+	var top: int = levels.find(1.0)
+	var held: int = levels.count(1.0)
+	var rises: bool = top > 0 and levels[0] < 0.5
+	var drains: bool = top >= 0 and levels.back() < 0.5
+	for i: int in range(1, levels.size()):
+		if i <= top and levels[i] < levels[i - 1]:
+			rises = false
+		elif i > top and levels[i] > levels[i - 1]:
+			drains = false
+
+	var max_layers := [0]
+	var queue_done := func() -> bool:
+		max_layers[0] = maxi(max_layers[0], _water_layers().size())
+		return not q.is_busy()
+	var all_done: bool = await _until(queue_done, 3.0 * (h.run_s() + RSHydration.QUEUE_GAP_S) + 2.0)
+	var cleaned: bool = all_done and _water_layers().is_empty() and not h.is_showing() and h.level == 0.0 \
+		and h.runs == runs0 + 3 and h.finished_runs == finished0 + 3 and max_layers[0] == 1
+	h.seconds_scale = 1.0
+
+	_report("reward_hydration", wired and clean_before and started and look_ok and click_through and queued \
+			and not_stacked and first_over and rises and held >= 2 and drains and cleaned,
+		"wired=%s clean_before=%s started=%s look_ok=%s click_through=%s two_wait_fourth_dropped=%s not_stacked=%s first_over=%s rises=%s frames_full=%d drains=%s cleaned=%s runs=%d finished=%d max_layers=%d" % [
+		wired, clean_before, started, look_ok, click_through, queued, not_stacked, first_over, rises, held, drains,
+		cleaned, h.runs - runs0, h.finished_runs - finished0, max_layers[0]])
+
+
+## RSHydration.stop_now (the queue's abort hook) in the middle of a run removes
+## the water at once, the stopped run does nothing more when its timer ends (not
+## counted as finished), and the next redemption plays normally.
+func _test_hydration_stop() -> void:
+	_begin()
+	const TYPE := "channel.channel_points_custom_reward_redemption.add"
+	var h: RSHydration = RS.hydration
+	var q: RSEffects.Queue = h.queue
+	h.seconds_scale = 0.1
+	var finished0: int = h.finished_runs
+	_eventsub(TYPE, _reward_body("Hydration Check"))
+	var rising: bool = await _until(func(): return h.level > 0.1, 2.0)
+	h.stop_now()
+	var gone: bool = _water_layers().is_empty() and not h.is_showing() and h.level == 0.0
+	var idle: bool = await _until(func(): return not q.is_busy(), h.run_s() + 2.0)
+	var stayed_gone: bool = _water_layers().is_empty() and h.level == 0.0 and h.finished_runs == finished0
+	_eventsub(TYPE, _reward_body("Hydration Check"))
+	var next_ok: bool = await _until(func(): return h.finished_runs == finished0 + 1 and not q.is_busy(),
+		h.run_s() + RSHydration.QUEUE_GAP_S + 2.0)
+	next_ok = next_ok and _water_layers().is_empty()
+	h.seconds_scale = 1.0
+	_report("hydration_stop", rising and gone and idle and stayed_gone and next_ok,
+		"rising=%s gone_at_once=%s queue_idle=%s stayed_gone=%s next_run_plays=%s" % [rising, gone, idle, stayed_gone, next_ok])
+
+
 func _test_relay_extension_beans() -> void:
 	_begin()
 	var before := _bodies()
@@ -8077,6 +8084,180 @@ func _test_slots_result(feature: String, result: String, symbols: Array) -> void
 		spin_audio_ok, vol_ok, fx_ok, fx, freed, leftovers, cursor_ok])
 
 
+## Celebration tiers (RSSlots.slots_tier / SLOTS_TIERS): 7-7-7 is the jackpot,
+## BAR-BAR-BAR a big win, any other three of a kind an ordinary win, and a mixed
+## row never more than that. One real run per tier: metas, the banner text
+## (none on an ordinary win; on screen otherwise), sparkles, coins (big win up)
+## and the full-width coin rain (jackpot only) emitting after the reveal, the
+## rainbow tint (jackpot only), one win jingle plus the tier's encores, still
+## click-through, and nothing left afterwards. Each tier runs longer and throws
+## more sparkles than the one below, every encore fits before the fade-out, and
+## no tier flashes faster than an ordinary win.
+func _test_slots_jackpot_tiers() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSlots = RS.slots
+	var idle_before: bool = await _slots_idle()
+	var map_ok: bool = RSSlots.SLOTS_TIERS.size() == 3
+	for sym: String in RSSlots.SLOTS_SYMBOLS:
+		var want: int = {"bar": RSSlots.SLOTS_TIER_BIG, "seven": RSSlots.SLOTS_TIER_JACKPOT}.get(sym, RSSlots.SLOTS_TIER_WIN)
+		map_ok = map_ok and RSSlots.slots_tier(PackedStringArray([sym, sym, sym])) == want
+	map_ok = map_ok and RSSlots.slots_tier(PackedStringArray(["seven", "seven", "bar"])) == RSSlots.SLOTS_TIER_WIN \
+		and RSSlots.slots_tier(PackedStringArray()) == RSSlots.SLOTS_TIER_WIN
+	var bigger := true
+	for t: int in RSSlots.SLOTS_TIERS.size():
+		var look: Dictionary = RSSlots.SLOTS_TIERS[t]
+		var visible_s: float = float(look["flash_s"]) + float(look["hold_s"])
+		var win_len: float = s._slots_win_sfx.get_length() if s._slots_win_sfx else 0.0
+		for encore: Array in look["encores"]:
+			bigger = bigger and float(encore[0]) + win_len / float(encore[1]) <= visible_s
+		if t > 0:
+			var below: Dictionary = RSSlots.SLOTS_TIERS[t - 1]
+			bigger = bigger and s.slots_run_seconds(true, t) > s.slots_run_seconds(true, t - 1) \
+				and int(look["sparkles"]) > int(below["sparkles"]) and int(look["coins"]) > int(below["coins"]) \
+				and look["encores"].size() > below["encores"].size() \
+				and int(look["pulses"]) / float(look["flash_s"]) < 3.0
+	var notes: PackedStringArray = []
+	var runs_ok := true
+	var cases := {"star": [RSSlots.SLOTS_TIER_WIN, ""], "bar": [RSSlots.SLOTS_TIER_BIG, "BIG WIN!"],
+		"seven": [RSSlots.SLOTS_TIER_JACKPOT, "JACKPOT!"]}
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	for sym: String in cases:
+		var tier: int = cases[sym][0]
+		var title: String = cases[sym][1]
+		var look: Dictionary = RSSlots.SLOTS_TIERS[tier]
+		var win_sfx0: int = s.slots_win_sfx_plays
+		var encores0: int = s.slots_encore_sfx_plays
+		_relay_frame("slots", _slots_body("win", [sym, sym, sym]))
+		var layers := _slots_layers()
+		var layer: CanvasLayer = layers[0] as CanvasLayer if layers.size() == 1 else null
+		var meta_ok: bool = layer != null and int(layer.get_meta("slots_tier", -1)) == tier
+		await _wait((RSSlots.SLOTS_REVEAL + 0.3) * SLOTS_TEST_SCALE + 0.05)
+		var fx_ok := false
+		var click_ok := false
+		if is_instance_valid(layer):
+			var root := layer.get_node_or_null("Slots") as Control
+			var banner := root.get_node_or_null("lb_slots_jackpot") as Label
+			var sparkles := root.get_node_or_null("slots_sparkles") as CPUParticles2D
+			var coins := root.get_node_or_null("slots_coins") as CPUParticles2D
+			var rain := layer.get_node_or_null("slots_coin_rain") as CPUParticles2D
+			var glow := root.get_node_or_null("glow") as Control
+			var vp := get_viewport().get_visible_rect().size
+			var banner_ok: bool = banner == null
+			if not title.is_empty():
+				banner_ok = banner != null and banner.text == title and banner.modulate.a > 0.0 \
+					and Rect2(Vector2.ZERO, vp).encloses(Rect2(root.position + banner.position * root.scale, banner.size * root.scale))
+			var coins_ok: bool = (coins == null) if int(look["coins"]) == 0 else (coins != null and coins.emitting and coins.texture != null)
+			var rain_ok: bool = (rain == null) if tier != RSSlots.SLOTS_TIER_JACKPOT \
+				else (rain != null and rain.emitting and is_equal_approx(rain.emission_rect_extents.x * 2.0, vp.x))
+			var sparkles_ok: bool = sparkles != null and sparkles.emitting and sparkles.amount == int(look["sparkles"])
+			var tint_ok: bool = glow != null and (glow.self_modulate != Color.WHITE) == (tier == RSSlots.SLOTS_TIER_JACKPOT)
+			fx_ok = banner_ok and coins_ok and rain_ok and sparkles_ok and tint_ok
+			click_ok = true
+			for n in layer.find_children("*", "Control", true, false):
+				click_ok = click_ok and (n as Control).mouse_filter == Control.MOUSE_FILTER_IGNORE and not n.is_in_group("UI")
+			if not fx_ok:
+				notes.append("%s fx: banner=%s coins=%s rain=%s sparkles=%s tint=%s" % [sym, banner_ok, coins_ok, rain_ok, sparkles_ok, tint_ok])
+		var freed: bool = await _slots_idle(s.slots_run_seconds(true, tier) * SLOTS_TEST_SCALE + 2.0)
+		await get_tree().process_frame
+		var leftovers: int = 0
+		for left: String in ["lb_slots_jackpot", "slots_coins", "slots_coin_rain", "slots_sparkles", "sfx_slots_*"]:
+			leftovers += get_tree().root.find_children(left, "", true, false).size()
+		var want_encores: int = look["encores"].size()
+		var sfx_ok: bool = s.slots_win_sfx_plays == win_sfx0 + 1 and s.slots_encore_sfx_plays == encores0 + want_encores
+		runs_ok = runs_ok and meta_ok and fx_ok and click_ok and freed and leftovers == 0 and sfx_ok
+		notes.append("%s: tier=%d meta=%s fx=%s click_through=%s sfx=%s(encores +%d want %d) freed=%s leftovers=%d" % [
+			sym, tier, meta_ok, fx_ok, click_ok, sfx_ok, s.slots_encore_sfx_plays - encores0, want_encores, freed, leftovers])
+	c.slots_seconds_scale = 1.0
+	_report("slots_jackpot_tiers", idle_before and map_ok and bigger and runs_ok,
+		"symbol_map=%s each_tier_bigger=%s %s" % [map_ok, bigger, " | ".join(notes)])
+
+
+## Slots sound toggle and volume (config window, the slot machine row): default
+## on / 100 % (RSSlots.SLOTS_SFX_VOLUME_DB, as before the settings existed), the
+## controls share the slot machine toggle's row without making it taller. 50 %
+## changes the players of a running spin at once (about -6 dB), on the Effects
+## bus, whose own volume never changes. Off, or 0 %, a jackpot still plays its
+## animation but no sound starts and no sound counter moves; turning it off
+## mid-run stops what is playing. Both are saved, and restored at the end.
+func _test_slots_sound_settings() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var s: RSSlots = RS.slots
+	var st: RSSettings = RS.settings
+	var wc: RSWinConfig = RS.win_config
+	var path := RSSettings.get_settings_filepath()
+	var idle_before: bool = await _slots_idle()
+	var default_ok: bool = st.slots_sound_enabled and st.slots_volume_percent == 100 and wc.ck_slots_sound.button_pressed \
+		and roundi(wc.sl_slots_volume.value) == 100 and wc.lb_slots_volume_value.text == "100%"
+	var ui_ok: bool = wc.ck_slots_sound.get_parent() == wc.hb_slots and wc.sl_slots_volume.get_parent() == wc.hb_slots \
+		and wc.lb_slots_volume_value.get_parent() == wc.hb_slots and wc.ck_slots_widget.get_parent() == wc.hb_slots \
+		and wc.hb_slots.get_combined_minimum_size().y <= wc.ck_roulette_widget.get_combined_minimum_size().y + 0.5
+	var db_ok: bool = is_equal_approx(RSSlots.slots_sfx_db(100), RSSlots.SLOTS_SFX_VOLUME_DB) \
+		and absf(RSSlots.slots_sfx_db(50) - (RSSlots.SLOTS_SFX_VOLUME_DB + linear_to_db(0.5))) < 0.01 \
+		and is_equal_approx(RSSlots.slots_sfx_db(0), RSSfx.SILENT_DB) and is_equal_approx(RSSlots.slots_sfx_db(-5), RSSfx.SILENT_DB) \
+		and is_equal_approx(RSSlots.slots_sfx_db(250), RSSlots.SLOTS_SFX_VOLUME_DB)
+	var fx_bus := AudioServer.get_bus_index(RSSfx.EFFECTS_BUS)
+	var bus_db0: float = AudioServer.get_bus_volume_db(fx_bus)
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+
+	# A running spin follows the slider, then the toggle.
+	_relay_frame("slots", _slots_body("win", ["bell", "bell", "bell"]))
+	var layers := _slots_layers()
+	var live_ok := false
+	var stopped_ok := false
+	if layers.size() == 1:
+		var spin_p := layers[0].get_node_or_null("sfx_slots_spin") as AudioStreamPlayer
+		var win_p := layers[0].get_node_or_null("sfx_slots_win") as AudioStreamPlayer
+		var full: bool = is_equal_approx(spin_p.volume_db, RSSlots.SLOTS_SFX_VOLUME_DB)
+		wc.sl_slots_volume.value = 50 # value_changed, as a drag does
+		live_ok = full and st.slots_volume_percent == 50 and wc.lb_slots_volume_value.text == "50%" \
+			and is_equal_approx(spin_p.volume_db, RSSlots.slots_sfx_db(50)) and is_equal_approx(win_p.volume_db, RSSlots.slots_sfx_db(50)) \
+			and spin_p.bus == RSSfx.EFFECTS_BUS and win_p.bus == RSSfx.EFFECTS_BUS
+		wc.ck_slots_sound.button_pressed = false
+		stopped_ok = not st.slots_sound_enabled and not spin_p.playing and not win_p.playing
+	var freed: bool = await _slots_idle(c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0)
+
+	# Saved next to everything else.
+	RS._flush_settings_save()
+	var disk := _reload_settings(path)
+	var saved_ok: bool = disk != null and disk.slots_sound_enabled == false and disk.slots_volume_percent == 50 \
+		and disk.slots_widget_enabled == st.slots_widget_enabled and disk.effects_volume_percent == st.effects_volume_percent
+	disk = null
+
+	# Off, then on at 0 %: a jackpot runs in silence.
+	var silent: PackedStringArray = []
+	var silent_ok := true
+	for off: bool in [true, false]:
+		wc.ck_slots_sound.button_pressed = not off
+		wc.sl_slots_volume.value = 50 if off else 0
+		var runs0: int = c.slots_runs
+		var sfx0: int = s.slots_spin_sfx_plays + s.slots_win_sfx_plays + s.slots_encore_sfx_plays
+		_relay_frame("slots", _slots_body("win", ["seven", "seven", "seven"]))
+		var heard := [_slots_playing_sfx()]
+		var done := func() -> bool:
+			heard[0] = maxi(heard[0], _slots_playing_sfx())
+			return not c.is_slots_running() and _slots_layers().is_empty()
+		var ran: bool = c.slots_runs == runs0 + 1 \
+			and await _until(done, c.slots_run_seconds(true, RSSlots.SLOTS_TIER_JACKPOT) * SLOTS_TEST_SCALE + 2.0)
+		var plays: int = s.slots_spin_sfx_plays + s.slots_win_sfx_plays + s.slots_encore_sfx_plays - sfx0
+		silent_ok = silent_ok and ran and plays == 0 and heard[0] == 0
+		silent.append("%s: ran=%s plays=%d heard=%d" % ["off" if off else "0%", ran, plays, heard[0]])
+
+	c.slots_seconds_scale = 1.0
+	wc.ck_slots_sound.button_pressed = true
+	wc.sl_slots_volume.value = 100
+	RS._flush_settings_save()
+	var disk_end := _reload_settings(path)
+	var restored: bool = st.slots_sound_enabled and st.slots_volume_percent == 100 and disk_end != null \
+		and disk_end.slots_sound_enabled and disk_end.slots_volume_percent == 100
+	var bus_ok: bool = is_equal_approx(AudioServer.get_bus_volume_db(fx_bus), bus_db0)
+	_report("slots_sound_settings", idle_before and default_ok and ui_ok and db_ok and live_ok and stopped_ok and freed \
+			and saved_ok and silent_ok and restored and bus_ok,
+		"default_on_100=%s same_row_same_height=%s db=%s live_50=%s off_stops=%s freed=%s saved=%s silent=%s (%s) restored=%s effects_bus_unchanged=%s" % [
+		default_ok, ui_ok, db_ok, live_ok, stopped_ok, freed, saved_ok, silent_ok, " | ".join(silent), restored, bus_ok])
+
+
 # Allowed gap between a measured slots step and its timeline value (process
 # frames), in real seconds: the gap is frame jitter, which does not shrink with
 # the timeline.
@@ -8388,7 +8569,7 @@ func _test_slots_queue() -> void:
 		max_layers[0] = maxi(max_layers[0], _slots_layers().size())
 		max_playing[0] = maxi(max_playing[0], _slots_playing_sfx())
 		return not c.is_slots_running() and not c.is_slots_queued() and _slots_layers().is_empty()
-	var run_s: float = c.slots_run_seconds(true) * SLOTS_TEST_SCALE + 2.0
+	var run_s: float = c.slots_run_seconds(true, RSSlots.SLOTS_TIER_BIG) * SLOTS_TEST_SCALE + 2.0
 	var second: bool = await _until(second_started, run_s)
 	var finished: bool = await _until(all_done, run_s)
 	c.slots_seconds_scale = 1.0
@@ -8740,8 +8921,8 @@ func _test_roulette_disabled() -> void:
 	var wc: RSWinConfig = RS.win_config
 	var idle_before: bool = await _roulette_idle()
 	var default_on: bool = RS.settings.roulette_widget_enabled and wc.ck_roulette_widget.button_pressed \
-		and wc.ck_roulette_widget.get_parent() == wc.ck_slots_widget.get_parent() \
-		and wc.ck_roulette_widget.get_index() == wc.ck_slots_widget.get_index() + 1
+		and wc.ck_roulette_widget.get_parent() == wc.hb_slots.get_parent() \
+		and wc.ck_roulette_widget.get_index() == wc.hb_slots.get_index() + 1
 	r.roulette_seconds_scale = ROULETTE_TEST_SCALE
 	_relay_frame("roulette", _roulette_body(11, "loss"))
 	var was_running: bool = r.is_running() and _roulette_layers().size() == 1
@@ -12322,6 +12503,16 @@ func _test_custom_media_playback() -> void:
 	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body("Smoke custom reward"))
 	var reward_ok: bool = await _until(func(): return p.audio_players.size() > n1, 2.0)
 	p.stop_audio()
+	# Media named like the built-in "Hydration Check" reward still plays, with the water.
+	for me: Dictionary in s.custom_media_entries:
+		if str(me.get("id", "")) == str(a.entry.id):
+			me["name"] = RSHydration.REWARD_TITLE
+	RS.hydration.seconds_scale = 0.1
+	_eventsub("channel.channel_points_custom_reward_redemption.add", _reward_body(RSHydration.REWARD_TITLE))
+	var hydration_ok: bool = await _until(func(): return p.audio_players.size() > 0 and RS.hydration.is_showing(), 2.0)
+	hydration_ok = await _until(func(): return not RS.hydration.queue.is_busy(), 3.0) and hydration_ok
+	RS.hydration.seconds_scale = 1.0
+	p.stop_audio()
 	var not_named: bool = not p.play_reward("No entry has this title") and p.audio_players.is_empty() and not p.is_video_showing()
 
 	# Fallback: unknown id, missing copy, corrupt video, empty file.
@@ -12345,10 +12536,10 @@ func _test_custom_media_playback() -> void:
 	p.store = null
 	_cm_rmdir(CM_ROOT)
 	_cm_rmdir(CM_SRC)
-	_report(NAME, audio_ok and audio_freed and video_ok and video_done and reward_ok and not_named \
+	_report(NAME, audio_ok and audio_freed and video_ok and video_done and reward_ok and hydration_ok and not_named \
 			and unknown_ok and missing_ok and corrupt_ok and empty_ok and counted,
-		"audio_effects_bus=%s audio_freed_on_finish=%s video_overlay_fit=%s(viewport %s box %s) video_hidden_on_finish=%s(%s) reward_title_plays=%s unknown_title_silent=%s refused_unknown=%s refused_missing=%s refused_corrupt=%s refused_empty=%s refusals_counted=%s last_error='%s'" % [
-		audio_ok, audio_freed, video_ok, vp_size, p.video_box.size, video_done, ended, reward_ok, not_named,
+		"audio_effects_bus=%s audio_freed_on_finish=%s video_overlay_fit=%s(viewport %s box %s) video_hidden_on_finish=%s(%s) reward_title_plays=%s hydration_title_plays_both=%s unknown_title_silent=%s refused_unknown=%s refused_missing=%s refused_corrupt=%s refused_empty=%s refusals_counted=%s last_error='%s'" % [
+		audio_ok, audio_freed, video_ok, vp_size, p.video_box.size, video_done, ended, reward_ok, hydration_ok, not_named,
 		unknown_ok, missing_ok, corrupt_ok, empty_ok, counted, p.last_error])
 
 

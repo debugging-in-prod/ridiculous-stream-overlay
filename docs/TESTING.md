@@ -283,12 +283,14 @@ What it adds on top of the wrapper:
   the earlier required ones.
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
+  `slots_sound_default`, `slots_sound_saved`,
   `interactions_toggles_default`, `interactions_toggles_saved`,
   `share_diagnostics_default`, `share_diagnostics_saved_off`,
   `obs_names_default`, `obs_names_not_written`, `obs_name_save_preserves`,
   `not_cut_off` and `saved_end_markers` in `upgrade_preserve`,
   `upgrade_turn_stream_off` and `upgrade_newer_keys`;
-  `restart_effects_volume`, `restart_obs_names` and `no_migration_backup` in
+  `restart_effects_volume`, `restart_obs_names`, `restart_slots_sound` and
+  `no_migration_backup` in
   `upgrade_preserve`; `migration_backup` and `restart_no_migration` in
   `upgrade_turn_stream_off`; `newer_keys_loaded` and `newer_keys_saved` in
   `upgrade_newer_keys`; `cut_off_detected` and `mid_line_cuts` in
@@ -521,7 +523,7 @@ which make Godot log a parse error, in `upgrade_truncated`'s `mid_line_cuts`).
 
 In 11 and 12 the log shows `Parse Error: Identifier "RSThanks" not declared`
 and similar `SCRIPT ERROR` lines (e.g. `Invalid access to property or key ...`
-in `pnl_mods.gd`, `entry_beans.gd`, `pnl_user_stats.gd`) between
+in `entry_beans.gd`, `pnl_user_stats.gd`) between
 `RSBOOT repaired: restarting` and `RSBOOT ok ... after_repair=1`. They come
 from the pre-restart process, which still loads the autoloads and finishes its
 frame with the stale cache after RSBoot calls `quit()`. That is expected and
@@ -613,6 +615,18 @@ data.
   a third dropped (`RS.custom.cheer_dropped`). The queued run must start after
   the first, never with two layers live at once, and both must free their layer.
   Only nodes are checked, no pixels.
+- `reward_hydration` fires four EventSub redemptions titled `Hydration Check`
+  (extras off, runs shortened to a fifth with `RS.hydration.seconds_scale`).
+  The first shows one `CanvasLayer` (group `rs_hydration`, layer 97, below the
+  speed lines, goal bar and alerts) with a full-viewport rect using
+  `shaders/water_fill.gdshader`, ignoring the mouse and with nothing for
+  `RSMain.get_all_control_nodes` to add to the `UI` group. Two redemptions wait
+  and the fourth is dropped. The shader's `level`, sampled every frame, only
+  rises to 1, holds, then only falls. The three runs never overlap and leave no
+  layer behind. `hydration_stop`: `RSHydration.stop_now` mid-run removes the
+  water at once, the stopped run doesn't count as finished, and the next
+  redemption plays. Headless compiles no shader, so shader errors and the look
+  need a run with a display (manual checklist in `docs/FEATURES.md`).
 - `paid_dedupe` (extras on) feeds relay `power_up` and `extension` frames with
   an envelope `id`. Runs are counted with a probe entry added to
   `RS.custom.power_up_effects` / `extension_effects` for the check and removed
@@ -779,23 +793,13 @@ data.
   sorts use the per-stream values exactly as before (equal values compare
   false both ways, no username tiebreak). Restores the summary, known users,
   list, `sort_func` and `order_ascendant`.
-- `chat_context_menu` (after `menu_panel_toggles`): the chat panel's
-  `%context_menu_chat` (`instances/objects/context_menu_chat.tscn`, a
-  `PopupMenu`) must not be saved as `visible = true` (file text, and a fresh
-  instance not in the tree is hidden), must be hidden when the smoke script's
-  `_ready` runs and must not have been shown before the check. It then shows
-  the chat panel and opens the menu twice through the real path (a chat entry
-  wired like `RSPnlChat.put_chat_entry`, sent a left-button release on its
-  username label, so `_on_chat_entry_username_pressed` populates it and calls
-  `popup_on_parent`): visible, with the four `ContextMenuChat.Items` (text and
-  icon) and the pressed user; after `hide()` it is hidden and `popup_hide`
-  fired. No error may be logged during the opens and hides (`capture_all`;
-  warnings are counted in the detail, not failed). No item is pressed (no
-  Twitch calls). Restores the hidden, empty menu and the chat panel's
-  visibility. Headless runs embed the popup in the root viewport, so this
-  can't reproduce a Wayland startup error; it only proves the scene no longer
-  asks for the popup to be shown when it enters the tree, and that the menu
-  still opens and closes.
+- `chat_panel_removed` (after `menu_panel_toggles`): the removed on-screen
+  chat panel left nothing behind: no `pnl_chat` / `split_chat` node, no
+  `RS.pnl_chat`, no floating menu button, none of its files. The panels
+  sub-menu lists only settings and summary, and the settings panel is a
+  full-rect child of `RS`. `upgrade_check.gd` has a check of the same name in
+  the preserve-like cases: a `settings.tres` from a version with the panel
+  boots without it and keeps `chat_notifications_enabled`.
 - `paid_dedupe_cheer`: binds `RS.custom.on_cheered` to `RS.nivek_relay.cheered`
   for the check only (in smoke the cheer source is twitcher) and feeds anonymous
   relay `cheer` frames. The same id twice runs once (`paid_duplicates` + 1, the
@@ -1096,6 +1100,16 @@ data.
     neither and no win player. The layer frees itself, and one frame later no
     `rs_slots` node, glow, sparkles or slots player is left anywhere in the
     tree. The cursor equals the frame's seq.
+  - `slots_jackpot_tiers`: `RSSlots.slots_tier` for every symbol and for mixed
+    rows, then one run each of star (ordinary win), BAR (big win) and 7
+    (jackpot): `slots_tier` meta, banner text and place, sparkles, coins, coin
+    rain and rainbow tint only where the tier has them, one win jingle plus the
+    tier's encores, click-through, nothing left. Each tier is longer and bigger
+    than the one below and its encores end before the fade-out.
+  - `slots_sound_settings`: defaults (on, 100 %), the controls share the slot
+    machine row without making it taller; 50 % and off reach a running spin at
+    once (Effects bus unchanged), both are saved, a jackpot with the sound off
+    or at 0 % runs without a sound; restored at the end.
   - `slots_spin_duration`: the spin is 1 s longer than the first version. Reel
     stops 2.0/2.4/2.8 s and reveal 2.85 s (each the old 1.0/1.4/1.8/1.85 + 1),
     run length win 6.0 s / loss 4.45 s (old + 1). spin.ogg alignment: its
@@ -1157,7 +1171,7 @@ data.
   - `roulette_dedupe`, `roulette_queue`, `roulette_stale` (live: relayed
     120 s after `created_at` dropped; replay: held until `ready`, a 120 s old
     spin dropped and a fresh one played), `roulette_disabled` (default on, the
-    toggle sits right under the slots toggle; off hides a running wheel at once
+    toggle sits right under the slots row; off hides a running wheel at once
     and skips new spins, still deduped once back on; cursor advances),
     `roulette_malformed` (13 payloads without `spin_id`, with a bad pocket or
     result, plus four non-object `data` values: nothing spawns, no error,
@@ -1815,7 +1829,7 @@ the event consumers are not bound there yet.
   `RSCustom.tts_hook` (nothing spoken), and skips the call at 0 %;
   `RSSfx.tts_volume` clamps to 0..100.
 - `audio_buses` (after the event alert checks): every AudioStreamPlayer(2D/3D)
-  and VideoStreamPlayer is on its bus. Notifications: `pnl_chat.tscn` `chat_msg`,
+  and VideoStreamPlayer is on its bus. Notifications:
   `pnl_notifications.tscn` `sfx_notif`, `msg_notification.tscn` `sfx`,
   `rs_main.tscn` `sfx/event_alert` (the follow / raid / sub alert sound; `!d`
   keeps `sfx/discord` on Effects). Everything else: Effects. Checked in every
@@ -1831,7 +1845,7 @@ the event consumers are not bound there yet.
   every AudioStreamPlayer(2D/3D) / VideoStreamPlayer that enters the tree
   during the whole run, checking its bus one frame later (deferred, so a bus
   set after `add_child` is caught too). Every one must be on its expected bus
-  (the four notification players above on Notifications, everything else on
+  (the three notification players above on Notifications, everything else on
   Effects); the runtime spawn paths `sfx_slots_spin`, `sfx_slots_win`,
   `sfx_roulette_spin`, `sfx_cheer`, the grenade's `sfx_boom` and the chat
   notification's `sfx` must all have been seen (so the watch provably reached
@@ -1852,6 +1866,10 @@ the event consumers are not bound there yet.
   `obs_name_save_preserves`, is loaded; the other OBS names are defaults).
   `tests/verify_isolation.sh` requires `effects_volume_release_preview` (steps
   04, 05 and 06) and `restart_effects_volume` / `restart_obs_names` (step 04).
+- Upgrade, slots sound: `slots_sound_default` (no keys in the fixture: on,
+  100 %, controls show it), `slots_sound_saved` (off / 45 % with the debounced
+  save, every fixture value kept) and `restart_slots_sound` (loaded by the
+  second boot).
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the outer content VBox (above the tabs),
   the tabs are that box's first visible row, and the Start tab's first row
@@ -2121,7 +2139,8 @@ afterwards; the real `user://custom_media/` and `RS.settings` are not touched.
   expanding `VideoStreamPlayer` on the Effects bus, playing, mouse ignored;
   when it finishes the layer hides, the stream is dropped and `video_ended`
   says `finished`. An EventSub channel-point reward titled like the entry
-  plays it; an unknown title plays nothing. Fallback without errors: an
+  plays it; an unknown title plays nothing; an entry named `Hydration Check`
+  plays together with that built-in reward's water. Fallback without errors: an
   unknown id, a deleted copy, a copy overwritten with junk (corrupt video) and
   an emptied copy are all refused (`last_error` says why), nothing is added or
   shown, four refusals counted.

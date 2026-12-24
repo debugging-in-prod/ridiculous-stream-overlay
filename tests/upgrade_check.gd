@@ -42,6 +42,13 @@
 #               (slider 100 %, Effects bus at 0 dB); the slider is then dragged
 #               to RESTART_EFFECTS_VOLUME (one preview sound on release, none
 #               while dragging) and saved with the other values.
+#               slots_sound_enabled / slots_volume_percent, absent from the
+#               fixture, load on / 100 % (as loud as before) and the config row
+#               shows them; the jackpot tiers need no setting
+#               (slots_sound_default). They are then turned off / set to
+#               RESTART_SLOTS_VOLUME, saved next to every fixture value
+#               (slots_sound_saved) and loaded by restart
+#               (restart_slots_sound).
 #               The Twitch app credentials drawer: the fixture's client ID shows
 #               (secret field secret and blank, drawer collapsed), blank fields
 #               keep both saved credentials, new dummy credentials save next to
@@ -146,6 +153,8 @@ const NEWER_KEYS: Array[String] = ["newer_version_note", "newer_version_list", "
 ## "Effects volume" the preserve case saves and the restart case must load
 ## (tests/run_upgrade.sh greps settings.tres for it too).
 const RESTART_EFFECTS_VOLUME := 37
+# Slots volume the preserve case saves (with the slots sound off).
+const RESTART_SLOTS_VOLUME := 45
 ## What preserve writes on top of the fixture (restart checks them).
 const PRESERVE_THANKS_MIN_BITS := 9
 const PRESERVE_DISCORD := "https://discord.gg/fixtureUpgrade"
@@ -155,8 +164,8 @@ const PRESERVE_OBS_SCENE := "Fixture Upgrade Scene"
 ## Fixture keys whose RSSettings field was removed on purpose. Old settings.tres
 ## files still contain them; they are ignored on load and dropped on save. Every
 ## other fixture key must still round-trip.
-## - max_messages_in_chat: never used (RSPnlChat.max_display_messages applies),
-##   removed in M1.5 (ROADMAP.md).
+## - max_messages_in_chat: meant for the on-screen chat panel but never used;
+##   removed in M1.5, the panel itself in issue #108 (chat_panel_removed).
 ## - shut_down_stream_reward_enabled: the "Shut down stream" channel-point
 ##   reward toggle; Turn Stream Off is the Bits Power-up only now (ROADMAP.md).
 ##   Only formats from upgrade_v2 on hold it (RETIRED_KEYS_FROM_V2).
@@ -350,6 +359,15 @@ func _check_preserve() -> void:
 	else:
 		_report("no_unknown_keys", unknown.is_empty(), "unknown_keys=[%s]" % ", ".join(unknown))
 	_check_retired_loaded(retired)
+	# The fixture is from a version with the on-screen chat panel (issue #108):
+	# the panel is gone, while the chat notifications toggle, a separate feature,
+	# keeps its saved value.
+	var panel_gone: bool = not ("pnl_chat" in RS) and RS.get_node_or_null(^"%pnl_chat") == null
+	var notif_kept: bool = expected.has("chat_notifications_enabled") \
+		and RS.settings.chat_notifications_enabled == expected["chat_notifications_enabled"]
+	_report("chat_panel_removed", panel_gone and retired.has("max_messages_in_chat") and notif_kept,
+		"panel_gone=%s old_key_in_fixture=%s chat_notifications_kept=%s" % [
+		panel_gone, retired.has("max_messages_in_chat"), notif_kept])
 	var mem_bad := _diff(RS.settings, expected)
 	_report("loaded_in_memory", mem_bad.is_empty(), "differs: %s" % ", ".join(mem_bad))
 	# The streamer's identity from nivek's ready frame (RSMain.apply_relay_identity,
@@ -421,6 +439,16 @@ func _check_preserve() -> void:
 	_report("effects_volume_default", fx_default and _effects_volume_applied(100),
 		"fixture_has_key=%s effects_volume_percent=%s %s" % [expected.has("effects_volume_percent"),
 		RS.settings.effects_volume_percent, _effects_volume_state()])
+	# The slots sound settings are newer than the fixture format and not in it:
+	# on at 100 %, i.e. the level the slots always had. The jackpot tiers follow
+	# from the spin's symbols, so an old file gets them without any key.
+	var fixture_text := FileAccess.get_file_as_string(_fixture_path())
+	var ss_absent: bool = not fixture_text.contains("slots_sound_enabled") and not fixture_text.contains("slots_volume_percent")
+	var ss_level: bool = is_equal_approx(RSSlots.slots_sfx_db(RS.settings.slots_volume_percent), RSSlots.SLOTS_SFX_VOLUME_DB)
+	var tiers_ok: bool = RSSlots.slots_tier(PackedStringArray(["seven", "seven", "seven"])) == RSSlots.SLOTS_TIER_JACKPOT \
+		and RSSlots.slots_tier(PackedStringArray(["star", "star", "star"])) == RSSlots.SLOTS_TIER_WIN
+	_report("slots_sound_default", ss_absent and _slots_sound_shown(true, 100) and ss_level and tiers_ok,
+		"fixture_lacks_keys=%s usual_level=%s jackpot_tiers=%s %s" % [ss_absent, ss_level, tiers_ok, _slots_sound_state()])
 	# thanks_position is newer than the fixture format and not in it: the old
 	# file puts the banner at the default bottom_center, and the position option
 	# selects it under its US-spelled label. The stored value is the preset key
@@ -531,6 +559,9 @@ func _check_preserve() -> void:
 		"none_while_dragging=%s previews=%s db=%s" % [none_while_dragging, previews, preview_db])
 	var fx_live: bool = RS.settings.effects_volume_percent == RESTART_EFFECTS_VOLUME \
 		and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
+	# The slots sound controls, in the same burst (restart loads them back).
+	wc.ck_slots_sound.button_pressed = false
+	wc.sl_slots_volume.value = RESTART_SLOTS_VOLUME
 	var pending: bool = RS._settings_dirty
 	await _wait(RS.SETTINGS_SAVE_DELAY_S + 0.5)
 	var flushed: bool = not RS._settings_dirty
@@ -543,6 +574,10 @@ func _check_preserve() -> void:
 	_report("effects_volume_saved", fx_live and fx_saved and bad1.is_empty(),
 		"applied_live=%s on_disk=%s other_values_differ: %s %s" % [fx_live,
 		str(after_debounce.effects_volume_percent) if after_debounce != null else "<no file>", ", ".join(bad1), _effects_volume_state()])
+	var ss_saved: bool = after_debounce != null and after_debounce.slots_sound_enabled == false \
+		and after_debounce.slots_volume_percent == RESTART_SLOTS_VOLUME
+	_report("slots_sound_saved", ss_saved and _slots_sound_shown(false, RESTART_SLOTS_VOLUME) and bad1.is_empty(),
+		"on_disk=%s other_values_differ: %s %s" % [ss_saved, ", ".join(bad1), _slots_sound_state()])
 	_report("retired_keys_dropped_debounced", _retired_on_disk(path).is_empty(), "still on disk: %s" % ", ".join(_retired_on_disk(path)))
 
 	# Close-request save (window X / Alt+F4 path), invoked on RS directly so
@@ -951,6 +986,7 @@ func _check_restart() -> void:
 		s.obs_overlay_scene == PRESERVE_OBS_SCENE, s.obs_mic_input == RSSettings.OBS_NAME_DEFAULTS[&"obs_mic_input"]])
 	var fx_ok: bool = s.effects_volume_percent == RESTART_EFFECTS_VOLUME and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
 	_report("restart_effects_volume", fx_ok, "effects_volume_percent=%d %s" % [s.effects_volume_percent, _effects_volume_state()])
+	_report("restart_slots_sound", _slots_sound_shown(false, RESTART_SLOTS_VOLUME), _slots_sound_state())
 	# The file the first boot saved (with both end markers) is not taken for a
 	# cut-off one, and holds the renamed keys under their new names already, so
 	# nothing is migrated or backed up again.
@@ -959,6 +995,24 @@ func _check_restart() -> void:
 	_report("restart_not_cut_off", not_cut, "last_load_cut_off=%s quarantined=%s" % [loader.last_load_cut_off, loader.settings_quarantined])
 	_report("restart_no_migration", no_migration, "migrated_keys=[%s] backup='%s'" % [
 		", ".join(s.migrated_keys), loader.settings_migration_backup_path])
+
+
+## The slots sound settings are `on` / `pct` and the config row shows them.
+func _slots_sound_shown(on: bool, pct: int) -> bool:
+	var wc: RSWinConfig = RS.win_config
+	return RS.settings.slots_sound_enabled == on and RS.settings.slots_volume_percent == pct \
+		and wc.ck_slots_sound != null and wc.ck_slots_sound.button_pressed == on \
+		and roundi(wc.sl_slots_volume.value) == pct \
+		and wc.lb_slots_volume_value.text == RSWinConfig.effects_volume_text(pct)
+
+
+func _slots_sound_state() -> String:
+	var wc: RSWinConfig = RS.win_config
+	if wc.ck_slots_sound == null:
+		return "controls missing"
+	return "enabled=%s volume=%d toggle=%s slider=%s readout='%s'" % [RS.settings.slots_sound_enabled,
+		RS.settings.slots_volume_percent, wc.ck_slots_sound.button_pressed, wc.sl_slots_volume.value,
+		wc.lb_slots_volume_value.text]
 
 
 ## The "Effects volume" `pct` is in effect: slider and readout show it, the

@@ -298,7 +298,7 @@ check_settings_rewritten() {
 	for line in 'client_id = "fixture-client-id-not-real"' 'client_secret = "fixture-client-secret-not-real"' \
 			'nivek_device_token = "fixture-device-token-not-real"' 'broadcaster_id = "000000001"' \
 			'kevin_channel_extras = true' 'thanks_min_bits = 9' 'discord_url = "https://discord.gg/fixtureUpgrade"' \
-			'effects_volume_percent = 37'; do
+			'effects_volume_percent = 37' 'slots_sound_enabled = false' 'slots_volume_percent = 45'; do
 		grep -qxF "$line" "$f" || fail "saved settings.tres lacks: ${line%% =*}"
 	done
 	compgen -G "$SETTINGS_DIR/settings.tres.unreadable-*" >/dev/null && fail "a backup was written for a readable file"
