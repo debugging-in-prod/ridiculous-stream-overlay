@@ -139,6 +139,15 @@ func is_cut_off() -> bool:
 ## Slot machine widget for nivek relay "slots" spins (RSCustom.on_slots_spun).
 ## Off only hides the animation: nivek settles every spin either way.
 @export var slots_widget_enabled := true
+## "Sound" next to the slot machine toggle: off plays the slots widget (reels,
+## wins, jackpots) silently. A settings.tres written before this and
+## slots_volume_percent existed has no key for them and loads these defaults
+## (on, 100 %: as loud as before); no migration needed.
+@export var slots_sound_enabled := true
+## Volume of the slots sounds only, 0..100 % of their usual level
+## (RSSlots.slots_sfx_db). They play on the Effects bus, so the "Effects
+## volume" slider scales them on top. 0 is silent.
+@export_range(0, 100) var slots_volume_percent: int = 100
 ## Roulette wheel widget for nivek relay "roulette" spins (RSRoulette).
 ## Off only hides the animation: nivek settles every spin either way. A
 ## settings.tres written before this field existed has no key for it and loads

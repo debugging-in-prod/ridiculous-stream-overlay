@@ -1901,8 +1901,8 @@ func slots_pending_spin_id() -> String:
 	return RS.slots.slots_pending_spin_id()
 
 
-func slots_run_seconds(win: bool) -> float:
-	return RS.slots.slots_run_seconds(win)
+func slots_run_seconds(win: bool, tier: int = RSSlots.SLOTS_TIER_WIN) -> float:
+	return RS.slots.slots_run_seconds(win, tier)
 
 
 func on_slots_spun(payload: Dictionary, ctx: Dictionary = {}) -> void:

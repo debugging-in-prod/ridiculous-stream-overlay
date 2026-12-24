@@ -128,7 +128,11 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 8
 
-[node name="ck_slots_widget" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets" unique_id=1918374652]
+[node name="hb_slots" type="HBoxContainer" parent="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="ck_slots_widget" type="CheckButton" parent="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets/hb_slots" unique_id=1918374652]
 unique_name_in_owner = true
 layout_mode = 2
 tooltip_text = "Show the slot machine widget in the top-right corner for spins from the nivek relay. Off only hides the animation; spins are settled by nivek either way."
@@ -238,7 +242,7 @@ text = "Save & Start Overlay"
 [connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/ck_chat_notifications" to="." method="_on_ck_chat_notifications_toggled"]
 [connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/ck_names_on_screen" to="." method="_on_ck_names_on_screen_toggled"]
 [connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_start/vb_start/ck_event_alerts" to="." method="_on_ck_event_alerts_toggled"]
-[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets/ck_slots_widget" to="." method="_on_ck_slots_widget_toggled"]
+[connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets/hb_slots/ck_slots_widget" to="." method="_on_ck_slots_widget_toggled"]
 [connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_widgets/vb_widgets/ck_roulette_widget" to="." method="_on_ck_roulette_widget_toggled"]
 [connection signal="toggled" from="pnl_config/mrg/vb/tabs/tab_interactions/vb_interactions/ck_kevin_channel_extras" to="." method="_on_ck_kevin_channel_extras_toggled"]
 [connection signal="pressed" from="pnl_config/mrg/vb/tabs/tab_advanced/vb_advanced/btn_debug" to="." method="_on_btn_debug_pressed"]
