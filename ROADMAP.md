@@ -270,8 +270,6 @@ Work items:
   `test_beans` is retired before Release.
 - Take the extension through Hosted Test, Review and Release.
 - Complete the pre-launch items in section 8.
-- Viewer credit (`RSThanks`), later: credit slots spins and channel-point
-  redemptions; art-direct the pop (particles).
 - Slots follow-ups: an optional slots sound toggle/volume, other jackpot
   tiers (e.g. a bigger effect for 7-7-7), a settings/dashboard page for the
   slots options (bet, payout, unit name live in nivek), and an optional

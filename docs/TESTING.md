@@ -1372,7 +1372,7 @@ cleared again at the end; the NoOBSWS / RSCustom loggers are switched on
 Viewer thanks banner (`RSThanks`, `RS.thanks`, see
 [FEATURES.md](FEATURES.md#viewer-thanks-rsthanks)). `_run` turns
 `thanks_enabled` off (in memory) right after boot, so every older check runs
-exactly as before; the four `thanks_*` checks run last (after `menu_nuke`), turn
+exactly as before; the seven `thanks_*` checks run last (after `menu_nuke`), turn
 it on themselves, shorten banners with `RS.thanks.seconds_override` and restore
 every `thanks_*` setting (and `kevin_channel_extras`) they change:
 - `thanks_banner`: `preview()` shows `viewer123 unleashed Beans!` with the
@@ -1401,7 +1401,16 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   real SKU `jumpscare_woman` queued behind it -> `A viewer unleashed a
   jumpscare!` only once its scare starts (never the raw key). No banner
   contains a Bits amount.
-- `thanks_settings`: the config-window handlers (toggle, duration spin, clamped
+- `thanks_slots`: a spin id sent twice -> one `RsoSmokeUser spun the slots!`; a
+  nameless spin -> `A viewer spun the slots!`; `thanks_slots_enabled` off -> the
+  spin runs without a banner; slots widget off -> no spin, no banner.
+- `thanks_redemptions`: a relay id sent twice -> one `RsoSmokeUser redeemed
+  <reward>!`; unmapped, gated and declined (vetted) rewards -> none; an accepted
+  vetted one -> one; `thanks_redemptions_enabled` off -> the effect runs without a
+  banner; a title ending in `!` or `?` gets no extra mark.
+- `thanks_free_throttle`: a repeat by the same viewer is skipped; with 2 banners
+  waiting free credits are skipped and paid ones still queue.
+- `thanks_settings`: the config-window handlers (toggle, Slots / Rewards, duration spin, clamped
   to 8, min Bits spin, position option) each set their `RSSettings` field and
   leave settings dirty with the debounce timer running (marked, not saved
   directly); the settings file is inside `RSO_SMOKE_DATA_DIR`. The Preview

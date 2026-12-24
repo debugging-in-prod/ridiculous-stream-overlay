@@ -482,7 +482,8 @@ func _save_paid_ledger() -> void:
 
 # Trigger key -> effect tables. Lambdas resolve RS.physic_scene, RS.alert_scene,
 # etc. when they run, not here. Vetted entries are plain (data) methods: the
-# vetting UI stores the callable and calls it with (data) later. Every other
+# vetting UI stores the callable and calls it with (data) later (wrapped in
+# _credit_redemption_first: thanks banner once accepted). Every other
 # entry is called with (user, data); user is null for power-ups and SKUs.
 # New channel-specific triggers go in kevin_reward_effects or behind
 # RSEffects.GATE_KEVIN.
@@ -491,10 +492,10 @@ func _build_effects() -> void:
 	# beans, Granades! and fart are behind their Interactions "Effects" toggles
 	# (default on); the other generic rewards are always on.
 	r.add("beans", func(_u, d): beans(d.username), false, GATE_BEANS)
-	r.add("Give advice", give_advice, true)
+	r.add("Give advice", _credit_redemption_first(give_advice), true)
 	r.add("Get advice", func(_u, d): get_advice(d))
 	r.add("Force raid a random streamer", func(u, d): RS.alert_scene.wheel_of_random_raid(u, d.user_input))
-	r.add("Change Stream Title", change_stream_title, true)
+	r.add("Change Stream Title", _credit_redemption_first(change_stream_title), true)
 	r.add("Granades!", func(_u, _d): RS.physic_scene.spawn_grenade(), false, GATE_GRENADES)
 	r.add("fart", func(_u, _d): play_fart(), false, GATE_FART)
 	reward_effects = r
@@ -507,7 +508,7 @@ func _build_effects() -> void:
 	k.add("open browser history", func(_u, _d): open_browser_history())
 	k.add("remove the cig break overlay", func(_u, _d): toggle_cig_overlay())
 	k.add("Raid kani_dev", func(u, d): raid_kani(u, d))
-	k.add("Impersonate iRadDev", impersonate_iRad, true)
+	k.add("Impersonate iRadDev", _credit_redemption_first(impersonate_iRad), true)
 	k.add("Do it!", func(_u, _d): play_doit())
 	k.add("Toggle mute mic on stream", func(u, _d): _toggle_mic_mute(u))
 	k.add("Change streamer colour", func(_u, d): change_streamer_colour(d.user_input))
@@ -793,10 +794,15 @@ func on_channel_points_redeemed(data: RSTwitchEventData) -> void:
 		return
 	if e == null and RSEffects.gate_open(kevin_reward_effects.gate_for(title)):
 		e = kevin_reward_effects.find(title)
+	# Viewer credit only for a reward that did something here. A vetted one is
+	# credited when it is accepted (_credit_redemption_first), not now.
+	var played := false
 	if e != null:
-		RSEffects.run(e, user, data)
+		played = RSEffects.accepted(RSEffects.run(e, user, data)) and not e.vetted
 	elif is_instance_valid(RS.custom_media_player):
-		RS.custom_media_player.play_reward(title)
+		played = RS.custom_media_player.play_reward(title)
+	if played:
+		_credit_redemption(data)
 
 
 func _toggle_mic_mute(user: RSUser) -> void:
@@ -1040,6 +1046,20 @@ func _thanks_first(kind: StringName, label: String, fn: Callable) -> Callable:
 func _credit_thanks(kind: StringName, who: String, label: String, bits: int = 0) -> void:
 	if RS.thanks:
 		RS.thanks.credit(kind, who, label, bits)
+
+
+# Viewer credit banner for a channel-point redemption (RSThanks.KIND_REDEMPTION).
+func _credit_redemption(data: RSTwitchEventData) -> void:
+	var who := data.display_name if not data.display_name.is_empty() else data.username
+	_credit_thanks(RSThanks.KIND_REDEMPTION, who, data.reward_title)
+
+
+# Wraps a vetted reward's callable (data): RSVetting calls it only once the
+# redemption is accepted, so a pending or declined one gets no banner.
+func _credit_redemption_first(fn: Callable) -> Callable:
+	return func(d: RSTwitchEventData) -> void:
+		_credit_redemption(d)
+		fn.call(d)
 
 
 # 11 unawaited "!b 69" spawns, so the 11 coroutines interleave.

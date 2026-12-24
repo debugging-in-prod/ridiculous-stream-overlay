@@ -877,6 +877,9 @@ func _run() -> void:
 	await _test_thanks_banner()
 	await _test_thanks_queue()
 	await _test_thanks_paid_hooks()
+	await _test_thanks_slots()
+	await _test_thanks_redemptions()
+	await _test_thanks_free_throttle()
 	await _test_thanks_settings()
 
 	# --- group goal bar (RSGoalBar, relay kinds "goal" / "goal_unlocked"); after
@@ -5572,7 +5575,8 @@ func _test_config_tabs() -> void:
 		RSWinConfig.TAB_START: [wc.btn_twitch_credentials_drawer, wc.gc_twitch_credentials, wc.ln_twitch_client_id,
 			wc.ln_twitch_client_secret, wc.ln_twitch_redirect_url, wc.lb_twitch_login, wc.btn_connect_twitch,
 			wc.ln_device_token, wc.ck_chat_notifications, wc.ck_names_on_screen, wc.ck_event_alerts, wc.sl_effects_volume],
-		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_roulette_widget, wc.ck_thanks, wc.opt_thanks_position,
+		RSWinConfig.TAB_WIDGETS: [wc.ck_slots_widget, wc.ck_roulette_widget, wc.ck_thanks, wc.ck_thanks_slots,
+			wc.ck_thanks_redemptions, wc.opt_thanks_position,
 			wc.btn_thanks_preview, wc.sp_thanks_duration, wc.sp_thanks_min_bits, wc.ck_goal_bar, wc.opt_goal_bar_position,
 			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks],
 		RSWinConfig.TAB_MEDIA: [wc.ln_discord_url, wc.btn_custom_media_drawer, wc.vb_custom_media, wc.ck_custom_media_agree],
@@ -11069,6 +11073,7 @@ func _thanks_save() -> Dictionary:
 	var s: RSSettings = RS.settings
 	return {"thanks_enabled": s.thanks_enabled, "thanks_position": s.thanks_position,
 		"thanks_duration_s": s.thanks_duration_s, "thanks_min_bits": s.thanks_min_bits,
+		"thanks_slots_enabled": s.thanks_slots_enabled, "thanks_redemptions_enabled": s.thanks_redemptions_enabled,
 		"kevin_channel_extras": s.kevin_channel_extras}
 
 
@@ -11076,6 +11081,8 @@ func _thanks_restore(saved: Dictionary) -> void:
 	for k: String in saved:
 		RS.settings.set(k, saved[k])
 	RS.thanks.seconds_override = 0.0
+	RS.thanks.free_repeat_s = RSThanks.FREE_REPEAT_S
+	RS.thanks._free_last_ms.clear()
 
 
 # ======================= custom media store (M5 Task 1) ========================
@@ -12563,8 +12570,13 @@ func _test_thanks_banner() -> void:
 	var line_ok := false
 	var click_through := false
 	var placed := false
+	var burst_ok := false
 	if layers.size() == 1:
 		var root := layers[0].get_node_or_null("thanks_root") as Control
+		# The sparkle burst: one shot, behind both text lines (first child).
+		var burst := layers[0].find_child("thanks_burst", true, false) as CPUParticles2D
+		burst_ok = burst != null and burst.one_shot and burst.get_index() == 0 and burst.amount == RSThanks.BURST_AMOUNT \
+			and burst.lifetime < RSThanks.DURATION_MIN_S
 		var lb_line := layers[0].find_child("lb_thanks_line", true, false) as Label
 		line_ok = lb_line != null and lb_line.text == RSThanks.THANKS_LINE
 		click_through = root != null and root.mouse_filter == Control.MOUSE_FILTER_IGNORE and not root.is_in_group("UI") \
@@ -12603,10 +12615,10 @@ func _test_thanks_banner() -> void:
 				region_desc.append("%s=(%d,%d %dx%d)" % [p, int(r.position.x), int(r.position.y), int(r.size.x), int(r.size.y)])
 	var idle_after: bool = await _thanks_idle()
 	_thanks_restore(saved)
-	_report("thanks_banner", idle_before and text_ok and line_ok and click_through and placed and hide_ok \
+	_report("thanks_banner", idle_before and text_ok and line_ok and click_through and placed and burst_ok and hide_ok \
 		and sanitised and texts_ok and regions_ok and idle_after,
-		"preview='%s' thanks_line=%s click_through=%s placed=%s hidden_after=%.1fs(%s) sanitised='%s'(%s) anon/no_name_texts=%s regions_clear=%s %s idle=%s" % [
-		preview_text, line_ok, click_through, placed, held_s, hide_ok, odd_got, sanitised, texts_ok, regions_ok,
+		"preview='%s' thanks_line=%s click_through=%s placed=%s burst=%s hidden_after=%.1fs(%s) sanitised='%s'(%s) anon/no_name_texts=%s regions_clear=%s %s idle=%s" % [
+		preview_text, line_ok, click_through, placed, burst_ok, held_s, hide_ok, odd_got, sanitised, texts_ok, regions_ok,
 		" ".join(region_desc), idle_after])
 
 
@@ -12804,6 +12816,186 @@ func _test_thanks_paid_hooks() -> void:
 		" ".join(steps), seen, no_bits, idle_after, named_ok, real_pu_ok, real_sku_ok, raw_key_absent])
 
 
+## Slots spins (RSSlots.on_slots_spun): one "<name> spun the slots!" per spin that
+## starts on screen, never the result; a repeated spin_id adds none; with
+## thanks_slots_enabled off the spin still runs without a banner; with the slots
+## widget off nothing runs and nothing is credited; a viewer without any name
+## reads "A viewer".
+func _test_thanks_slots() -> void:
+	var idle_before: bool = await _thanks_idle() and await _slots_idle()
+	_begin()
+	var t: RSThanks = RS.thanks
+	var c: RSCustom = RS.custom
+	var saved := _thanks_save()
+	var widget_was: bool = RS.settings.slots_widget_enabled
+	RS.settings.thanks_enabled = true
+	RS.settings.thanks_slots_enabled = true
+	RS.settings.slots_widget_enabled = true
+	t.seconds_override = 0.1
+	t.free_repeat_s = 0.0
+	c.slots_seconds_scale = SLOTS_TEST_SCALE
+	var seen: Array[String] = []
+	var grab := func(text: String) -> void: seen.append(text)
+	t.banner_shown.connect(grab)
+
+	var n0 := t.credited
+	var win := _slots_body("win", ["seven", "seven", "seven"])
+	c.on_slots_spun(win)
+	c.on_slots_spun(win)
+	var once: bool = t.credited - n0 == 1
+	var idle1: bool = await _slots_idle() and await _thanks_idle()
+
+	n0 = t.credited
+	var nameless := _slots_body("win", ["seven", "seven", "seven"])
+	nameless["user_name"] = ""
+	nameless["user_login"] = ""
+	c.on_slots_spun(nameless)
+	var nameless_ok: bool = t.credited - n0 == 1
+	var idle2: bool = await _slots_idle() and await _thanks_idle()
+
+	n0 = t.credited
+	var sup0 := t.suppressed
+	var runs0: int = RS.slots.slots_runs
+	RS.settings.thanks_slots_enabled = false
+	c.on_slots_spun(_slots_body("win", ["seven", "seven", "seven"]))
+	var off_ok: bool = t.credited == n0 and t.suppressed - sup0 == 1 and RS.slots.slots_runs - runs0 == 1
+	RS.settings.thanks_slots_enabled = true
+	var idle3: bool = await _slots_idle()
+
+	runs0 = RS.slots.slots_runs
+	RS.settings.slots_widget_enabled = false
+	c.on_slots_spun(_slots_body("win", ["seven", "seven", "seven"]))
+	var hidden_ok: bool = t.credited == n0 and RS.slots.slots_runs == runs0
+
+	var idle_after: bool = await _thanks_idle()
+	var want: Array[String] = ["RsoSmokeUser spun the slots!", "A viewer spun the slots!"]
+	var texts_ok: bool = seen == want
+	t.banner_shown.disconnect(grab)
+	c.slots_seconds_scale = 1.0
+	RS.settings.slots_widget_enabled = widget_was
+	_thanks_restore(saved)
+	_report("thanks_slots", idle_before and once and idle1 and nameless_ok and idle2 and off_ok and idle3 and hidden_ok \
+		and texts_ok and idle_after,
+		"spin_id_twice_once=%s nameless=%s toggle_off_spin_only=%s widget_off=%s texts=%s idle=%s/%s/%s/%s/%s" % [
+		once, nameless_ok, off_ok, hidden_ok, seen, idle_before, idle1, idle2, idle3, idle_after])
+
+
+## Channel-point redemptions (RSCustom.on_channel_points_redeemed): a reward that
+## ran is credited once with its title, the same relay id again is not; an
+## unmapped title, a closed gate and thanks_redemptions_enabled off give no
+## banner (the effect still runs in the last case); a vetted reward is credited
+## only when accepted (auto-accept / auto-decline from the in-memory vetting
+## list, nothing saved). Also the text rules: no doubled "!", empty title.
+func _test_thanks_redemptions() -> void:
+	var idle_before: bool = await _thanks_idle()
+	_begin()
+	var t: RSThanks = RS.thanks
+	var c: RSCustom = RS.custom
+	var saved := _thanks_save()
+	const TYPE := "channel.channel_points_custom_reward_redemption.add"
+	const PROBE := "Smoke thanks reward"
+	const GATED := "Smoke thanks gated"
+	const YES := "Smoke thanks accepted"
+	const NO := "Smoke thanks declined"
+	RS.settings.thanks_enabled = true
+	RS.settings.thanks_redemptions_enabled = true
+	RS.settings.kevin_channel_extras = false
+	t.seconds_override = 0.1
+	t.free_repeat_s = 0.0
+	var runs := {PROBE: 0, GATED: 0, YES: 0, NO: 0}
+	c.reward_effects.add(PROBE, func(_u, _d): runs[PROBE] += 1)
+	c.reward_effects.add(GATED, func(_u, _d): runs[GATED] += 1, false, RSEffects.GATE_KEVIN)
+	c.reward_effects.add(YES, c._credit_redemption_first(func(_d): runs[YES] += 1), true)
+	c.reward_effects.add(NO, c._credit_redemption_first(func(_d): runs[NO] += 1), true)
+	var vetting_was: Dictionary = RS.vetting.user_vetting_list
+	RS.vetting.user_vetting_list = {SMOKE_USER: {"warnings": 0,
+		"rewards": {YES: RSVetting.Responses.ACCEPT_ALL, NO: RSVetting.Responses.DECLINE_ALL}}}
+	var seen: Array[String] = []
+	var grab := func(text: String) -> void: seen.append(text)
+	t.banner_shown.connect(grab)
+	var redeem := func(title: String, id: String = "") -> void:
+		var d := RSTwitchEventData.create_from_event_body(TYPE, _reward_body(title))
+		d.relay_event_id = id
+		c.on_channel_points_redeemed(d)
+
+	var n0 := t.credited
+	redeem.call(PROBE, "smoke-thanks-redeem-1")
+	redeem.call(PROBE, "smoke-thanks-redeem-1")
+	await _physics_frames(5)
+	var once: bool = t.credited - n0 == 1 and runs[PROBE] == 1
+
+	n0 = t.credited
+	redeem.call("Smoke thanks unmapped")
+	redeem.call(GATED)
+	redeem.call(NO)
+	await _physics_frames(5)
+	var none_ok: bool = t.credited == n0 and runs[GATED] == 0 and runs[NO] == 0
+
+	redeem.call(YES)
+	await _physics_frames(5)
+	var vetted_ok: bool = t.credited - n0 == 1 and runs[YES] == 1
+
+	n0 = t.credited
+	var sup0 := t.suppressed
+	RS.settings.thanks_redemptions_enabled = false
+	redeem.call(PROBE)
+	await _physics_frames(5)
+	var off_ok: bool = t.credited == n0 and t.suppressed - sup0 == 1 and runs[PROBE] == 2
+
+	var idle_after: bool = await _thanks_idle()
+	var want: Array[String] = ["RsoSmokeUser redeemed Smoke thanks reward!", "RsoSmokeUser redeemed Smoke thanks accepted!"]
+	var kind := RSThanks.KIND_REDEMPTION
+	var texts_ok: bool = seen == want \
+		and RSThanks.banner_text(kind, "Ann", "Granades!") == "Ann redeemed Granades!" \
+		and RSThanks.banner_text(kind, "Ann", "Ready?") == "Ann redeemed Ready?" \
+		and RSThanks.banner_text(kind, "", " ") == "A viewer redeemed a reward!"
+	t.banner_shown.disconnect(grab)
+	for title: String in runs:
+		c.reward_effects._entries.erase(title)
+	RS.vetting.user_vetting_list = vetting_was
+	_thanks_restore(saved)
+	_report("thanks_redemptions", idle_before and once and none_ok and vetted_ok and off_ok and texts_ok and idle_after,
+		"id_twice_once=%s unmapped/gated/declined_none=%s accepted_credited=%s toggle_off_effect_only=%s texts=%s(%s) idle=%s/%s" % [
+		once, none_ok, vetted_ok, off_ok, texts_ok, seen, idle_before, idle_after])
+
+
+## Spam guard of the free kinds: the same viewer + trigger inside free_repeat_s is
+## skipped (another viewer or reward is not); once FREE_WAITING_MAX banners wait,
+## free credits are skipped (throttled, not a queue drop) while paid ones still
+## queue; paid credits are never throttled as repeats.
+func _test_thanks_free_throttle() -> void:
+	var idle_before: bool = await _thanks_idle()
+	# Past the gap after the last banner, so the first credit shows at once.
+	await _until(func(): return RS.thanks.queue.gap_left_s() <= 0.0, 2.0)
+	_begin()
+	var t: RSThanks = RS.thanks
+	var saved := _thanks_save()
+	RS.settings.thanks_enabled = true
+	RS.settings.thanks_slots_enabled = true
+	RS.settings.thanks_redemptions_enabled = true
+	t.seconds_override = 0.1
+	t._free_last_ms.clear()
+	var thr0 := t.throttled
+	var drop0 := t.dropped
+	var first: bool = t.credit(RSThanks.KIND_SLOTS, "ann")
+	var repeat: bool = t.credit(RSThanks.KIND_SLOTS, "Ann")
+	var other_viewer: bool = t.credit(RSThanks.KIND_SLOTS, "bob")
+	var other_kind: bool = t.credit(RSThanks.KIND_REDEMPTION, "ann", "Beans")
+	var repeat_ok: bool = first and not repeat and other_viewer and other_kind and t.throttled - thr0 == 1
+	var full: bool = t.queue.waiting_count() == RSThanks.FREE_WAITING_MAX
+	var free_full: bool = t.credit(RSThanks.KIND_REDEMPTION, "cat", "Beans")
+	var paid1: bool = t.credit(RSThanks.KIND_POWER_UP, "dan", "Beans")
+	var paid2: bool = t.credit(RSThanks.KIND_POWER_UP, "dan", "Beans")
+	var room_ok: bool = full and not free_full and paid1 and paid2 and t.throttled - thr0 == 2 and t.dropped == drop0
+	var idle_after: bool = await _thanks_idle()
+	# The skipped viewer started no window: credited as soon as there is room.
+	var later: bool = t.credit(RSThanks.KIND_REDEMPTION, "cat", "Beans")
+	idle_after = await _thanks_idle() and idle_after
+	_thanks_restore(saved)
+	_report("thanks_free_throttle", idle_before and repeat_ok and room_ok and later and idle_after,
+		"repeat_skipped=%s paid_keeps_room=%s credited_later=%s idle=%s/%s" % [repeat_ok, room_ok, later, idle_before, idle_after])
+
+
 ## Each config-panel control sets its RSSettings field and marks settings dirty
 ## (debounced save pending, no direct save: RS.save_settings() would clear the
 ## dirty flag), and the settings file lives in the smoke data dir. The position
@@ -12827,6 +13019,17 @@ func _test_thanks_settings() -> void:
 	var toggle_ok: bool = RS.settings.thanks_enabled == false and pending.call()
 	wc._on_ck_thanks_toggled(true)
 	toggle_ok = toggle_ok and RS.settings.thanks_enabled == true
+	# The Slots / Rewards sub-toggles, through the real controls; on by default.
+	var fresh := RSSettings.new()
+	toggle_ok = toggle_ok and fresh.thanks_slots_enabled and fresh.thanks_redemptions_enabled
+	var subs := {&"thanks_slots_enabled": wc.ck_thanks_slots, &"thanks_redemptions_enabled": wc.ck_thanks_redemptions}
+	for key: StringName in subs:
+		var ck: CheckButton = subs[key]
+		var was: bool = ck.button_pressed
+		for on: bool in [not was, was]:
+			RS._settings_dirty = false
+			ck.button_pressed = on
+			toggle_ok = toggle_ok and RS.settings.get(key) == on and pending.call()
 	marks.append("toggle=%s" % toggle_ok)
 
 	RS._settings_dirty = false

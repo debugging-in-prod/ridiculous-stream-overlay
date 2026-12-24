@@ -196,6 +196,12 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 ## Viewer thanks banner (RSThanks): "<name> cheered!" / "<name> unleashed
 ## <effect>!" + "Thank you!" for cheers, power-ups and extension purchases.
 @export var thanks_enabled := true
+## Thanks banner also for slots spins ("<name> spun the slots!") and for
+## channel-point redemptions ("<name> redeemed <reward>!"). Both also need
+## thanks_enabled; RSThanks skips quick repeats. A settings.tres written before
+## these existed has no key for them and loads them on; no migration needed.
+@export var thanks_slots_enabled := true
+@export var thanks_redemptions_enabled := true
 ## Where the banner goes: "bottom_center" or "lower_right" (RSThanks.PRESETS).
 @export var thanks_position := "bottom_center"
 ## Seconds each banner stays up; RSThanks clamps it to 2..8.

@@ -585,7 +585,7 @@ the pinned primary button, which shows on every tab:
 | Tab | Rows |
 |---|---|
 | Start | "+ Twitch app credentials & channel" drawer (Client ID, Secret, Redirect URL, Channel), Connect with Twitcher, Device token, Chat notifications, Names on screen, Follow / raid / sub alerts, Effects volume |
-| Widgets & Banners | Slot machine widget, Roulette wheel widget, Viewer thanks banner (Position + Preview, Duration, Min Bits), Group goal bar (position), Goal unlock effects, Goal unlock thanks |
+| Widgets & Banners | Slot machine widget, Roulette wheel widget, Viewer thanks banner (Slots, Rewards, Position + Preview, Duration, Min Bits), Group goal bar (position), Goal unlock effects, Goal unlock thanks |
 | Media & Chat | Discord invite, "+ Custom sounds & videos" drawer |
 | Interactions | three sections, each under a caption (`RSConfigHeader` theme variation): **Power-ups** ("Turn Stream Off" Power-up + note: Power-up only, OBS settings on Advanced; "A mullion beanz" and Jumpscare side by side), **Effects** (Beans, Grenades, Fart, Cheer in two columns), **Channel Extras** (Kevin channel extras). See "Interactions toggles" in §2. |
 | Advanced | "+ OBS WebSocket v5 connection" drawer (Host, Port, Password), "+ OBS scene & source names" drawer (one field per OBS name the Kevin channel extras OBS actions use, see below), Toggle Debug View, **Diagnostics** caption: Share diagnostics toggle + one-sentence note, Send diagnostics + status |
@@ -663,9 +663,12 @@ settings warning, when there is one, sits above the tabs.
 `kevin_channel_extras`, although the power-ups it credits are; the Extension
 SKU catalog is generic too).
 
-- What: a short banner, `<name> cheered!` or `<name> unleashed <label>!`, with
-  a second line `Thank you!`. Pops in (scale + fade), holds, fades out. No sound,
-  never the Bits amount.
+- What: a short banner, `<name> cheered!`, `<name> unleashed <label>!`,
+  `<name> spun the slots!` or `<name> redeemed <reward>!`, with
+  a second line `Thank you!`. Pops in (scale + fade) with a small one-shot burst
+  of gold and white sparkles behind the text (28 CPU particles, under 1 s),
+  holds, fades out. Text over 36 characters gets a smaller font (48 px down to
+  28) before it is cut. No sound, never the Bits amount.
 - Who is credited (hooks in `RSCustom`, after the relay-id dedupe, so a
   duplicate id never makes a second banner):
   - cheers (`on_cheered`, relay or direct Twitch path). Anonymous cheers read
@@ -679,7 +682,16 @@ SKU catalog is generic too).
     `a jumpscare` ("jumpscare" and "jumpscare_woman"), `beans` ("beans" and
     "test_beans"), `grenades` ("grenades"). Extension purchases always read
     `A viewer`. On-stream text never says buy / spend / purchase / donate.
-  - Not channel-point redemptions, not slots.
+  - slots spins (`RSSlots._slots_start`), when the spin starts on screen: a
+    duplicate, stale, replaced or hidden spin (slots widget off) gets none. The
+    text never gives away the result. Toggle `thanks_slots_enabled`.
+  - channel-point redemptions (`on_channel_points_redeemed`), only when the
+    reward does something on the overlay (a mapped effect with its gate open, or
+    custom media named like it). A vetted reward is credited when it is
+    accepted. Toggle `thanks_redemptions_enabled`.
+  - Slots and redemptions are free and can come fast: the same viewer and
+    trigger gets one banner per 30 s (`FREE_REPEAT_S`), and none is added while
+    2 banners already wait (`FREE_WAITING_MAX`), so paid credits keep their room.
   - Replays after a restart are credited like live events.
 - Names: `RSSlots.slots_clean_text` (control, zero-width and bidi characters
   dropped, trimmed, cut to 24 chars with an ellipsis); empty -> `A viewer`.
@@ -695,16 +707,22 @@ SKU catalog is generic too).
   event alerts (top band, y 80..440) and the slots corner (y 0..346). It draws
   over the cheerleaders when both show. It never evicts an event alert.
 - Settings (config window, below "Kevin channel extras"; each change calls
-  `RS.mark_settings_dirty()`): `thanks_enabled` (on), `thanks_position`
+  `RS.mark_settings_dirty()`): `thanks_enabled` (on),
+  `thanks_slots_enabled` and `thanks_redemptions_enabled` (both on, both also
+  need `thanks_enabled`; "Slots" and "Rewards" on the banner toggle's own row, so
+  the window keeps its height), `thanks_position`
   (`bottom_center`), `thanks_duration_s` (3.5, clamped 2..8), `thanks_min_bits`
   (0), and a Preview button (`RS.thanks.preview()`, shows a sample banner even
   when the banner is off). The window content scrolls vertically (a
   `ScrollContainer` built in `win_config.gd`) when the boot fit makes the
   window shorter than its rows.
 - Counters (read by tests): `shown`, `credited`, `suppressed` (off or below min
-  Bits), `dropped` (= `queue.dropped`).
-- Headless: covered by `thanks_banner`, `thanks_queue`, `thanks_paid_hooks` and
-  `thanks_settings` (see [TESTING.md](TESTING.md)). By eye: the look of the pop
+  Bits), `throttled` (free credits skipped), `dropped` (= `queue.dropped`).
+- Headless: covered by `thanks_banner`, `thanks_queue`, `thanks_paid_hooks`,
+  `thanks_slots`, `thanks_redemptions`, `thanks_free_throttle` and
+  `thanks_settings` (see [TESTING.md](TESTING.md)); upgrade
+  `thanks_credits_default`, `thanks_credits_saved`, `restart_thanks_credits`. By
+  eye: the look of the pop, the sparkles
   and the text on a real overlay.
 
 ## Group goal bar (RSGoalBar)

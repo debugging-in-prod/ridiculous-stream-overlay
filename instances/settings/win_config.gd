@@ -42,7 +42,7 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ##     channel), Connect with Twitcher, device token, chat notifications, names
 ##     on screen, follow / raid / sub alerts, Effects volume.
 ##   1 Widgets & Banners: slot machine, roulette wheel, viewer thanks banner
-##     (position + Preview, duration, min Bits), group goal bar (position),
+##     (Slots / Rewards, position + Preview, duration, min Bits), group goal bar (position),
 ##     goal unlock effects, goal unlock thanks.
 ##   2 Media & Chat: Discord invite, custom sounds & videos drawer.
 ##   3 Interactions, three sections (RSConfigHeader captions): Power-ups
@@ -1087,8 +1087,12 @@ func refresh_settings_warning() -> void:
 # width must stay well under the tab's content width (about 400 px is the
 # budget the smoke checks hold rows to), or the window would have to be wider
 # (fit_to_content widens it before it is shown rather than clip a row). Hence
-# short texts and at most one setting per row.
+# short texts and at most one setting per row, except the first: the banner's
+# toggle shares its row with its two sub-toggles (Slots, Rewards), so they add no
+# height to the tab.
 var ck_thanks: CheckButton
+var ck_thanks_slots: CheckButton
+var ck_thanks_redemptions: CheckButton
 var opt_thanks_position: OptionButton
 var sp_thanks_duration: SpinBox
 var sp_thanks_min_bits: SpinBox
@@ -1109,9 +1113,26 @@ func _build_thanks_controls() -> void:
 	ck_thanks = CheckButton.new()
 	ck_thanks.name = &"ck_thanks"
 	ck_thanks.text = "Viewer thanks banner"
-	ck_thanks.tooltip_text = "Thanks banner naming the viewer for cheers, power-ups and extension purchases."
+	ck_thanks.tooltip_text = "Thanks banner naming the viewer. Slots and Rewards also need this on."
 	ck_thanks.set_pressed_no_signal(RS.settings.thanks_enabled)
 	ck_thanks.toggled.connect(_on_ck_thanks_toggled)
+	ck_thanks.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ck_thanks_slots = CheckButton.new()
+	ck_thanks_slots.name = &"ck_thanks_slots"
+	ck_thanks_slots.text = "Slots"
+	ck_thanks_slots.tooltip_text = "Also thank viewers for slot machine spins. Quick repeats by the same viewer are skipped."
+	ck_thanks_slots.set_pressed_no_signal(RS.settings.thanks_slots_enabled)
+	ck_thanks_slots.toggled.connect(_on_ck_thanks_slots_toggled)
+	ck_thanks_redemptions = CheckButton.new()
+	ck_thanks_redemptions.name = &"ck_thanks_redemptions"
+	ck_thanks_redemptions.text = "Rewards"
+	ck_thanks_redemptions.tooltip_text = "Also thank viewers for channel-point rewards that do something on the overlay. Quick repeats of a reward by the same viewer are skipped."
+	ck_thanks_redemptions.set_pressed_no_signal(RS.settings.thanks_redemptions_enabled)
+	ck_thanks_redemptions.toggled.connect(_on_ck_thanks_redemptions_toggled)
+	var row_toggles := HBoxContainer.new()
+	row_toggles.name = &"hb_thanks_toggles"
+	for ck: CheckButton in [ck_thanks, ck_thanks_slots, ck_thanks_redemptions]:
+		row_toggles.add_child(ck)
 
 	var row_pos := HBoxContainer.new()
 	row_pos.name = &"hb_thanks_position"
@@ -1159,7 +1180,7 @@ func _build_thanks_controls() -> void:
 	row_bits.add_child(_thanks_caption("Min Bits for cheers"))
 	row_bits.add_child(sp_thanks_min_bits)
 
-	for n: Control in [ck_thanks, row_pos, row_dur, row_bits]:
+	for n: Control in [row_toggles, row_pos, row_dur, row_bits]:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
@@ -1333,6 +1354,16 @@ func _thanks_caption(text: String) -> Label:
 
 func _on_ck_thanks_toggled(toggled_on: bool) -> void:
 	RS.settings.thanks_enabled = toggled_on
+	RS.mark_settings_dirty()
+
+
+func _on_ck_thanks_slots_toggled(toggled_on: bool) -> void:
+	RS.settings.thanks_slots_enabled = toggled_on
+	RS.mark_settings_dirty()
+
+
+func _on_ck_thanks_redemptions_toggled(toggled_on: bool) -> void:
+	RS.settings.thanks_redemptions_enabled = toggled_on
 	RS.mark_settings_dirty()
 
 

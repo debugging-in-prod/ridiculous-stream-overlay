@@ -389,6 +389,10 @@ func _slots_start(data: Dictionary) -> void:
 	var who := slots_clean_text(str(data["user_name"]))
 	if who.is_empty():
 		who = slots_clean_text(str(data["user_login"]))
+	# Viewer credit when the spin starts on screen (as for paid effects), so a
+	# hidden, stale, duplicate or replaced spin gets none. Doesn't say who won.
+	if RS.thanks:
+		RS.thanks.credit(RSThanks.KIND_SLOTS, who)
 	if who.is_empty():
 		who = "Someone"
 	var unit := slots_clean_text(str(data["unit_name"]))
