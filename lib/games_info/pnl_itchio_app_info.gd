@@ -39,7 +39,7 @@ const ITCHIO_APP_URLS: Dictionary[ItchIOGames, String] = {
 
 const IMG_VALID_FORMATS = ["png", "jpeg", "jpg", "bmp", "webp", "svg"]
 
-static var _log: TwitchLogger = TwitchLogger.new(&"PnlSteamAppInfo")
+static var _log: RSLog = RSLog.new(&"PnlSteamAppInfo")
 var data: ItchIOAppData:
 	set(val):
 		data = val

@@ -88,7 +88,7 @@ var video_frame_poll_frames: int = VIDEO_FRAME_POLL_FRAMES
 ## headless test fake "no frame" or "a 64x48 frame").
 var video_texture_probe: Callable = Callable()
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSCustomMediaPlayer")
+static var _log: RSLog = RSLog.new(&"RSCustomMediaPlayer")
 
 
 func _ready() -> void:

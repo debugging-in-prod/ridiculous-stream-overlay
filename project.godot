@@ -47,7 +47,7 @@ display_server/driver.linuxbsd="wayland"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/kanban_tasks/plugin.cfg", "res://addons/script-ide/plugin.cfg", "res://addons/twitcher/plugin.cfg")
+enabled=PackedStringArray("res://addons/kanban_tasks/plugin.cfg", "res://addons/script-ide/plugin.cfg")
 
 [file_customization]
 
@@ -76,14 +76,10 @@ renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 viewport/transparent_background=true
 
-[twitcher]
+[ridiculous_stream]
 
-editor/show_setup_on_startup=false
-editor/project_preset=&"Overlay"
-editor/load_current_twitch_user=false
-logs/TwitchAPI="info"
-logs/RSTwitcher="debug"
 logs/RSNivekRelay="info"
+logs/RSTwitchApi="info"
 logs/RSDisplay="info"
 logs/RSDiagnostics="info"
 logs/RSMousePass="info"
@@ -91,6 +87,3 @@ logs/RSSfx="info"
 logs/RSCustom="info"
 logs/RSEventAlerts="info"
 logs/NoOBSWS="info"
-logs/TwitchEventsub="info"
-logs/TwitchChat="info"
-logs/TwitchService="info"

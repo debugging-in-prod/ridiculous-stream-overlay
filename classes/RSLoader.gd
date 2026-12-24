@@ -4,7 +4,7 @@ class_name RSLoader
 const _IMG_SUPPORTED_EXT := ["png", "jpeg", "jpg", "bmp", "webp", "svg"]
 
 var HOST_PARSER = RegEx.create_from_string("(https://.*?)/")
-static var _log: TwitchLogger = TwitchLogger.new(&"RSLoader")
+static var _log: RSLog = RSLog.new(&"RSLoader")
 
 var texture_cache: Dictionary[String, Texture2D] = {}
 var audio_cache: Dictionary[String, AudioStream] = {}
@@ -381,19 +381,12 @@ func load_texture_from_url(url: String, use_cached := true) -> ImageTexture:
 	if not _IMG_SUPPORTED_EXT.has(file_type):
 		return null
 	
-	var request_info: BufferedHTTPClient.RequestData = RS.buffered_http_client.request(
-		url,
-		HTTPClient.METHOD_GET,
-		{},
-		""
-	)
-	var response_info: BufferedHTTPClient.ResponseData = await RS.buffered_http_client.wait_for_request(request_info)
-	
-	if response_info.result != HTTPRequest.Result.RESULT_SUCCESS:
-		_log.e("  Request failed! (%s) | Result code: %d | Response code: %d" % [url, response_info.result, response_info.response_code])
+	var response: RSHttpClient.Response = await RS.http.request(url)
+	if response.result != HTTPRequest.RESULT_SUCCESS:
+		_log.e("  Request failed! (%s) | Result code: %d | Response code: %d" % [url, response.result, response.code])
 		return null
 	
-	var image_buffer: PackedByteArray = response_info.response_data
+	var image_buffer: PackedByteArray = response.body
 	var tex_image := Image.new()
 	match file_type:
 		"png": tex_image.load_png_from_buffer(image_buffer)

@@ -4,7 +4,7 @@ class_name RSEventAlerts
 ## Modules by RSMain.start_everything (RS.event_alerts). RSCustom keeps
 ## forwarders (RS.custom.show_event_alert, RSCustom.EVENT_ALERT_*, ...).
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSEventAlerts")
+static var _log: RSLog = RSLog.new(&"RSEventAlerts")
 
 # Follow / raid / sub alert (see show_event_alert): a text banner at the top of
 # the screen plus the discord notification sound. Independent of the "Names on

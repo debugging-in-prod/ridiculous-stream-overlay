@@ -20,7 +20,7 @@ class_name RSMousePass
 ##   compositor routes clicks to the UI and passes everything else through, and
 ##   pointer events over the UI arrive normally.
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSMousePass")
+static var _log: RSLog = RSLog.new(&"RSMousePass")
 
 var supported := false
 

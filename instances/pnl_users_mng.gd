@@ -23,7 +23,7 @@ func set_tab_names():
 		%tabs.set_tab_title(pnl.get_index(), tab_title)
 
 
-func populate_fields(_user: RSUser, _live_data: TwitchStream):
+func populate_fields(_user: RSUser, _live_data: RSTwitchStream):
 	user = _user
 	%pnl_rs_twitch_user_info.user = _user
 	

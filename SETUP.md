@@ -7,10 +7,9 @@ tests, [docs/TESTING.md](docs/TESTING.md).
 
 The only setup a streamer has to do by hand is:
 
-1. the first **Twitch sign-in** (plus, until the relay can cover it, a Twitch
-   application's client ID and secret), and
-2. the **peanutbudder device token** for the nivek relay (Bits, Power-ups, chat commands,
-   Twitch Extension, slots and roulette).
+1. the **Twitch sign-in** at peanutbudderbot.com, and
+2. the **device token** from there, given to the overlay. It carries all
+   Twitch events, chat commands and calls to Twitch.
 
 Everything else has a default.
 
@@ -19,14 +18,12 @@ Everything else has a default.
 - **The streamer signs in to Twitch and accepts any consent screen in their
   own browser.** An agent never does that step and never asks for the result.
 - **Tokens and secrets never go in a repo file or in agent chat.** That
-  covers the device token, the Twitch client secret, OAuth tokens and
-  `settings.tres`. Don't ask the streamer to paste them to you, don't
-  `cat`/print `settings.tres`, `auth.conf` or `nivek_relay.env`, and don't
+  covers the device token and `settings.tres`. Don't ask the streamer to paste them to you, don't
+  `cat`/print `settings.tres` or `nivek_relay.env`, and don't
   commit them. The streamer types them into the config window (or sets the
   env var) themselves.
 - To check the state of an install, run the [self-check](#5-self-check). It
   prints only PASS / FAIL / SKIP and the source of a value, never the value.
-- Never touch `rs_main.tscn`'s baked Twitch credentials; they are not used.
 
 ## 1. Install Godot 4.6.1 (agent or streamer)
 
@@ -73,43 +70,19 @@ writes the gitignored `.godot/` folder. If you skip it, the app's first
 autoload (`RSBoot`) runs it and restarts once on an editor build, or stops
 with the command to run.
 
-## 3. Twitch (streamer)
+## 3. Twitch sign-in (streamer)
 
-1. At <https://dev.twitch.tv/console> create an application (or use yours)
-   and add exactly `http://localhost:18297` as an **OAuth Redirect URL**. The
-   config window shows this URL read-only too.
-2. Start the overlay: `"$GODOT" --path .` (Windows:
-   `Godot_v4.6.1-stable_win64.exe --path C:\path\to\ridiculous-stream-overlay`).
-   Only the config window appears; nothing connects yet.
-3. Open **+ Twitch app credentials** (right above **Connect with Twitcher**),
-   type the client ID and secret, press Enter.
-4. Press **Connect with Twitcher** and finish the sign-in and consent in the
-   browser. The button turns green, "Connected!", then reads **Reconnect with
-   Twitcher**. Your broadcaster ID and name are read from this sign-in and
-   saved; nothing else needs typing.
+Sign in with Twitch at <https://peanutbudderbot.com> with the account you
+stream from, and accept the consent screen. If you signed in there a long time
+ago, do it once more: nivek needs the current permissions to post in chat,
+raid, send shoutouts and change the title for you. You don't need a Twitch
+application, a client ID or a secret.
 
-The values go to `settings.tres` in the app's data folder (outside the repo:
-`~/.local/share/godot/app_userdata/Ridiculous Stream/` on Linux,
-`%APPDATA%\Godot\app_userdata\Ridiculous Stream\` on Windows, unless
-`settings.ini` there names another folder). The sign-in is kept in
-`auth.conf` in that same `app_userdata` folder.
+## 4. Device token (streamer)
 
-Good to know:
-- With **auto connect** off (the default), Twitch connects at **Save & Start
-  Overlay** only after a sign-in in this session: press **Reconnect with
-  Twitcher** before Start each time you launch.
-- Changing the client ID clears the saved sign-in (a token belongs to the
-  application that issued it). While the overlay is running the change is
-  saved but applied at the next **Reconnect with Twitcher** or restart, so
-  chat and events stay up until then.
-- No Twitch application at all is fine for a relay-only overlay: with just
-  the device token, Twitch stays off. Chat commands still run, but replies the
-  overlay would post to chat (`!discord`) are not sent.
-
-## 4. Peanutbudder device token (streamer)
-
-Mint a device token on the nivek / peanutbudder dashboard (it is shown once;
-treat it like a password). Put it in **one** of these; the first one set wins:
+Create a device token on the peanutbudderbot.com dashboard (it is shown once;
+treat it like a password; a new one replaces the old one). Put it in **one** of
+these; the first one set wins:
 
 1. The environment variable `NIVEK_DEVICE_TOKEN` in the environment that
    starts Godot. The streamer sets it, e.g. in their shell profile or, on
@@ -118,9 +91,20 @@ treat it like a password). Put it in **one** of these; the first one set wins:
    nivek_relay.env`, then fill in `NIVEK_DEVICE_TOKEN=`). The file is
    gitignored; never commit it. The test scripts refuse to run in a checkout
    that has it.
-3. The **device token** field in the config window (saved in `settings.tres`,
-   outside the repo). Its tooltip shows whether an env var or
-   `nivek_relay.env` overrides it, and the relay state after Start.
+3. The **device token** field in the config window: start the overlay with
+   `"$GODOT" --path .` (Windows:
+   `Godot_v4.6.1-stable_win64.exe --path C:\path\to\ridiculous-stream-overlay`),
+   paste it and press Enter. Only the config window appears; nothing connects
+   yet. The field's tooltip shows whether an env var or `nivek_relay.env`
+   overrides it, and the relay state after Start.
+
+The field is saved in `settings.tres` in the app's data folder (outside the
+repo: `~/.local/share/godot/app_userdata/Ridiculous Stream/` on Linux,
+`%APPDATA%\Godot\app_userdata\Ridiculous Stream\` on Windows, unless
+`settings.ini` there names another folder).
+
+Your channel ID and name are filled in on the first connection; nothing else
+needs typing.
 
 The relay URL defaults to `wss://peanutbudderbot.com/api/overlay/connect`
 (`NIVEK_RELAY_URL` overrides it). There is no OS keychain support yet.
@@ -132,8 +116,8 @@ One command checks the install and prints one line per check:
 ```bash
 tests/self_check.sh                     # uses $GODOT, else godot4/godot on PATH
 tests/self_check.sh --godot /path/to/godot
-tests/self_check.sh --online            # also: relay and Twitch reachable?
-tests/self_check.sh --auth              # also: do the device token and the Twitch sign-in work?
+tests/self_check.sh --online            # also: is the relay reachable?
+tests/self_check.sh --auth              # also: does the device token work?
 ```
 
 ```powershell
@@ -143,19 +127,14 @@ powershell -ExecutionPolicy Bypass -File tests\self_check.ps1 -Auth
 ```
 
 It is offline unless you pass `--online` / `-Online` (reachability only, no
-credentials sent) or `--auth` / `-Auth` (see below), prints no token, secret,
-client ID or broadcaster ID, and writes nothing in your data folder. Exit code
+credentials sent) or `--auth` / `-Auth` (see below), prints no token, and writes nothing in your data folder. Exit code
 0 means nothing failed.
 
 `--auth` / `-Auth` logs in for real and needs Godot: `relay_auth` sends your
 device token to the nivek relay the way the overlay does and passes when the
-relay accepts it; `twitch_token` asks Twitch (`id.twitch.tv/oauth2/validate`)
-whether your saved sign-in is still valid and shows the login, the time left
-and the number of scopes (an expired access token with a saved refresh token is
-a SKIP: normal after a few hours, the overlay refreshes it when it connects;
-an expired one with no refresh token, as an implicit-flow sign-in has, is a
-FAIL).
-The token is never printed, never refreshed, and no chat message is sent.
+relay accepts it. The token is never printed. It can't tell whether nivek's
+Twitch sign-in is still valid; if it isn't, the overlay says so in its log and
+in the device token field's tooltip.
 **Close the overlay first**: the relay keeps one connection per streamer, so
 the check disconnects a running overlay. It reconnects on its own and gets the
 missed events replayed, but a replayed channel-point redeem or Turn Stream Off
@@ -171,21 +150,15 @@ PASS godot_version 4.6.1.stable.official.<build>
 PASS class_cache up to date (classes=...)
 PASS data_dir /home/you/.local/share/godot/app_userdata/Ridiculous Stream (settings.tres found)
 PASS device_token set (source: env NIVEK_DEVICE_TOKEN)
-PASS twitch_app client ID and secret set; redirect URL is the default http://localhost:18297
-PASS twitch_ready is_twitcher_setup: application and broadcaster set
-PASS twitch_sign_in a saved Twitch sign-in exists (auth.conf)
 SKIP relay_reachable (offline; pass --online)
-SKIP twitch_reachable (offline; pass --online)
 SKIP relay_auth (opt-in; pass --auth)
-SKIP twitch_token (opt-in; pass --auth)
-self_check: PASS (8 passed, 4 skipped)
+self_check: PASS (5 passed, 2 skipped)
 ```
 
-With `--auth` the last two lines read like:
+With `--auth` the `relay_auth` line reads like:
 
 ```
 PASS relay_auth peanutbudderbot.com accepted the device token (ready; 0 replayed event(s) ignored; follows from the relay)
-PASS twitch_token Twitch accepted the saved sign-in (login yourchannel, expires in 3h 41m, 12 scope(s))
 ```
 
 What a FAIL means:
@@ -194,12 +167,9 @@ What a FAIL means:
 |---|---|
 | `godot_binary` / `godot_version` | Install Godot 4.6.1 (step 1) and pass `--godot` or set `GODOT`. |
 | `class_cache` | Run the import command it prints (step 2). |
-| `device_token` | Step 4. (SKIP instead of FAIL when Twitch is set up: the relay is optional then.) |
-| `twitch_app` | Step 3.3: client ID and secret. (SKIP for a relay-only install.) |
-| `twitch_ready`, `twitch_sign_in` | Step 3.4: **Connect with Twitcher** once. |
-| `relay_reachable`, `twitch_reachable` | Network, DNS or firewall. These only test that the hosts answer; no token is sent. |
-| `relay_auth` (`--auth`) | "rejected": the device token is wrong or revoked; pair again and set the new token (step 4). "no device token": step 4. "could not connect" / "no answer": network, or a wrong `NIVEK_RELAY_URL`. |
-| `twitch_token` (`--auth`) | 401 "revoked or invalid", 401 "expired and there is no refresh token", "can't be decrypted" or "different Twitch application": press **Reconnect with Twitcher** (step 3.4). (An expired access token with a saved refresh token is not a FAIL: it prints `SKIP twitch_token saved access token expired; ...`, which is normal after a few hours; the overlay refreshes it when it connects.) |
+| `device_token` | Step 4. |
+| `relay_reachable` | Network, DNS or firewall. This only tests that the host answers; no token is sent. |
+| `relay_auth` (`--auth`) | "rejected": the device token is wrong or revoked; create a new one and set it (step 4). "no device token": step 4. "could not connect" / "no answer": network, or a wrong `NIVEK_RELAY_URL`. |
 
 All options and the exact rules: [docs/TESTING.md → Setup
 self-check](docs/TESTING.md#setup-self-check).
@@ -227,13 +197,11 @@ folders, never the streamer's settings.
 - `tests/self_check.sh` (or `.ps1`) ends with `self_check: PASS`.
 - Launching logs one `RSBOOT ok ...` line and the `RIDICULOUS STREAM STARTED`
   banner, and only the config window is on screen.
-- **Connect with Twitcher** turns green "Connected!" and then reads
-  **Reconnect with Twitcher**.
 - **Save & Start Overlay** closes the config window and shows the transparent
   overlay with the floating menu. The log then shows
   `nivek relay starting -> ...` and `nivek relay caught up (ready) at seq N`;
   reopened from the floating menu, the device token tooltip reads "Relay
-  connected.", and with Twitch set up the log shows `Connected to Twitch!`.
+  connected." and **Channel** shows your channel's name.
 - A test redeem, cheer or extension purchase plays its effect once (events
   that arrived before Start are replayed once after it).
 

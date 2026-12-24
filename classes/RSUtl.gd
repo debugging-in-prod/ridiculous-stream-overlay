@@ -42,7 +42,7 @@ const TYPE_NAMES := {
 	TYPE_PACKED_VECTOR4_ARRAY: "PackedVector4Array",
 }
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSUtl")
+static var _log: RSLog = RSLog.new(&"RSUtl")
 
 static func _static_init() -> void:
 	_log.enabled = true

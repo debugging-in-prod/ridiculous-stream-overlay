@@ -1,15 +1,10 @@
 extends Window
 class_name RSWinConfig
 
-## The channel whose chat and events the overlay connects to
-## (RS.settings.broadcaster_name, filled in from the first sign-in). Lives in
-## the Twitch app credentials drawer on the Start tab (row "Channel"; moved
-## there from the top of the old single page by _build_twitch_credentials_controls).
+## The channel the overlay runs for (RS.settings.broadcaster_name, filled in from
+## nivek on the first connection). Read-only, in the "Channel" row under the
+## device token on the Start tab.
 @onready var lb_twitch_login: Label = %lb_twitch_login
-## "Connect with Twitcher", or "Reconnect with Twitcher" once a sign-in is saved
-## (refresh_twitch_button). The connect result shows briefly as the button's own
-## text ("Connected!" green / "Connect failed: ..." red, show_twitch_result).
-@onready var btn_connect_twitch: Button = %btn_connect_twitch
 ## Its status (env/file override, no token, relay state) is the tooltip
 ## (refresh_relay_status); there is no status label under it.
 @onready var ln_device_token: LineEdit = %ln_device_token
@@ -39,9 +34,8 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ## The window is five tabs (TabContainer `tabs`) above the pinned primary
 ## button. Each tab page is a ScrollContainer (vertical AUTO, horizontal
 ## DISABLED) around its own VBoxContainer:
-##   0 Start: Twitch app credentials drawer (client ID, secret, redirect URL,
-##     channel), Connect with Twitcher, device token, chat notifications, names
-##     on screen, follow / raid / sub alerts, Effects volume.
+##   0 Start: device token, channel, chat notifications, names on screen,
+##     follow / raid / sub alerts, Effects volume.
 ##   1 Widgets & Banners: slot machine (with its Sound toggle and volume in the
 ##     same row), roulette wheel, viewer thanks banner (Slots / Rewards,
 ##     position + Preview, duration, min Bits), group goal bar (position),
@@ -89,8 +83,9 @@ const TAB_MEDIA := 2
 const TAB_INTERACTIONS := 3
 const TAB_ADVANCED := 4
 const TAB_TITLES: Array[String] = ["Start", "Widgets & Banners", "Media & Chat", "Interactions", "Advanced"]
-## Target window height (about half the old single page, ~1094 px).
-const CONFIG_WINDOW_HEIGHT := 560
+## Window height: what the tallest tab needs with every drawer collapsed. Kept as
+## a constant so the window stays 728 x 573 whatever a shorter tab holds.
+const CONFIG_WINDOW_HEIGHT := 573
 ## Upper bound the smoke check config_tabs holds the measured height to: if the
 ## tallest tab ever needs more than this, the layout has outgrown the tabbed
 ## design and a tab needs splitting.
@@ -306,9 +301,7 @@ func _init() -> void:
 	# window while it is on screen at launch: a script resize of the shown native
 	# window left a see-through strip between the title bar and the panel on
 	# Wayland (regression from the late height fit, absent at 44d70fa, where the
-	# window kept the size it was mapped with). No exceptions: the Twitch connect
-	# result shows inside the fixed-width button (show_twitch_result), so nothing
-	# ever needs a new window size.
+	# window kept the size it was mapped with). No exceptions.
 	visible = false
 
 
@@ -324,9 +317,6 @@ func _ready() -> void:
 	_base_min_size = min_size
 	_wrap_in_scroll()
 	_setup_tabs()
-	# Closing or hiding the window (X, Save & Start, Save & Return) drops the
-	# Twitch connect result and its fade: the button reads its normal label.
-	visibility_changed.connect(_on_visibility_changed_twitch_result)
 
 
 func _wrap_in_scroll() -> void:
@@ -375,9 +365,6 @@ func start() -> void:
 	ck_kevin_channel_extras.set_pressed_no_signal(RS.settings.kevin_channel_extras)
 	# Sized to all of this by fit_to_content(), before the window is first shown.
 	# Each builder puts its rows in its own tab (see the Tabs region).
-	_setup_twitch_button()
-	# Start tab, right above Connect with Twitcher.
-	_build_twitch_credentials_controls()
 	_build_settings_warning()
 	# Widgets & Banners tab, in the slot machine toggle's row.
 	_build_slots_sound_controls()
@@ -402,30 +389,22 @@ func start() -> void:
 	if RS.nivek_relay:
 		RS.nivek_relay.status_changed.connect(refresh_relay_status)
 	refresh_relay_status()
-	# Reflect the Twitch connection: which login's chat we'll subscribe to
-	# (RS.settings.broadcaster_name -- see RSTwitcher.apply_chat_identity) and,
-	# in the button text, whether a sign-in is saved. connected_to_twitch /
-	# connect_failed also fire for the connect at Start (auto_connect or a saved
-	# sign-in); the button shows their result only while this window is open.
-	RS.twitcher.connected_to_twitch.connect(_on_twitch_connected)
-	RS.twitcher.connect_failed.connect(_on_twitch_connect_failed)
+	RS.twitch_api.problem_changed.connect(refresh_relay_status)
 	refresh_twitch_identity()
-	refresh_twitch_button()
 	refresh_for_mode()
 
 
 #region Primary button / close
-## Primary button text for the current mode, plus the Twitch button and the
-## device token tooltip (which read differently before and after Start).
+## Primary button text for the current mode, plus the device token tooltip
+## (which reads differently before and after Start).
 ## RSMain.enter_config_mode calls it.
 func refresh_for_mode() -> void:
 	if not is_node_ready():
 		return
 	refresh_relay_status()
-	refresh_twitch_button()
+	refresh_twitch_identity()
 	load_obs_fields()
 	load_obs_name_fields()
-	load_twitch_credential_fields()
 	refresh_diagnostics_controls()
 	if ck_custom_media_agree != null:
 		ck_custom_media_agree.set_pressed_no_signal(RS.settings.custom_media_copyright_agreed)
@@ -433,7 +412,7 @@ func refresh_for_mode() -> void:
 		refresh_custom_media_list()
 	btn_primary.text = PRIMARY_RETURN_TEXT if RS.overlay_active else PRIMARY_START_TEXT
 	btn_primary.tooltip_text = "Saves the settings and returns to the running overlay." if RS.overlay_active \
-		else "Saves the settings, closes this window and starts the overlay (Twitch, the relay and every effect)."
+		else "Saves the settings, closes this window and starts the overlay (the nivek relay and every effect)."
 
 
 func _on_btn_primary_pressed() -> void:
@@ -447,9 +426,6 @@ func _on_btn_primary_pressed() -> void:
 func save_and_start() -> void:
 	# Written by the save below (one save for all of these fields).
 	_take_discord_url()
-	# New Twitch app credentials apply at the next sign-in/connect
-	# (RSTwitcher.apply_credentials); nothing reconnects here.
-	_take_twitch_credentials()
 	var obs_changed: bool = _take_obs_fields()
 	# OBS names are read when an action runs: nothing to reconnect.
 	_take_obs_name_fields()
@@ -458,10 +434,7 @@ func save_and_start() -> void:
 		apply_device_token()
 	else:
 		RS.save_settings()
-	# Hiding the window drops a Twitch connect result that is still fading
-	# (_on_visibility_changed_twitch_result). The call after is a no-op safety net.
 	RS.enter_overlay_mode()
-	clear_twitch_result()
 	# "Save & Return" with new OBS settings: reconnect with them (only while a
 	# Turn Stream Off toggle is on). The first Start connects in
 	# RSMain._start_sources.
@@ -477,7 +450,6 @@ func discard_unsaved() -> void:
 	ln_discord_url.text = RS.settings.discord_url
 	load_obs_fields()
 	load_obs_name_fields()
-	load_twitch_credential_fields()
 	if ln_custom_media_name != null:
 		ln_custom_media_name.text = ""
 #endregion
@@ -491,266 +463,18 @@ func toggle() -> void:
 		popup_centered()
 
 
-#region Twitch connection
-const TWITCH_CONNECT_TEXT := "Connect with Twitcher"
-const TWITCH_RECONNECT_TEXT := "Reconnect with Twitcher"
-const TWITCH_RESULT_OK_TEXT := "Connected!"
-const TWITCH_RESULT_ERROR_PREFIX := "Connect failed: "
-## The connect result is the button's own text, in green (success) or red
-## (failure); its font colour fades from that into the button's normal font
-## colour over this long, then the button reads its normal label again.
-const TWITCH_RESULT_FADE_S := 3.0
-## The theme has no success/error colours; a readable green and red on the
-## button (same kind of fixed tint as lb_settings_warning).
-const TWITCH_RESULT_OK_COLOR := Color(0.45, 0.88, 0.5)
-const TWITCH_RESULT_ERROR_COLOR := Color(1.0, 0.47, 0.42)
-## The button font colours the result tints: every state but disabled, so the
-## result reads the same under hover, press and focus, and the disabled look
-## (while a connect runs) stays the theme's. Removed again when the result ends.
-const TWITCH_RESULT_COLOR_NAMES: Array[StringName] = [&"font_color", &"font_hover_color",
-	&"font_pressed_color", &"font_hover_pressed_color", &"font_focus_color"]
-
-## The result the button shows now ("" while it shows its normal label).
-var twitch_result_text: String = ""
-var twitch_result_ok := false
-## The result's fade (null when no result is showing).
-var twitch_result_tween: Tween
-## How far the fade is: 0 = the full green/red, 1 = the theme's colours.
-var twitch_result_fade: float = 1.0
-var _twitch_result_from := Color.WHITE
-## StringName -> Color: the theme's own colour for each of
-## TWITCH_RESULT_COLOR_NAMES, read before the result tinted them.
-var _twitch_result_to: Dictionary = {}
-var _twitch_connecting := false
-
-
-func _on_btn_connect_twitch_pressed() -> void:
-	if _twitch_connecting:
-		return
-	_twitch_connecting = true
-	clear_twitch_result()
-	# Credentials typed into the drawer are what this sign-in uses: commit them
-	# first (saved only when one changed).
-	if _take_twitch_credentials():
-		RS.save_settings()
-	btn_connect_twitch.disabled = true
-	var ok: bool = false
-	if RS.overlay_active:
-		# connect_to_twitch() applies the chat identity, runs the OAuth setup, and
-		# (via the fix in RSTwitcher) subscribes to channel.chat.message for the
-		# chat notifications and summary. It is idempotent enough to re-run from this button.
-		ok = await RS.twitcher.connect_to_twitch()
-	else:
-		# Before the overlay is started: sign in only. EventSub and chat start
-		# with the overlay (RSTwitcher.start, which then connects).
-		ok = await RS.twitcher.authorize()
-	_twitch_connecting = false
-	btn_connect_twitch.disabled = false
-	refresh_twitch_identity()
-	if ok:
-		show_twitch_result(TWITCH_RESULT_OK_TEXT, true)
-	else:
-		show_twitch_result(twitch_error_text(RS.twitcher.last_connect_error), false)
-
-
-## "Connect failed: <reason>", one short line (the reason comes from
-## RSTwitcher and never holds a token or secret). The button cuts what doesn't
-## fit with an ellipsis; the full text is in its tooltip while it shows.
-static func twitch_error_text(reason: String) -> String:
-	var r := reason.strip_edges()
-	if r.is_empty():
-		r = "unknown error"
-	return TWITCH_RESULT_ERROR_PREFIX + r.left(60)
-
-
-## Connect at Start or from elsewhere while this window is open: same result
-## as the button's. The button's own attempt shows its result itself.
-func _on_twitch_connected() -> void:
-	refresh_twitch_button()
-	if not _twitch_connecting:
-		show_twitch_result(TWITCH_RESULT_OK_TEXT, true)
-
-
-func _on_twitch_connect_failed(reason: String) -> void:
-	refresh_twitch_button()
-	if not _twitch_connecting:
-		show_twitch_result(twitch_error_text(reason), false)
-
-
-## The button's normal label: "Reconnect with Twitcher" once a sign-in is saved
-## (user://auth.conf) or was made this session, "Connect with Twitcher"
-## otherwise (RSTwitcher.has_saved_sign_in).
-func twitch_button_label() -> String:
-	return TWITCH_RECONNECT_TEXT if RS.twitcher.has_saved_sign_in() else TWITCH_CONNECT_TEXT
-
-
-## The button text: the connect result while one shows, else the normal label.
-## The tooltip says what the button does now (and holds the full error text
-## while an error shows, since the button may cut it).
-func refresh_twitch_button() -> void:
-	# Also called when the window hides (clear_twitch_result), which can happen
-	# while the app shuts down and RS.twitcher is already gone.
-	if not is_node_ready() or not is_instance_valid(RS.twitcher):
-		return
-	var showing: bool = is_twitch_result_showing()
-	btn_connect_twitch.text = twitch_result_text if showing else twitch_button_label()
-	var tip: String = "Reconnects Twitch chat and events." if RS.overlay_active \
-		else "Signs in to Twitch. Chat and events connect when the overlay starts."
-	# The signed-in channel, so it shows on hover without opening the drawer.
-	var channel: String = twitch_channel_tooltip_line()
-	if not channel.is_empty():
-		tip += "\n" + channel
-	if RS.twitcher.sign_in_reset_pending:
-		tip += "\nThe Twitch application changed: this signs in again with the new one."
-	if RS.twitcher.sign_in_reset_marker_failed:
-		tip += "\nThe note that clears the old sign-in at restart could not be saved yet; it is retried at the next save."
-	if showing and not twitch_result_ok:
-		tip = twitch_result_text + "\n" + tip
-	btn_connect_twitch.tooltip_text = tip
-
-
-## "Channel: <login>" for the Connect button's tooltip: the channel whose chat
-## and events the overlay connects to (RS.settings.broadcaster_name, filled in
-## by the first sign-in, also shown in the credentials drawer's "Channel" row).
-## Empty while no channel is known.
-func twitch_channel_tooltip_line() -> String:
-	var login: String = RS.settings.broadcaster_name.strip_edges() if RS.settings != null else ""
-	return "" if login.is_empty() else "Channel: " + login
-
-
-func is_twitch_result_showing() -> bool:
-	return not twitch_result_text.is_empty()
-
-
-## Makes the button's size independent of its text, so no label or result can
-## move anything: one line, text that doesn't fit is cut with an ellipsis
-## (clip_text / text_overrun_behavior also take the text out of the button's
-## minimum width), and a fixed minimum width that fits the longest normal label
-## (twitch_button_min_width). Its height is one font line plus the style
-## padding, the same for every text. Called from start(), before
-## fit_to_content() measures the window.
-func _setup_twitch_button() -> void:
-	var b := btn_connect_twitch
-	b.autowrap_mode = TextServer.AUTOWRAP_OFF
-	b.clip_text = true
-	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	b.custom_minimum_size.x = twitch_button_min_width()
-
-
-## Width that shows "Connect with Twitcher", "Reconnect with Twitcher" and
-## "Connected!" uncut: the widest of them in the button's font plus the widest
-## style padding, rounded up (+2 px of slack for font rounding).
-func twitch_button_min_width() -> int:
-	var b := btn_connect_twitch
-	var font: Font = b.get_theme_font(&"font")
-	var font_size: int = b.get_theme_font_size(&"font_size")
-	var text_w: float = 0.0
-	for t: String in [TWITCH_CONNECT_TEXT, TWITCH_RECONNECT_TEXT, TWITCH_RESULT_OK_TEXT]:
-		text_w = maxf(text_w, font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
-	var pad: float = 0.0
-	for sb: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed", &"disabled", &"focus"]:
-		if b.has_theme_stylebox(sb):
-			pad = maxf(pad, b.get_theme_stylebox(sb).get_minimum_size().x)
-	return ceili(text_w + pad) + 2
-
-
-## Shows `text` as the button's own text, green when `ok`, red otherwise, then
-## fades its font colour into the button's normal font colour over
-## TWITCH_RESULT_FADE_S, then the button reads its normal label again
-## (_on_twitch_result_faded). Only the text and font colours change: the
-## button's size doesn't depend on its text (_setup_twitch_button), so nothing
-## moves and the window is never resized. Not shown while this window is hidden.
-## A result replacing one that is showing restarts the fade.
-func show_twitch_result(text: String, ok: bool) -> void:
-	clear_twitch_result()
-	if not visible or not is_node_ready():
-		return
-	var b := btn_connect_twitch
-	# No overrides now (clear_twitch_result), so these are the theme's colours.
-	_twitch_result_to.clear()
-	for n: StringName in TWITCH_RESULT_COLOR_NAMES:
-		_twitch_result_to[n] = b.get_theme_color(n)
-	_twitch_result_from = TWITCH_RESULT_OK_COLOR if ok else TWITCH_RESULT_ERROR_COLOR
-	twitch_result_text = text
-	twitch_result_ok = ok
-	set_twitch_result_fade(0.0)
-	refresh_twitch_button()
-	twitch_result_tween = b.create_tween()
-	twitch_result_tween.tween_method(set_twitch_result_fade, 0.0, 1.0, TWITCH_RESULT_FADE_S)
-	twitch_result_tween.tween_callback(_on_twitch_result_faded)
-
-
-## Tints the button's font colours `t` of the way from the result colour (0) to
-## the theme's (1). One bulk override, so the button gets one theme change.
-func set_twitch_result_fade(t: float) -> void:
-	twitch_result_fade = clampf(t, 0.0, 1.0)
-	if _twitch_result_to.is_empty():
-		return
-	var b := btn_connect_twitch
-	b.begin_bulk_theme_override()
-	for n: StringName in TWITCH_RESULT_COLOR_NAMES:
-		b.add_theme_color_override(n, _twitch_result_from.lerp(_twitch_result_to[n], twitch_result_fade))
-	b.end_bulk_theme_override()
-
-
-## The current colour of the button text (its font_color now).
-func twitch_result_color() -> Color:
-	return btn_connect_twitch.get_theme_color(&"font_color")
-
-
-## End of the fade (the colours are the theme's by now): back to the normal
-## label. The finishing tween is let go, not killed from inside its callback.
-func _on_twitch_result_faded() -> void:
-	twitch_result_tween = null
-	_end_twitch_result()
-
-
-## Drops the result at once (its fade stopped, the normal label and the
-## theme's colours back). Hiding the window does this.
-func clear_twitch_result() -> void:
-	if twitch_result_tween != null and twitch_result_tween.is_valid():
-		twitch_result_tween.kill()
-	twitch_result_tween = null
-	_end_twitch_result()
-
-
-func _end_twitch_result() -> void:
-	twitch_result_text = ""
-	twitch_result_ok = false
-	twitch_result_fade = 1.0
-	_twitch_result_to.clear()
-	if not is_node_ready():
-		return
-	var b := btn_connect_twitch
-	b.begin_bulk_theme_override()
-	for n: StringName in TWITCH_RESULT_COLOR_NAMES:
-		b.remove_theme_color_override(n)
-	b.end_bulk_theme_override()
-	refresh_twitch_button()
-
-
-func _on_visibility_changed_twitch_result() -> void:
-	if not visible:
-		clear_twitch_result()
-
-
+#region Channel
 ## The "Channel" row's text before any channel is known.
-const TWITCH_NO_CHANNEL_TEXT := "(none yet: set by your first sign-in)"
+const TWITCH_NO_CHANNEL_TEXT := "(filled in when nivek connects)"
 
 
-## Shows the Twitch login whose chat will be connected -- the broadcaster the
-## overlay subscribes to (RS.settings.broadcaster_name) -- in the "Channel" row
-## of the Twitch app credentials drawer.
+## Shows the channel the overlay runs for (RS.settings.broadcaster_name).
 func refresh_twitch_identity() -> void:
 	if not is_node_ready():
 		return
 	var login: String = RS.settings.broadcaster_name
 	lb_twitch_login.text = TWITCH_NO_CHANNEL_TEXT if login.is_empty() else login
-	lb_twitch_login.tooltip_text = "The Twitch channel whose chat and events the overlay connects to. Filled in from your first sign-in; to change it, edit broadcaster_id / broadcaster_name in settings.tres."
-	# The Connect button's tooltip names the channel too.
-	refresh_twitch_button()
-
-
+	lb_twitch_login.tooltip_text = "The Twitch channel of the nivek account this overlay is paired with. Filled in on the first connection; to change it, edit broadcaster_id / broadcaster_name in settings.tres."
 #endregion
 
 
@@ -760,23 +484,18 @@ func _on_ln_device_token_text_submitted(_new_text: String) -> void:
 
 
 ## Saves the token; once the overlay is running, also reconnects the relay with
-## it and re-points the cheer and redemption consumers (enabling the relay
-## changes what RSMain.cheer_source() / redemption_source() return; follows
-## need no rebind: RSMain routes them per event, and the restarted relay owns
-## them only after its next ready frame). Before
-## Start the relay is not running: it
-## starts with the overlay and picks the saved token up then.
+## it. Before Start the relay is not running: it starts with the overlay and
+## picks the saved token up then.
 func apply_device_token() -> void:
 	RS.settings.nivek_device_token = ln_device_token.text.strip_edges()
 	# Written now rather than on the save-on-quit path: a token the user has just
 	# pasted should survive a crash, and it is the one setting they cannot retype
 	# from memory.
 	RS.save_settings()
+	RS.twitch_api.reset()
 	if RS.overlay_active:
 		if RS.nivek_relay:
 			RS.nivek_relay.restart()
-		RS.rebind_cheer_source()
-		RS.rebind_redemption_source()
 	refresh_relay_status()
 	# Pairing (or unpairing) changes whether Send diagnostics can send.
 	refresh_diagnostics_controls()
@@ -790,13 +509,20 @@ func refresh_relay_status() -> void:
 	ln_device_token.tooltip_text = relay_status_text()
 
 
+## Where the token comes from or the relay's state, then what the streamer has to
+## fix when nivek refused a call (RSTwitchApi.problem_text).
 func relay_status_text() -> String:
+	var problem: String = RS.twitch_api.problem_text() if is_instance_valid(RS.twitch_api) else ""
+	return _relay_state_text() if problem.is_empty() else "%s\n%s" % [_relay_state_text(), problem]
+
+
+func _relay_state_text() -> String:
 	var relay: RSNivekRelay = RS.nivek_relay
 	if relay == null:
 		return "Relay unavailable."
 	match relay.token_source():
 		"unset":
-			return "No device token set. Bits and overlay commands will not reach this overlay."
+			return "No device token set. No event, chat command or chat message will work without it."
 		"env":
 			return "Using NIVEK_DEVICE_TOKEN from the environment, which overrides this field."
 		"file":
@@ -929,10 +655,6 @@ func _on_ck_roulette_widget_toggled(toggled_on: bool) -> void:
 func _on_ck_kevin_channel_extras_toggled(toggled_on: bool) -> void:
 	RS.settings.kevin_channel_extras = toggled_on
 	RS.mark_settings_dirty()
-	# Kevin's channel-specific chat commands join or leave !help without a
-	# reconnect (a no-op before the Twitch connection listed the commands).
-	if is_instance_valid(RS.custom):
-		RS.custom.sync_kevin_commands()
 
 
 func _on_btn_debug_pressed() -> void:
@@ -2224,277 +1946,10 @@ func interactions_toggles() -> Dictionary:
 #endregion
 
 
-#region Twitch app credentials
-# The Twitch application's client ID and client secret (RSSettings client_id /
-# client_secret, dev.twitch.tv/console), which RSTwitcher.apply_credentials
-# hands to Twitcher at every sign-in/connect. Before this drawer they could only
-# be entered by editing settings.tres by hand.
-# Built in code right above btn_connect_twitch, the first row of the Start tab
-# (the row under that button stays hs_twitch: no note or spacer under it),
-# before fit_to_content() measures the window (start()). Same drawer as the OBS
-# one: collapsed by default and again whenever the window is hidden, it opens
-# inside the Start tab's scroll container, so the window is never resized
-# (smoke checks config_twitch_credentials_drawer, config_tabs and
-# config_shown_once). Its last row, "Channel", is lb_twitch_login (moved here
-# from the scene: the channel the overlay connects to, read-only).
-# Committed like the other fields: Enter in a field, the primary button ("Save &
-# Start Overlay" / "Save & Return"), or "Connect with Twitcher" (the sign-in
-# uses what was typed). X while running drops an unsaved edit; X before Start
-# quits without saving. Changed credentials take effect at the next sign-in or
-# connect; nothing reconnects when they are saved.
-# What a field means on save:
-# - Text: replaces the saved value (trimmed).
-# - Blank: keeps the saved value. A blank field never wipes a credential, so
-#   clearing a field by accident (or the secret field, which is always shown
-#   blank) loses nothing.
-# - "Forget saved": the one way to clear them. It blanks both fields and, on
-#   the next save, clears both saved values (anything typed after it is saved
-#   instead). Discarded by X / reopening like any unsaved edit.
-# The secret field is secret (dots, no copy) and is never filled with the saved
-# secret: it stays blank, its placeholder says whether one is saved. Neither
-# value is ever logged or printed. The credentials baked into rs_main.tscn are
-# never read here.
-# When a save changes the client ID (another application, or "Forget saved")
-# before Start, the old application's saved sign-in is cleared
-# (RSTwitcher.forget_saved_sign_in) and the new credentials are applied in
-# memory at once (RSTwitcher.apply_credentials), before any sign-in: a token
-# can't be used or refreshed with another application. A secret-only change
-# keeps the sign-in.
-# While the overlay runs (RS.overlay_active) a client ID change is saved but
-# not applied: EventSub and chat stay up on the current sign-in, whose token is
-# not wiped, until the next "Reconnect with Twitcher" or restart, which clear
-# it and sign in with the new application (RSTwitcher.defer_sign_in_reset; the
-# client ID tooltip says so). Changing it back cancels that. The restart marker
-# (user://twitch_sign_in_reset.pending) is written or removed only once
-# RS.save_settings() has saved the new ID OK (RSTwitcher.sync_sign_in_reset_marker).
-# The drawer also shows, read-only, the OAuth redirect URL the sign-in uses
-# (RSSettings.TWITCH_REDIRECT_URL_DEFAULT), to register in the Twitch
-# application. No other Twitch value needs typing: the broadcaster is read from
-# the first sign-in (RSTwitcher.ensure_broadcaster_id).
-const TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT := "+ Twitch app credentials & channel"
-const TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT := "- Twitch app credentials & channel"
-const TWITCH_CLIENT_ID_PLACEHOLDER := "Client ID from dev.twitch.tv"
-const TWITCH_CLIENT_ID_KEPT_PLACEHOLDER := "Blank keeps the saved ID"
-const TWITCH_SECRET_PLACEHOLDER := "Client secret from dev.twitch.tv"
-const TWITCH_SECRET_SAVED_PLACEHOLDER := "Saved (hidden). Type to replace"
-const TWITCH_FORGET_PENDING_PLACEHOLDER := "Cleared on save"
-const TWITCH_CLIENT_ID_TOOLTIP := "Your Twitch application's client ID. Blank keeps the saved one. Enter or the primary button saves it.\nWhile the overlay runs, a new ID is saved but chat and events keep the current sign-in until you press \"Reconnect with Twitcher\" or restart; then you sign in again with the new application."
-var btn_twitch_credentials_drawer: Button
-## The drawer body (hidden = collapsed).
-var gc_twitch_credentials: GridContainer
-var ln_twitch_client_id: LineEdit
-var ln_twitch_client_secret: LineEdit
-var btn_twitch_credentials_forget: Button
-## Read-only: the OAuth redirect URL to register in the Twitch application.
-var ln_twitch_redirect_url: LineEdit
-## "Forget saved" was pressed: the next save clears both saved credentials.
-var twitch_credentials_forget_pending := false
-
-
-func _build_twitch_credentials_controls() -> void:
-	if btn_twitch_credentials_drawer != null:
-		return
-	var vb := btn_connect_twitch.get_parent() as Container
-
-	btn_twitch_credentials_drawer = Button.new()
-	btn_twitch_credentials_drawer.name = &"btn_twitch_credentials_drawer"
-	btn_twitch_credentials_drawer.toggle_mode = true
-	btn_twitch_credentials_drawer.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn_twitch_credentials_drawer.clip_text = true
-	btn_twitch_credentials_drawer.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	btn_twitch_credentials_drawer.text = TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
-	btn_twitch_credentials_drawer.tooltip_text = "Shows or hides your Twitch application's client ID and secret (dev.twitch.tv/console > Applications).\nWhile the overlay runs, a new client ID takes effect at the next \"Reconnect with Twitcher\" or restart; the current sign-in keeps chat and events up until then."
-	btn_twitch_credentials_drawer.toggled.connect(_on_btn_twitch_credentials_drawer_toggled)
-
-	gc_twitch_credentials = GridContainer.new()
-	gc_twitch_credentials.name = &"gc_twitch_credentials"
-	gc_twitch_credentials.columns = 2
-	gc_twitch_credentials.add_theme_constant_override(&"h_separation", 8)
-	gc_twitch_credentials.add_theme_constant_override(&"v_separation", 8)
-	gc_twitch_credentials.visible = false
-	_add_drawer_card(gc_twitch_credentials)
-	ln_twitch_client_id = _twitch_credential_field(&"ln_twitch_client_id", TWITCH_CLIENT_ID_TOOLTIP)
-	ln_twitch_client_secret = _twitch_credential_field(&"ln_twitch_client_secret",
-		"Your Twitch application's client secret. Never shown. Blank keeps the saved one. Enter or the primary button saves it.")
-	ln_twitch_client_secret.secret = true
-	ln_twitch_client_secret.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_PASSWORD
-	btn_twitch_credentials_forget = Button.new()
-	btn_twitch_credentials_forget.name = &"btn_twitch_credentials_forget"
-	btn_twitch_credentials_forget.text = "Forget saved"
-	btn_twitch_credentials_forget.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	btn_twitch_credentials_forget.tooltip_text = "Clears the saved client ID and secret when you save (blank fields otherwise keep them)."
-	btn_twitch_credentials_forget.pressed.connect(forget_twitch_credentials)
-	ln_twitch_redirect_url = LineEdit.new()
-	ln_twitch_redirect_url.name = &"ln_twitch_redirect_url"
-	ln_twitch_redirect_url.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ln_twitch_redirect_url.editable = false
-	ln_twitch_redirect_url.selecting_enabled = true
-	ln_twitch_redirect_url.text = twitch_redirect_url()
-	ln_twitch_redirect_url.tooltip_text = "Add this exact URL as an OAuth Redirect URL of your Twitch application (dev.twitch.tv/console). Nothing to type here."
-	gc_twitch_credentials.add_child(_thanks_caption("Client ID"))
-	gc_twitch_credentials.add_child(ln_twitch_client_id)
-	gc_twitch_credentials.add_child(_thanks_caption("Secret"))
-	gc_twitch_credentials.add_child(ln_twitch_client_secret)
-	gc_twitch_credentials.add_child(_thanks_caption("Redirect"))
-	gc_twitch_credentials.add_child(ln_twitch_redirect_url)
-	var lb_channel := _thanks_caption("Channel")
-	lb_channel.name = &"lb_twitch_channel"
-	gc_twitch_credentials.add_child(lb_channel)
-
-	var at: int = btn_connect_twitch.get_index()
-	for n: Control in [btn_twitch_credentials_drawer, gc_twitch_credentials]:
-		vb.add_child(n)
-		vb.move_child(n, at)
-		at += 1
-	# The channel row: the scene's lb_twitch_login, moved in once the grid is
-	# inside the window, so reparent() keeps the scene owner (%lb_twitch_login
-	# stays valid). It leaves vb, so the drawer button becomes the tab's first row.
-	lb_twitch_login.reparent(gc_twitch_credentials, false)
-	lb_twitch_login.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lb_twitch_login.clip_text = true
-	lb_twitch_login.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	lb_twitch_login.mouse_filter = Control.MOUSE_FILTER_PASS
-	gc_twitch_credentials.add_child(Control.new())
-	gc_twitch_credentials.add_child(btn_twitch_credentials_forget)
-	load_twitch_credential_fields()
-	# Collapsed again whenever the window is hidden: closed each time it shows.
-	visibility_changed.connect(_on_visibility_changed_twitch_credentials_drawer)
-
-
-func _twitch_credential_field(node_name: StringName, tooltip: String) -> LineEdit:
-	var ln := LineEdit.new()
-	ln.name = node_name
-	ln.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ln.tooltip_text = tooltip
-	ln.caret_blink = true
-	ln.text_submitted.connect(func(_t: String) -> void: apply_twitch_credentials())
-	return ln
-
-
-## True while the Twitch credentials drawer is open.
-func is_twitch_credentials_drawer_open() -> bool:
-	return gc_twitch_credentials != null and gc_twitch_credentials.visible
-
-
-## Opens or closes the drawer (same as clicking btn_twitch_credentials_drawer).
-func set_twitch_credentials_drawer_open(open: bool) -> void:
-	if btn_twitch_credentials_drawer == null:
-		return
-	if btn_twitch_credentials_drawer.button_pressed != open:
-		btn_twitch_credentials_drawer.button_pressed = open # emits toggled
-	else:
-		_on_btn_twitch_credentials_drawer_toggled(open)
-
-
-func _on_btn_twitch_credentials_drawer_toggled(toggled_on: bool) -> void:
-	gc_twitch_credentials.visible = toggled_on
-	btn_twitch_credentials_drawer.text = TWITCH_CREDENTIALS_DRAWER_OPEN_TEXT if toggled_on \
-		else TWITCH_CREDENTIALS_DRAWER_CLOSED_TEXT
-
-
-func _on_visibility_changed_twitch_credentials_drawer() -> void:
-	if not visible:
-		set_twitch_credentials_drawer_open(false)
-
-
-## Fills the fields from RS.settings: the saved client ID, the secret field
-## blank (never the saved secret), and drops a pending "Forget saved".
-func load_twitch_credential_fields() -> void:
-	if ln_twitch_client_id == null:
-		return
-	twitch_credentials_forget_pending = false
-	ln_twitch_client_id.text = RS.settings.client_id
-	ln_twitch_client_secret.text = ""
-	_refresh_twitch_credential_placeholders()
-	ln_twitch_redirect_url.text = twitch_redirect_url()
-
-
-func _refresh_twitch_credential_placeholders() -> void:
-	if twitch_credentials_forget_pending:
-		ln_twitch_client_id.placeholder_text = TWITCH_FORGET_PENDING_PLACEHOLDER
-		ln_twitch_client_secret.placeholder_text = TWITCH_FORGET_PENDING_PLACEHOLDER
-		return
-	ln_twitch_client_id.placeholder_text = TWITCH_CLIENT_ID_KEPT_PLACEHOLDER \
-		if not RS.settings.client_id.is_empty() else TWITCH_CLIENT_ID_PLACEHOLDER
-	ln_twitch_client_secret.placeholder_text = TWITCH_SECRET_SAVED_PLACEHOLDER \
-		if not RS.settings.client_secret.is_empty() else TWITCH_SECRET_PLACEHOLDER
-
-
-## The OAuth redirect URL the sign-in uses (shown read-only in the drawer).
-func twitch_redirect_url() -> String:
-	if is_instance_valid(RS.twitcher):
-		return RS.twitcher.oauth_redirect_url()
-	return RSSettings.TWITCH_REDIRECT_URL_DEFAULT
-
-
-## True when a client secret is saved (for the UI; the value is never shown).
-func has_saved_twitch_secret() -> bool:
-	return not RS.settings.client_secret.is_empty()
-
-
-## "Forget saved": blanks both fields; the next save clears both saved values.
-func forget_twitch_credentials() -> void:
-	if ln_twitch_client_id == null:
-		return
-	twitch_credentials_forget_pending = true
-	ln_twitch_client_id.text = ""
-	ln_twitch_client_secret.text = ""
-	_refresh_twitch_credential_placeholders()
-
-
-## Enter in a credential field: saves the credentials now. They take effect at
-## the next sign-in or connect.
-func apply_twitch_credentials() -> void:
-	_take_twitch_credentials()
-	RS.save_settings()
-
-
-## Copies the credential fields into RS.settings (no save), by the rules at the
-## top of this region: text replaces (trimmed), blank keeps, a pending "Forget
-## saved" clears first. Afterwards the ID field shows the saved ID and the
-## secret field is blank again. True when a setting changed. Logs no value.
-## A changed client ID clears the old application's saved sign-in, and any
-## change is applied to Twitcher in memory at once (see the top of this region).
-func _take_twitch_credentials() -> bool:
-	if ln_twitch_client_id == null:
-		return false
-	var s: RSSettings = RS.settings
-	var id: String = ln_twitch_client_id.text.strip_edges()
-	var secret: String = ln_twitch_client_secret.text.strip_edges()
-	var new_id: String = s.client_id
-	var new_secret: String = s.client_secret
-	if twitch_credentials_forget_pending:
-		new_id = ""
-		new_secret = ""
-	if not id.is_empty():
-		new_id = id
-	if not secret.is_empty():
-		new_secret = secret
-	var changed: bool = new_id != s.client_id or new_secret != s.client_secret
-	var id_changed: bool = new_id != s.client_id
-	s.client_id = new_id
-	s.client_secret = new_secret
-	load_twitch_credential_fields()
-	if changed and is_instance_valid(RS.twitcher):
-		if RS.overlay_active and (id_changed or RS.twitcher.sign_in_reset_pending):
-			# Mid-stream: don't pull the token out from under the running
-			# EventSub/chat session. Applied at the next reconnect or restart.
-			# Changed back to the live application cancels it; the saved secret
-			# is applied at the next sign-in/connect either way.
-			RS.twitcher.defer_sign_in_reset()
-		else:
-			if id_changed:
-				RS.twitcher.forget_saved_sign_in()
-			RS.twitcher.apply_credentials()
-		refresh_twitch_button()
-	return changed
-#endregion
-
-
 #region Custom media (M5: the streamer's own sounds and videos)
 # Built in code on the Media & Chat tab, below the Discord invite (start(),
 # last), before fit_to_content() measures the window, so every control exists
-# before the window is first shown. Same drawer as the OBS / Twitch credentials
+# before the window is first shown. Same drawer as the OBS
 # ones: collapsed by default and again whenever the window is hidden, it opens
 # inside the tab's scroll container, so the window is never resized. Opening it, adding or removing items and every status message
 # only change the scrolled content (smoke checks config_custom_media_drawer and

@@ -10,23 +10,25 @@ class_name RSMain
 
 var globals := RSGlobals.new()
 var settings := RSSettings.new()
-static var _log: TwitchLogger = TwitchLogger.new(&"RSMain")
+static var _log: RSLog = RSLog.new(&"RSMain")
 
 # Modules
 @onready var mouse_tracker: RSMouseTracker = %RSMouseTracker
 @onready var mouse_pass: Node = %RSMousePass
 @onready var loader: RSLoader = %RSLoader
 @onready var user_mng: RSUserMng = %RSUserMng
-@onready var twitcher: RSTwitcher = %RSTwitcher
-@onready var buffered_http_client: BufferedHTTPClient = %BufferedHTTPClient
 @onready var no_obs_ws: NoOBSWS = %NoOBSWS
 @onready var shoutout_mng: RSShoutoutMng = %RSShoutoutMng
 @onready var custom: RSCustom = %RSCustom
 @onready var vetting: RSVetting = %RSVetting
 @onready var display: RSDisplay = %RSDisplay
 @onready var summary_mng: RSSummaryMng = %RSSummaryMng
-# Created in code (not a scene node): the durable cheer feed from the nivek relay.
+# Created in code (not scene nodes). nivek_relay: every event and chat command.
+# twitch_api: everything the overlay does on Twitch, through nivek.
 var nivek_relay: RSNivekRelay
+var twitch_api: RSTwitchApi
+# Image downloads (RSLoader).
+var http: RSHttpClient
 # Created in code under Modules (not scene nodes): split out of RSCustom, which
 # keeps forwarders to them (RS.custom.cheer(), RS.custom.slots_runs, ...).
 var event_alerts: RSEventAlerts
@@ -96,16 +98,16 @@ var _settings_ini_locked := false
 ]
 
 
-## Launch finished: scene tree and config window up. Twitch, the relay and the
-## event consumers are NOT started yet (that is overlay_activated, below).
+## Launch finished: scene tree and config window up. The relay and the event
+## consumers are NOT started yet (that is overlay_activated, below).
 signal all_started
 
 # ============================ STARTUP RULE ====================================
 # On launch the scene tree loads and only the config window is visible, but
 # nothing that receives events or opens a connection is started: no nivek relay,
-# no Twitch EventSub/chat, no event consumers (custom, slots, goal bar, goal
-# unlock, summary, shoutouts). The config window's "Connect with Twitch" only
-# signs in (RSTwitcher.authorize). The main window is kept off screen
+# no event consumers (custom, slots, goal bar, goal unlock, summary, shoutouts).
+# RSTwitchApi exists but only sends when something asks it to. The main window is
+# kept off screen
 # (_hold_main_window: minimized on Windows/X11, no input on a Wayland layer
 # surface) and draws nothing (_apply_overlay_render_gate); the config is its own
 # native window (display/window/subwindows/embed_subwindows=false).
@@ -225,12 +227,18 @@ func start_everything() -> void:
 
 	btn_floating_menu.show()
 
-	# Twitch (twitcher.start) and the relay (nivek_relay.start) are NOT started
-	# here: see the STARTUP RULE notes and _start_sources(). The relay node exists
-	# from launch so the config window can show its token status.
+	# The relay (nivek_relay.start) is NOT started here: see the STARTUP RULE
+	# notes and _start_sources(). The node exists from launch so the config window
+	# can show its token status. twitch_api opens nothing until it is asked to.
 	nivek_relay = RSNivekRelay.new()
 	nivek_relay.name = &"RSNivekRelay"
 	add_child(nivek_relay)
+	twitch_api = RSTwitchApi.new()
+	twitch_api.name = &"RSTwitchApi"
+	add_child(twitch_api)
+	http = RSHttpClient.new()
+	http.name = &"RSHttpClient"
+	add_child(http)
 	# Opens nothing until a report is sent (toggle on: at Start, or the button).
 	diagnostics = RSDiagnostics.new()
 	diagnostics.name = &"RSDiagnostics"
@@ -332,20 +340,16 @@ func _activate_overlay() -> void:
 
 
 # Everything that receives events or opens a connection, started once when the
-# user starts the overlay (never at launch). Same order as the old boot path:
-# Twitch, then the relay before the cheer, redemption and follow consumers
-# (custom, summary_mng) bind, so cheer_source() / redemption_source() resolve
-# to it when it is configured. Follows, subs, gift batches, resubs and raids go
-# through their routers (wired here, before RSCustom and RSSummaryMng bind to
-# RS.followed / RS.subscribed / RS.raided). The relay's identity hook is wired
-# before it connects, so the first ready frame can fill a blank broadcaster.
+# user starts the overlay (never at launch). The relay goes first; the consumers
+# bind to its signals in their own start(). Subs, gift batches, resubs and raids
+# go through a small filter (_wire_sub_raids) and reach the consumers as
+# RS.subscribed / RS.raided. The identity hook is wired before the relay
+# connects, so the first ready frame can fill a blank broadcaster.
 func _start_sources() -> void:
-	twitcher.start()
 	if not nivek_relay.broadcaster_identity_received.is_connected(apply_relay_identity):
 		nivek_relay.broadcaster_identity_received.connect(apply_relay_identity)
 	nivek_relay.start()
-	_wire_follow_router()
-	_wire_sub_raid_router()
+	_wire_sub_raids()
 	custom.start()
 	slots.start()
 	roulette.start()
@@ -492,410 +496,33 @@ func enter_overlay_mode() -> void:
 	_activate_overlay()
 
 
-# The signal source for cheer events: the nivek relay when it is configured
-# (durable replay), otherwise the direct-Twitch path. Both expose
-# `cheered(RSTwitchEventData)`, so exactly one delivers and consumers bind to it.
-func cheer_source() -> Object:
-	if nivek_relay and nivek_relay.is_enabled():
-		return nivek_relay
-	return twitcher
-
-
-## The signal source for channel-point redemptions, same rule as cheer_source():
-## the nivek relay when it is configured, otherwise the direct-Twitch path. Both
-## expose `channel_points_redeemed(RSTwitchEventData)`, so exactly one delivers
-## and consumers (RSCustom, RSSummaryMng) bind to it.
-func redemption_source() -> Object:
-	if nivek_relay and nivek_relay.is_enabled():
-		return nivek_relay
-	return twitcher
-
-
-## Follows: the nivek relay when it owns them right now, otherwise Twitcher.
-## The relay owns follows only while it is configured, connected and caught up
-## ("ready"), and nivek's latest enabled_subscription_types (ready frame, or a
-## live `subscriptions` frame that added or revoked types) lists
-## channel.follow (RSNivekRelay.handles_follows). An older nivek without the
-## field, a scope nivek lacks (403 on subscription creation), the relay down,
-## or before ready: Twitcher. Subs, gift batches, resubs and raids are routed
-## the same way, per kind (sub_raid_source).
-func follow_source() -> Object:
-	if nivek_relay != null and nivek_relay.handles_follows():
-		return nivek_relay
-	return twitcher
-
-
-## Follows from whichever source owns them when the event arrives
-## (follow_source()), each follow once. RSCustom binds here, never to
-## RSTwitcher.followed or RSNivekRelay.followed directly. Both sources stay
-## wired (_wire_follow_router) and the other source's copy is dropped
-## (follow_dropped), so the relay coming up or going down mid-stream needs no
-## rebind. Around an ownership switch both sources can deliver the same
-## follow; _route_follow pairs the two copies (follow_dedupe_key) so it is
-## shown once and not lost.
-signal followed(data: RSTwitchEventData)
-
-## Follows passed on, per source of the copy passed on (read by the smoke test).
-var follow_routed := {"twitch": 0, "relay": 0}
-## Follows dropped because the other source owned follows, per source.
-var follow_dropped := {"twitch": 0, "relay": 0}
-## Follows dropped because the other source already passed the same follow on
-## (cross-source dedupe), per source of the copy that was dropped.
-var follow_cross_dupes := {"twitch": 0, "relay": 0}
-## Follows passed on from the non-owner because the other source's copy of the
-## same follow had been dropped and never passed on (the relay's replayed
-## backlog, or ownership moved without a handover), per source of the copy
-## passed on.
-var follow_rescued := {"twitch": 0, "relay": 0}
-## Copies dropped while the other source owned follows, passed on when follows
-## moved to their source (_hand_over_follows), per source.
-var follow_handed_over := {"twitch": 0, "relay": 0}
-## Follows where the relay owned follows and its copy was replayed or stale
-## (RSCustom.follow_stale_reason), so Twitcher's waiting copy of the same
-## follow was passed on instead (_route_follow; also counted in
-## follow_routed["twitch"]).
-var follow_swapped: int = 0
-
-## How long one source's copy of a follow can pair with the other source's
-## copy. nivek flushes what arrived during the replay right after "ready", and
-## Twitcher's copy of the same follow is seconds apart, so 60 s is ample.
-const FOLLOW_DEDUPE_WINDOW_MS := 60_000
-## Cap on remembered follows (a follow-bot wave): oldest dropped first.
-const FOLLOW_DEDUPE_MAX := 512
-# Recent follows not yet paired with the other source's copy, oldest first:
-# {key: String, src: "twitch" / "relay", t: int (ticks ms, arrival),
-# delivered: bool (passed on, or false: dropped, or refused below),
-# data: RSTwitchEventData, backlog: bool (a replayed relay copy: never handed
-# over), refused: bool (the relay owner's replayed or stale copy, passed on
-# but refused by RSCustom, so Twitcher's later copy is passed on instead)}.
-var _follow_recent: Array[Dictionary] = []
-# The owner ("twitch" / "relay") of follows as the router last saw it
-# (_sync_follow_owner); "" before the first look. A change hands follows over.
-var _follow_owner_seen := ""
-
-
-# Connects both sources' followed to the router, once (idempotent). Called
-# from _start_sources, never at launch.
-func _wire_follow_router() -> void:
-	if twitcher != null and not twitcher.followed.is_connected(_on_twitch_followed):
-		twitcher.followed.connect(_on_twitch_followed)
-	if nivek_relay != null:
-		if not nivek_relay.followed.is_connected(_on_relay_followed):
-			nivek_relay.followed.connect(_on_relay_followed)
-		# Ownership moves when the relay connects, closes, gets ready or a
-		# `subscriptions` frame changes the set: hand follows over right then
-		# (_route_follow also checks before every follow, for a change that
-		# came without a signal, e.g. the device token cleared in settings).
-		if not nivek_relay.status_changed.is_connected(_sync_follow_owner):
-			nivek_relay.status_changed.connect(_sync_follow_owner)
-		if not nivek_relay.enabled_subscription_types_changed.is_connected(_on_relay_subscription_types_changed):
-			nivek_relay.enabled_subscription_types_changed.connect(_on_relay_subscription_types_changed)
-	_sync_follow_owner()
-
-
-func _on_relay_subscription_types_changed(_types: PackedStringArray) -> void:
-	_sync_follow_owner()
-
-
-func _on_twitch_followed(data: RSTwitchEventData) -> void:
-	_route_follow(data, twitcher)
-
-
-func _on_relay_followed(data: RSTwitchEventData) -> void:
-	_route_follow(data, nivek_relay)
-
-
-# Passes `data` on only when `source` owns follows right now and the other
-# source has not already passed the same follow on. Debug log only (a
-# follow-bot wave would flood info), no names.
-#
-# Cross-source dedupe (Twitcher copies carry no relay_event_id, so the id
-# dedupe in RSCustom can't see them): every copy pairs with the oldest
-# unpaired copy of the same follow (follow_dedupe_key: user and Twitch's
-# followed_at, so two follows never share a key) from the OTHER source seen in
-# the last FOLLOW_DEDUPE_WINDOW_MS, and that entry is used up:
-# - The paired copy was passed on: this one is dropped (follow_cross_dupes).
-# - It was dropped and never passed on (the other source was not the owner,
-#   or it was the relay's replayed backlog, which arrives before "ready" while
-#   Twitcher owns follows): this one is passed on, owner or not, so a follow
-#   both sources saw is never lost. Passed on as non-owner it counts as
-#   follow_rescued (Twitcher's copy after ready pairing with the relay's
-#   backlog copy, or ownership moved without a handover), and a relay copy is
-#   swapped for Twitcher's (a relay copy may be replayed or stale, which
-#   RSCustom refuses to alert on).
-# - The relay owns follows and its copy pairs with Twitcher's waiting copy:
-#   the relay copy is passed on, unless RSCustom would refuse it (replayed or
-#   stale), then Twitcher's live copy is (follow_swapped, _twitch_copy_for).
-# - The relay owns follows and its replayed or stale copy comes first (no
-#   pair): passed on (RSCustom records its id and refuses it) but remembered
-#   as not delivered, so Twitcher's later copy pairs with it and is passed on
-#   (follow_rescued twitch; the reverse of the case above).
-# - No pair:the owner's copy is passed on, the other one dropped
-#   (follow_dropped); either is remembered, and a dropped one is passed on if
-#   follows move to its source inside the window and the other source never
-#   delivered it (_hand_over_follows).
-func _route_follow(data: RSTwitchEventData, source: Object) -> void:
-	_sync_follow_owner()
-	var src := "relay" if source == nivek_relay else "twitch"
-	var owner: bool = follow_source() == source
-	var key := follow_dedupe_key(data)
-	var paired := _take_follow_pair(key, src)
-	if paired.get("delivered", false):
-		follow_cross_dupes[src] += 1
-		_log.d("follow from %s dropped: the other source already passed it on" % src)
-		return
-	if not owner and paired.is_empty():
-		_remember_follow(key, src, data, false)
-		follow_dropped[src] += 1
-		_log.d("follow from %s dropped: follows are handled by the other source" % src)
-		return
-	if not owner:
-		if src == "relay":
-			data = paired["data"] # Twitcher's copy: never replayed or stale
-			src = "twitch"
-		follow_rescued[src] += 1
-		_log.d("follow from %s passed on: the other source's copy was dropped" % src)
-		if paired.get("refused", false):
-			# Paired with the relay owner's replayed or stale copy that RSCustom
-			# refused (below). Twitcher's copy is the alert; remembered as
-			# delivered so another relay copy of this follow inside the window
-			# (a new envelope id follow_seen can't catch) pairs with it and is
-			# dropped. It keeps no relay id: the refused copy's id is already in
-			# follow_seen, and carrying it would make RSCustom refuse this one.
-			_remember_follow(key, src, data, true)
-	elif paired.is_empty() and src == "relay" and not RSCustom.follow_stale_reason(data).is_empty():
-		# The relay owns follows and its replayed or stale copy arrived before
-		# Twitcher's copy. RSCustom refuses it (live-only alert rule) but still
-		# records its envelope id (follow_seen), so it is passed on; remembered
-		# as NOT delivered, so Twitcher's live copy, arriving next as
-		# non-owner, pairs with it and is passed on instead of being dropped as
-		# a duplicate (one alert, never none). `refused` marks the entry for
-		# that pairing; it is never handed over (already passed on once).
-		_remember_follow(key, src, data, false, true)
-	elif paired.is_empty():
-		_remember_follow(key, src, data, true)
-	elif src == "relay" and not RSCustom.follow_stale_reason(data).is_empty():
-		# The relay owns follows, its copy pairs with Twitcher's waiting copy
-		# (dropped as non-owner), but RSCustom would refuse the relay copy
-		# (replayed or stale: the live-only alert rule), losing the alert for a
-		# follow Twitcher saw live. Twitcher's copy is passed on instead.
-		data = _twitch_copy_for(paired["data"], data)
-		src = "twitch"
-		follow_swapped += 1
-		_log.d("follow from relay replayed or stale: passed on Twitcher's waiting copy instead")
-		# Remembered as delivered, so another relay copy of this follow inside
-		# the window pairs with it and is dropped instead of alerting again.
-		_remember_follow(key, src, data, true)
-	follow_routed[src] += 1
-	followed.emit(data)
-
-
-# Twitcher's waiting copy of a follow, passed on in place of a replayed or
-# stale relay copy (_route_follow). It carries the relay copy's envelope id
-# (and seq, for the log), so RSCustom.follow_seen records that id and a
-# re-delivery of the envelope is refused as a duplicate, as it would be had
-# the relay copy itself been passed on. relay_replay / relay_ts stay unset (a
-# live direct-Twitch event), so RSCustom alerts on it. Twitcher's copy was
-# only ever stored by the router (nothing else listens to
-# RSTwitcher.followed), so setting the id on it is safe.
-static func _twitch_copy_for(twitch_data: RSTwitchEventData, relay_data: RSTwitchEventData) -> RSTwitchEventData:
-	twitch_data.relay_event_id = relay_data.relay_event_id
-	twitch_data.relay_seq = relay_data.relay_seq
-	return twitch_data
-
-
-# Records who owns follows now and hands them over when the owner changed
-# since the last call. Cheap; called on the relay's status and
-# subscription-set signals and before every routed follow.
-func _sync_follow_owner() -> void:
-	var now := "relay" if follow_source() == nivek_relay else "twitch"
-	var was := _follow_owner_seen
-	_follow_owner_seen = now
-	if not was.is_empty() and was != now:
-		_hand_over_follows(now)
-
-
-# Follows just moved to `src`: passes on, once, each copy from `src` that was
-# dropped (the other source owned follows) and is still in the window
-# unpaired, i.e. the other source never delivered it. E.g. Twitcher's follow
-# dropped while the relay owned follows, then a revocation or the relay
-# closing before it sent its copy. Each stays remembered as delivered, so the
-# other source's late copy pairs with it and is dropped. The relay's replayed
-# backlog is never passed on.
-func _hand_over_follows(src: String) -> void:
-	_prune_follows()
-	var due: Array[Dictionary] = []
-	for e: Dictionary in _follow_recent:
-		if e["src"] == src and not e["delivered"] and not e["backlog"]:
-			e["delivered"] = true
-			due.append(e)
-	for e: Dictionary in due:
-		follow_handed_over[src] += 1
-		follow_routed[src] += 1
-		_log.d("follow from %s passed on: dropped while the other source owned follows, which it no longer does" % src)
-		followed.emit(e["data"])
-
-
-## The key under which the Twitcher and relay copies of one follow match (both
-## are built by RSTwitchEventData.create_from_event_body from the same Twitch
-## fields, RSNivekRelay.follow_event_body on the relay side):
-## follow:<user>:<followed_at>. followed_at is Twitch's own timestamp of the
-## follow, passed through verbatim by Twitcher and by nivek, so both copies of
-## one follow carry the same value while two follows by the same user
-## (unfollow, follow again) get different keys; a follow without it falls back
-## to follow:<user>. The user is the numeric id when set, else the login, else
-## the display name, lowercased and stripped. "" (never deduped) when no user
-## is named. Static for the smoke test.
-static func follow_dedupe_key(data: RSTwitchEventData) -> String:
-	if data == null:
-		return ""
-	var who := ""
-	if data.user_id > 0:
-		who = str(data.user_id)
-	elif not data.username.strip_edges().is_empty():
-		who = "login:" + data.username.strip_edges().to_lower()
-	elif not data.display_name.strip_edges().is_empty():
-		who = "name:" + data.display_name.strip_edges().to_lower()
-	else:
-		return ""
-	var followed_at := data.followed_at.strip_edges()
-	if followed_at.is_empty():
-		return "follow:%s" % who
-	return "follow:%s:%s" % [who, followed_at]
-
-
-## Forgets every remembered follow (cross-source dedupe). The smoke test calls
-## it between checks, standing in for the window passing.
-func clear_follow_dedupe() -> void:
-	_follow_recent.clear()
-
-
-# Drops expired entries, then removes and returns the oldest unpaired entry
-# for `key` from the source other than `src` ({} when none, or key is "").
-func _take_follow_pair(key: String, src: String) -> Dictionary:
-	_prune_follows()
-	if key.is_empty():
-		return {}
-	for i in _follow_recent.size():
-		var e: Dictionary = _follow_recent[i]
-		if e["key"] == key and e["src"] != src:
-			_follow_recent.remove_at(i)
-			return e
-	return {}
-
-
-# Drops remembered follows older than the window.
-func _prune_follows() -> void:
-	var now := Time.get_ticks_msec()
-	while not _follow_recent.is_empty() and now - int(_follow_recent[0]["t"]) > FOLLOW_DEDUPE_WINDOW_MS:
-		_follow_recent.remove_at(0)
-
-
-# `refused`: a relay owner's replayed or stale copy that was passed on (and
-# refused by RSCustom) while undelivered as far as pairing goes
-# (_route_follow); never handed over.
-func _remember_follow(key: String, src: String, data: RSTwitchEventData, delivered: bool, refused: bool = false) -> void:
-	if key.is_empty():
-		return
-	_follow_recent.append({"key": key, "src": src, "t": Time.get_ticks_msec(), "delivered": delivered,
-		"data": data, "backlog": refused or (src == "relay" and data != null and data.relay_replay),
-		"refused": refused})
-	while _follow_recent.size() > FOLLOW_DEDUPE_MAX:
-		_follow_recent.remove_at(0)
-
-
 # ===================== SUBS, GIFT BATCHES, RESUBS, RAIDS =====================
-# Same idea as the follow router, one owner per kind. Twitch gives the two
-# sources' copies of one event different message ids (separate EventSub
-# subscriptions), so they are matched on content (sub_raid_dedupe_key), and
-# only ACROSS sources: copies from one source are never matched with each
-# other, so two real events with the same content (two gifted subs to one
-# viewer, one raider twice) each show. Within the relay, a re-sent envelope is
-# caught by its id (_sub_raid_relay_ids). Unlike follows, a relay copy that is
-# replayed or stale (RSCustom.sub_raid_stale_reason) is never passed on (no
-# wall of old alerts at Start; Twitcher never showed what happened while the
-# overlay was closed either); Twitcher's live copy of the same event still is.
-
-## Relay kind -> the RSMain signal its events are passed on with; the same
-## signal names exist on RSTwitcher and RSNivekRelay
-## (RSNivekRelay.SUB_RAID_SIGNALS). RSCustom alerts on subscribed and raided
-## and RSSummaryMng counts them; sub_gifted and resubscribed have no alert, as
-## on the Twitcher path before (a gifted sub's alert comes from each
-## recipient's subscribe event).
+## Subs, gift batches, resubs and raids from the relay, each event once and only
+## while it is fresh. RSCustom alerts on subscribed and raided and RSSummaryMng
+## counts them; sub_gifted and resubscribed have no alert (a gifted sub's alert
+## comes from each recipient's subscribe event).
 signal subscribed(data: RSTwitchEventData)
 signal sub_gifted(data: RSTwitchEventData)
 signal resubscribed(data: RSTwitchEventData)
 signal raided(data: RSTwitchEventData)
 
-## Per source ("twitch" / "relay") of the copy, all four kinds together (read
-## by the smoke test): passed on; dropped because the other source owned the
-## kind; dropped because the other source already passed the same event on;
-## passed on as non-owner because the other source's copy had been dropped
-## undelivered; passed on at an ownership change (_hand_over_sub_raid).
-var sub_raid_routed := {"twitch": 0, "relay": 0}
-var sub_raid_dropped := {"twitch": 0, "relay": 0}
-var sub_raid_cross_dupes := {"twitch": 0, "relay": 0}
-var sub_raid_rescued := {"twitch": 0, "relay": 0}
-var sub_raid_handed_over := {"twitch": 0, "relay": 0}
-## Relay copies dropped because their envelope id was seen before.
+## Read by the smoke test: passed on; dropped because the envelope id was seen
+## before; not passed on because replayed or stale (RSCustom.sub_raid_stale_reason).
+var sub_raid_routed: int = 0
 var sub_raid_id_dupes: int = 0
-## Relay copies not passed on because they were replayed or stale
-## (RSCustom.sub_raid_stale_reason).
 var sub_raid_refused: int = 0
-## Pairing window and cap, as for follows.
-const SUB_RAID_DEDUPE_WINDOW_MS := 60_000
-const SUB_RAID_DEDUPE_MAX := 512
-# Recent copies not yet paired with the other source's copy, oldest first:
-# {kind, key, src, t (ticks ms), delivered: bool, data, backlog: bool (a relay
-# copy that was replayed or stale: never handed over)}.
-var _sub_raid_recent: Array[Dictionary] = []
-# kind -> owner ("twitch" / "relay") as last seen (_sync_sub_raid_owners).
-var _sub_raid_owner_seen: Dictionary = {}
-# Relay envelope ids already seen by the router (any kind), in memory: a re-sent envelope
+# Relay envelope ids already seen (any kind), in memory: a re-sent envelope
 # (same id, new seq) is dropped. A crash re-delivers in the pre-ready backlog,
 # which is never passed on anyway.
 var _sub_raid_relay_ids := RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
 
 
-## The source whose copy of relay kind `kind` (subscribe, sub_gift, resub,
-## raid) is passed on right now: the relay while it is configured, caught up
-## and nivek's latest enabled_subscription_types lists the kind's EventSub type
-## (RSNivekRelay.handles_subscription), else Twitcher. With only a device token
-## (no Twitcher at all) nivek confirms the types it subscribed, so the relay
-## delivers all of them.
-func sub_raid_source(kind: String) -> Object:
-	var type: String = RSNivekRelay.SUB_RAID_SUBSCRIPTIONS.get(kind, "")
-	if nivek_relay != null and not type.is_empty() and nivek_relay.handles_subscription(type):
-		return nivek_relay
-	return twitcher
-
-
-# Connects both sources' sub / gift / resub / raid signals to the router, once
-# (idempotent). Called from _start_sources, never at launch.
-func _wire_sub_raid_router() -> void:
+# Connects the relay's sub / gift / resub / raid signals, once (idempotent).
+# Called from _start_sources, never at launch.
+func _wire_sub_raids() -> void:
 	for sig: StringName in RSNivekRelay.SUB_RAID_SIGNALS.values():
-		if twitcher != null and not twitcher.is_connected(sig, _on_twitch_sub_raid):
-			twitcher.connect(sig, _on_twitch_sub_raid)
-		if nivek_relay != null and not nivek_relay.is_connected(sig, _on_relay_sub_raid):
+		if not nivek_relay.is_connected(sig, _on_relay_sub_raid):
 			nivek_relay.connect(sig, _on_relay_sub_raid)
-	if nivek_relay != null:
-		if not nivek_relay.status_changed.is_connected(_sync_sub_raid_owners):
-			nivek_relay.status_changed.connect(_sync_sub_raid_owners)
-		if not nivek_relay.enabled_subscription_types_changed.is_connected(_on_relay_types_changed_sub_raid):
-			nivek_relay.enabled_subscription_types_changed.connect(_on_relay_types_changed_sub_raid)
-	_sync_sub_raid_owners()
-
-
-func _on_relay_types_changed_sub_raid(_types: PackedStringArray) -> void:
-	_sync_sub_raid_owners()
-
-
-func _on_twitch_sub_raid(data: RSTwitchEventData) -> void:
-	_route_sub_raid(data, "twitch")
-
-
-func _on_relay_sub_raid(data: RSTwitchEventData) -> void:
-	_route_sub_raid(data, "relay")
 
 
 ## The relay kind of an RSTwitchEventData type (channel.subscribe ->
@@ -907,176 +534,31 @@ static func sub_raid_kind(type: String) -> String:
 	return ""
 
 
-# Passes `data` (from `src`) on at most once per event:
-# 1. A relay copy whose envelope id was routed before: dropped.
-# 2. It pairs with the oldest unpaired copy of the same event
-#    (sub_raid_dedupe_key) from the OTHER source in the window, using it up:
-#    - that copy was passed on: dropped (sub_raid_cross_dupes);
-#    - it was dropped undelivered: this one is passed on, owner or not (a
-#      relay copy that is replayed or stale gives way to Twitcher's copy), so
-#      an event both sources saw is never lost (sub_raid_rescued when not
-#      the owner).
-# 3. No pair: the owner's live copy is passed on; otherwise dropped
-#    (sub_raid_dropped / sub_raid_refused) and remembered, so the other
-#    source's copy, or an ownership change (_hand_over_sub_raid), can still
-#    pass the event on once.
-func _route_sub_raid(data: RSTwitchEventData, src: String) -> void:
+# Two real events with the same content (two gifted subs to one viewer, one
+# raider twice) have their own envelope ids, so each one shows.
+func _on_relay_sub_raid(data: RSTwitchEventData) -> void:
 	if data == null:
 		return
 	var kind := sub_raid_kind(data.type)
 	if kind.is_empty():
 		return
-	_sync_sub_raid_owners()
-	var other := "twitch" if src == "relay" else "relay"
-	var owner: bool = (sub_raid_source(kind) == nivek_relay) == (src == "relay")
-	if src == "relay" and not data.relay_event_id.is_empty() \
-			and _sub_raid_relay_ids.has("%s:%s" % [kind, data.relay_event_id]):
+	if not data.relay_event_id.is_empty() \
+			and _sub_raid_relay_ids.check_and_record("%s:%s" % [kind, data.relay_event_id]):
 		sub_raid_id_dupes += 1
-		_log.d("%s from relay dropped: envelope already routed" % kind)
+		_log.d("%s dropped: envelope already seen" % kind)
 		return
-	# Recorded whatever happens to this copy below: a re-send of the envelope
-	# is never routed again.
-	_remember_relay_id(kind, data, src)
-	var live: bool = src == "twitch" or RSCustom.sub_raid_stale_reason(data).is_empty()
-	var key := sub_raid_dedupe_key(data)
-	var paired := _take_sub_raid_pair(key, other)
-	if paired.get("delivered", false):
-		sub_raid_cross_dupes[src] += 1
-		_log.d("%s from %s dropped: the other source already passed it on" % [kind, src])
-		return
-	if not paired.is_empty():
-		# The other source's copy was dropped undelivered: one of the two goes.
-		if not live:
-			data = paired["data"] # Twitcher's live copy
-			src = other
-		if not owner:
-			sub_raid_rescued[src] += 1
-		_deliver_sub_raid(kind, data, src)
-		return
-	if owner and live:
-		_remember_sub_raid(kind, key, src, data, true)
-		_deliver_sub_raid(kind, data, src)
-		return
-	_remember_sub_raid(kind, key, src, data, false)
-	if not live:
+	var stale: String = RSCustom.sub_raid_stale_reason(data)
+	if not stale.is_empty():
 		sub_raid_refused += 1
-		_log.d("%s from relay not passed on: %s" % [kind, RSCustom.sub_raid_stale_reason(data)])
-	else:
-		sub_raid_dropped[src] += 1
-		_log.d("%s from %s dropped: the other source owns it" % [kind, src])
-
-
-func _deliver_sub_raid(kind: String, data: RSTwitchEventData, src: String) -> void:
-	sub_raid_routed[src] += 1
+		_log.d("%s not passed on: %s" % [kind, stale])
+		return
+	sub_raid_routed += 1
 	emit_signal(RSNivekRelay.SUB_RAID_SIGNALS[kind], data)
 
 
-func _remember_relay_id(kind: String, data: RSTwitchEventData, src: String) -> void:
-	if src == "relay" and not data.relay_event_id.is_empty():
-		_sub_raid_relay_ids.check_and_record("%s:%s" % [kind, data.relay_event_id])
-
-
-# Records each kind's owner and hands a kind over when its owner changed.
-func _sync_sub_raid_owners() -> void:
-	for kind: String in RSNivekRelay.SUB_RAID_SUBSCRIPTIONS:
-		var now := "relay" if sub_raid_source(kind) == nivek_relay else "twitch"
-		var was: String = _sub_raid_owner_seen.get(kind, "")
-		_sub_raid_owner_seen[kind] = now
-		if not was.is_empty() and was != now:
-			_hand_over_sub_raid(kind, now)
-
-
-# `kind` just moved to `src`: passes on, once, each copy of that kind from
-# `src` that was dropped while the other source owned it and is still
-# unpaired in the window (the other source never delivered it). It stays
-# remembered as delivered, so the other source's late copy is dropped.
-func _hand_over_sub_raid(kind: String, src: String) -> void:
-	_prune_sub_raid()
-	var due: Array[Dictionary] = []
-	for e: Dictionary in _sub_raid_recent:
-		if e["kind"] == kind and e["src"] == src and not e["delivered"] and not e["backlog"]:
-			e["delivered"] = true
-			due.append(e)
-	for e: Dictionary in due:
-		sub_raid_handed_over[src] += 1
-		_log.d("%s from %s passed on: dropped while the other source owned it" % [kind, src])
-		_deliver_sub_raid(kind, e["data"], src)
-
-
-## The key under which the Twitcher and relay copies of one sub, gift batch,
-## resub or raid match: the kind, the viewer (numeric id, else login, else
-## display name; the raider for a raid, "anonymous" for an anonymous gift) and
-## the content fields both sources carry: tier and is_gift (subscribe), tier
-## and total (sub_gift), tier and cumulative_months (resub), viewers (raid).
-## Never used to match two copies from the same source. "" (never paired) for
-## another type or when no viewer is named. Static for the smoke test.
-static func sub_raid_dedupe_key(data: RSTwitchEventData) -> String:
-	if data == null:
-		return ""
-	var kind := sub_raid_kind(data.type)
-	if kind.is_empty():
-		return ""
-	var who := ""
-	if kind == "raid":
-		who = _who(data.from_broadcaster_user_id, data.from_broadcaster_username, data.from_broadcaster_display_name)
-	elif kind == "sub_gift" and data.is_anonymous:
-		who = "anonymous"
-	else:
-		who = _who(data.user_id, data.username, data.display_name)
-	if who.is_empty():
-		return ""
-	if kind == "subscribe":
-		return "subscribe:%s:%d:%s" % [who, data.tier, data.is_gift]
-	if kind == "sub_gift":
-		return "sub_gift:%s:%d:%d" % [who, data.tier, data.total]
-	if kind == "resub":
-		return "resub:%s:%d:%d" % [who, data.tier, data.cumulative_months]
-	return "raid:%s:%d" % [who, data.viewers]
-
-
-static func _who(user_id: int, login: String, display: String) -> String:
-	if user_id > 0:
-		return str(user_id)
-	if not login.strip_edges().is_empty():
-		return "login:" + login.strip_edges().to_lower()
-	if not display.strip_edges().is_empty():
-		return "name:" + display.strip_edges().to_lower()
-	return ""
-
-
-## Forgets every remembered copy and relay id (the smoke test calls it between
-## checks, standing in for the window passing).
+## Forgets the relay ids seen (the smoke test calls it between checks).
 func clear_sub_raid_dedupe() -> void:
-	_sub_raid_recent.clear()
 	_sub_raid_relay_ids = RSEffects.SeenIds.new(RSEffects.PAID_SEEN_CAP)
-
-
-func _take_sub_raid_pair(key: String, from_src: String) -> Dictionary:
-	_prune_sub_raid()
-	if key.is_empty():
-		return {}
-	for i in _sub_raid_recent.size():
-		var e: Dictionary = _sub_raid_recent[i]
-		if e["key"] == key and e["src"] == from_src:
-			_sub_raid_recent.remove_at(i)
-			return e
-	return {}
-
-
-func _prune_sub_raid() -> void:
-	var now := Time.get_ticks_msec()
-	while not _sub_raid_recent.is_empty() and now - int(_sub_raid_recent[0]["t"]) > SUB_RAID_DEDUPE_WINDOW_MS:
-		_sub_raid_recent.remove_at(0)
-
-
-func _remember_sub_raid(kind: String, key: String, src: String, data: RSTwitchEventData, delivered: bool) -> void:
-	if key.is_empty():
-		return
-	var backlog: bool = src == "relay" and not RSCustom.sub_raid_stale_reason(data).is_empty()
-	_sub_raid_recent.append({"kind": kind, "key": key, "src": src, "t": Time.get_ticks_msec(),
-		"delivered": delivered, "data": data, "backlog": backlog})
-	while _sub_raid_recent.size() > SUB_RAID_DEDUPE_MAX:
-		_sub_raid_recent.remove_at(0)
 
 
 # ============================ STREAMER IDENTITY ==============================
@@ -1086,11 +568,9 @@ var relay_identity_filled: int = 0
 
 
 ## nivek's ready frame named the streamer (RSNivekRelay.broadcaster_identity_received).
-## Fills only blank settings, like RSTwitcher.ensure_broadcaster_id after a
-## sign-in: never replaces a saved value (fill_blank_broadcaster). Saves,
-## points a running Twitcher's chat / EventSub conditions at a newly filled
-## id, and refreshes the config window's channel row. Returns whether anything was
-## filled. Logs the login only, never an id.
+## Fills only blank settings, never replaces a saved value
+## (fill_blank_broadcaster). Saves and refreshes the config window's channel row.
+## Returns whether anything was filled. Logs the login only, never an id.
 func apply_relay_identity(user_id: String, user_login: String) -> bool:
 	var filled := fill_blank_broadcaster(settings, user_id, user_login)
 	if filled.is_empty():
@@ -1098,12 +578,6 @@ func apply_relay_identity(user_id: String, user_login: String) -> bool:
 	relay_identity_filled += 1
 	save_settings()
 	_log.i("Broadcaster %s filled from the nivek relay: %s" % [" and ".join(filled), settings.broadcaster_name])
-	# Twitcher running (EventSub / chat started) with no broadcaster yet: point
-	# it at the filled id, as ensure_broadcaster_id would. Not running (device
-	# token only): nothing to point; connect_to_twitch applies it if it starts.
-	if filled.has("broadcaster_id") and is_instance_valid(twitcher) and twitcher.is_ready:
-		twitcher.apply_chat_identity()
-		twitcher.apply_broadcaster_id(settings.broadcaster_id)
 	if is_instance_valid(win_config) and win_config.has_method("refresh_twitch_identity"):
 		win_config.refresh_twitch_identity()
 	return true
@@ -1134,43 +608,6 @@ static func fill_blank_broadcaster(s: RSSettings, user_id: String, user_login: S
 		s.broadcaster_name = login
 		filled.append("broadcaster_name")
 	return filled
-
-
-## Re-points the cheer consumers at whatever cheer_source() now returns.
-## RSCustom and RSSummaryMng bind once in their own start(), so a device token
-## entered after boot would otherwise leave cheers on the path that was live at
-## startup. Idempotent: safe to call whenever the relay is reconfigured. A no-op
-## before the overlay is started: the consumers bind in their start() then.
-func rebind_cheer_source() -> void:
-	if not overlay_active:
-		return
-	var consumers: Array[Callable] = [custom.on_cheered, summary_mng._on_cheered]
-	_rebind_source(&"cheered", cheer_source(), consumers)
-
-
-## Re-points the channel-point redemption consumers at whatever
-## redemption_source() now returns, like rebind_cheer_source (same rules: called
-## when the device token changes, idempotent, a no-op before Start).
-func rebind_redemption_source() -> void:
-	if not overlay_active:
-		return
-	var consumers: Array[Callable] = [custom.on_channel_points_redeemed, summary_mng._on_channel_points_redeemed]
-	_rebind_source(&"channel_points_redeemed", redemption_source(), consumers)
-
-
-# Connects each consumer to `signal_name` on `active` and disconnects it from
-# the other source (twitcher / nivek_relay), so exactly one source delivers.
-func _rebind_source(signal_name: StringName, active: Object, consumers: Array[Callable]) -> void:
-	for source: Object in [twitcher, nivek_relay]:
-		if source == null:
-			continue
-		for consumer: Callable in consumers:
-			var should_bind: bool = source == active
-			var is_bound: bool = source.is_connected(signal_name, consumer)
-			if should_bind and not is_bound:
-				source.connect(signal_name, consumer)
-			elif not should_bind and is_bound:
-				source.disconnect(signal_name, consumer)
 
 
 # ========================== LOAD/SAVE CONFIG ==================================
@@ -1229,9 +666,7 @@ func load_settings():
 		_log.i("Settings: keeping %d key(s) this version doesn't know: %s" % [settings.unknown_keys().size(), ", ".join(settings.unknown_keys())])
 
 
-## Returns OK when settings.tres was written. Files that must match what is
-## saved on disk are only touched after that (the Twitch sign-in reset marker,
-## RSTwitcher.sync_sign_in_reset_marker).
+## Returns OK when settings.tres was written.
 func save_settings() -> Error:
 	# Absorbs any pending debounced save; a failed save stays dirty so the next
 	# change, window close or quit retries it.
@@ -1249,14 +684,6 @@ func save_settings() -> Error:
 	if err != OK:
 		_settings_dirty = true
 		return err
-	# Only now that the new client ID is on disk: a restart after a failed save
-	# still has the old ID on disk and must keep the old sign-in.
-	if is_instance_valid(twitcher) and not twitcher.sync_sign_in_reset_marker():
-		# settings.tres is saved; only the sign-in reset marker is behind (#76
-		# low). Its pending state is kept, so the next save retries it; stay
-		# dirty so a close request or quit retries too. The debounce timer is
-		# not restarted here, so a marker that keeps failing never loops.
-		_settings_dirty = true
 	return OK
 
 
@@ -1298,7 +725,7 @@ func quit():
 # =============================== UTILS =======================================
 func play_sfx(
 			_from_username: String = "",
-			_info: TwitchCommandInfo = null,
+			_info: RSCommandInfo = null,
 			_args: PackedStringArray = [],
 			which: String = "",
 		) -> void:

@@ -1,7 +1,7 @@
 extends Node
 class_name RSDisplay
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSDisplay")
+static var _log: RSLog = RSLog.new(&"RSDisplay")
 
 var is_maximized := false
 

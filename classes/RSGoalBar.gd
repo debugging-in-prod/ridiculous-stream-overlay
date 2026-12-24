@@ -45,7 +45,7 @@ class_name RSGoalBar
 ## the event alerts, the slots corner and the thanks banner. Built with
 ## RSOnScreen, so it stays click-through.
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSGoalBar")
+static var _log: RSLog = RSLog.new(&"RSGoalBar")
 
 ## A live unlock moment played for this goal (RSGoalUnlock hooks effects here).
 ## effect_key is the goal's effect_key from nivek ("" when none).

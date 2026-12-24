@@ -8,7 +8,7 @@ class_name SteamService
 const STEAM_SERVICE_STORE_API_URL = "https://store.steampowered.com/api/"
 const ENDPOINT_STORE_GET_APP_INFO = "appdetails?appids={appid}"
 
-static var _log: TwitchLogger = TwitchLogger.new(&"SteamService")
+static var _log: RSLog = RSLog.new(&"SteamService")
 
 
 func _ready() -> void:

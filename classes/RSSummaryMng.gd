@@ -9,7 +9,7 @@ var stored_summary_file_path: String:
 var _tmr_autosave: Timer
 var summary: RSSummary
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSSummaryMng")
+static var _log: RSLog = RSLog.new(&"RSSummaryMng")
 
 var real_commands_list: Array[String]
 
@@ -29,31 +29,34 @@ func start() -> void:
 	_log.enabled = true
 	_log.i("Starting...")
 	load_summary()
-	connect_twitcher_events()
+	connect_events()
 	_tmr_autosave.start()
 
 
-func connect_twitcher_events() -> void:
-	RS.twitcher.received_chat_message.connect(_on_received_chat_message)
-	# Channel-point redemptions follow the same source rule as cheers, so the
-	# redeem counts track whichever source is delivering them.
-	RS.redemption_source().channel_points_redeemed.connect(_on_channel_points_redeemed)
-	# Cheers come from the nivek relay when configured, else direct from Twitch,
-	# so bit totals track whichever source is actually delivering cheers.
-	RS.cheer_source().cheered.connect(_on_cheered)
-	# Subs and raids from RSMain's router: each one once, from the source that
-	# owns the kind (RS.sub_raid_source()).
+# Everything counted here comes from the nivek relay. Chat messages are not
+# relayed, so Interactions.messages_count, fake_commands_count and
+# gigantify_count no longer grow; saved values are kept.
+func connect_events() -> void:
+	RS.nivek_relay.channel_points_redeemed.connect(_on_channel_points_redeemed)
+	RS.nivek_relay.cheered.connect(_on_cheered)
+	RS.nivek_relay.command_received.connect(_on_command_received)
+	# Subs and raids, each once and only while fresh (RSMain._on_relay_sub_raid).
 	RS.raided.connect(_on_raided)
 	RS.subscribed.connect(_on_subscribed)
 #endregion
 
 
 #region Events
-func _on_received_chat_message(t_message: TwitchChatMessage) -> void:
-	var user_id: int = int(t_message.chatter_user_id)
-	if !RS.user_mng.is_user_id_known(user_id):
+# A chat command nivek accepted (RSNivekRelay.command_parse's Dictionary).
+func _on_command_received(cmd: Dictionary) -> void:
+	if summary == null or not RS.custom.relay_commands.has(cmd["command"]):
 		return
-	_add_interaction_from_chat(t_message)
+	var user_id: int = int(cmd["user_id"])
+	if not RS.user_mng.is_user_id_known(user_id):
+		return
+	_init_interaction(user_id)
+	summary.user_interactions[user_id].commands_count += 1
+	user_interactions_updated.emit(user_id)
 
 
 ## Relay redemptions not counted again because their envelope id was already
@@ -66,7 +69,7 @@ var redemption_duplicates: int = 0
 # redemption whose id this summary already counted (nivek re-sending it, or
 # re-delivering it after a crash) is not counted again: the ids live in the
 # summary (RSSummary.counted_redemptions), saved with its counts, like cheers.
-# Redemptions without an id (the direct-Twitch path) always count.
+# Redemptions without an id always count.
 func _on_channel_points_redeemed(event_data: RSTwitchEventData) -> void:
 	if event_data.type != "channel.channel_points_custom_reward_redemption.add":
 		return
@@ -99,8 +102,8 @@ var cheer_duplicates: int = 0
 # A relay cheer whose id this summary already counted (nivek re-sending it, or
 # re-delivering it after a crash) adds no bits. The ids live in the summary
 # (RSSummary.counted_cheers) and are saved with its counts, so the check
-# survives a restart exactly as far as the counts do. Cheers without an id (the
-# direct-Twitch path, which drops repeated message ids itself) always count.
+# survives a restart exactly as far as the counts do. Cheers without an id
+# always count.
 func _on_cheered(event_data: RSTwitchEventData) -> void:
 	if event_data.type != "channel.cheer":
 		return
@@ -205,6 +208,11 @@ func update_user_interactions() -> void:
 	_log.i("Updating users with summary interactions")
 	for user_id: int in summary.user_interactions:
 		var user: RSUser = RS.user_mng.get_known_user_from_user_id(user_id)
+		# Removed from the user list since: no all-time totals to add to. The
+		# counts stay in the stored summary file.
+		if user == null:
+			_log.i("User id %d is not in the user list, totals not updated" % user_id)
+			continue
 		if not user.global_interactions:
 			user.global_interactions = RSUser.Interactions.new()
 		
@@ -231,37 +239,6 @@ func _init_interaction(user_id: int) -> void:
 	if not has_current_user(user_id):
 		summary.user_interactions[user_id] = RSUser.Interactions.new()
 		summary.user_interactions[user_id].is_global = false
-
-
-func _add_interaction_from_chat(t_message: TwitchChatMessage) -> void:
-	var user_id: int = int(t_message.chatter_user_id)
-	var message: String = t_message.message.text
-	var cheer: TwitchChatMessage.Cheer = t_message.cheer
-	var message_type: TwitchChatMessage.MessageType = t_message.message_type
-	
-	_init_interaction(user_id)
-	var inter: RSUser.Interactions = summary.user_interactions[user_id]
-	
-	if message.begins_with("!"):
-		var is_real_command = _is_command(message)
-		if is_real_command:
-			inter.commands_count += 1
-		else:
-			inter.fake_commands_count += 1
-	else:
-		inter.messages_count += 1
-		if cheer:
-			inter.bits_count += cheer.bits
-		if message_type == TwitchChatMessage.MessageType.power_ups_gigantified_emote:
-			inter.gigantify_count += 1
-	user_interactions_updated.emit(user_id)
-
-
-func _is_command(message: String) -> bool:
-	for command: TwitchCommand in TwitchCommand.ALL_COMMANDS:
-		if command.command == message.lstrip("!"):
-			return true
-	return false
 
 
 func _notification(what: int) -> void:

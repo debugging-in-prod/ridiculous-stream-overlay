@@ -100,21 +100,21 @@ func _on_btn_yt_promo_pressed() -> void:
 		"user": user.display_name,
 		"link": user.youtube_link,
 	}
-	RS.twitcher.announcement(msg.format(param))
+	RS.twitch_api.announcement(msg.format(param))
 func _on_btn_bsky_promo_pressed() -> void:
 	var msg: String = "Follow {user} on BlueSky: {link}"
 	var param: Dictionary = {
 		"user": user.display_name,
 		"link": user.bluesky_link,
 	}
-	RS.twitcher.announcement(msg.format(param))
+	RS.twitch_api.announcement(msg.format(param))
 func _on_btn_web_promo_pressed() -> void:
 	var msg: String = "Check out {user}'s website: {link}"
 	var param: Dictionary = {
 		"user": user.display_name,
 		"link": user.website,
 	}
-	RS.twitcher.announcement(msg.format(param))
+	RS.twitch_api.announcement(msg.format(param))
 
 
 func _on_btn_yt_link_pressed() -> void:

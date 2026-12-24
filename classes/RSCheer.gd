@@ -4,7 +4,7 @@ class_name RSCheer
 ## Modules by RSMain.start_everything (RS.cheer). RSCustom keeps forwarders
 ## (RS.custom.cheer, RS.custom.cheer_plays, RSCustom.CHEER_*, ...).
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSCheer")
+static var _log: RSLog = RSLog.new(&"RSCheer")
 
 # "Cheer!" channel-point reward (see cheer): applause plus five cheerleaders that
 # rise from the bottom edge, bounce, and drop away when the applause ends.

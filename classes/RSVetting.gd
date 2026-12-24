@@ -1,7 +1,7 @@
 extends Node
 class_name RSVetting
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSVetting")
+static var _log: RSLog = RSLog.new(&"RSVetting")
 
 var vetting_filepath: String:
 	get(): return RSSettings.data_dir + "/" + RSSettings.RS_VETTING_FILE_NAME

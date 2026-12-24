@@ -1,24 +1,18 @@
 extends Node
 class_name RSNivekRelay
 
-## Consumes the nivek overlay relay over a websocket and re-emits its events:
-## cheers and channel-point redemptions as the same RSTwitchEventData signals
-## the rest of the app already listens to (see RSTwitcher.cheered /
-## RSTwitcher.channel_points_redeemed; consumers bind to whichever of the two
-## sources RSMain.cheer_source() / RSMain.redemption_source() returns, so only
-## one delivers), power-ups and Extension interactions as RSTwitchEventData
-## too, follows as the same RSTwitchEventData signal as RSTwitcher.followed
-## (RSMain routes both sources, RSMain.follow_source(): the relay's copy only
-## while it owns follows, handles_follows, else Twitcher's), and slot machine
-## spins (kind "slots") and roulette spins (kind "roulette") as raw payload
-## Dictionaries (slots_spun, roulette_spun). Subs, gift batches, resubs and
-## raids (kinds subscribe, sub_gift, resub, raid) as the same RSTwitchEventData
-## signals as RSTwitcher (subscribed, sub_gifted, resubscribed, raided); RSMain
-## routes both sources per kind (RSMain.sub_raid_source: the relay's copy only
-## while handles_subscription confirms the kind's EventSub type). The ready
-## frame's broadcaster_user_id / broadcaster_user_login are passed on
-## (broadcaster_identity_received) so RSMain can fill a blank saved
-## broadcaster. Chat commands (!b, !nuke, ...) arrive as live-only `command`
+## Consumes the nivek overlay relay over a websocket and re-emits its events.
+## It is the only source of Twitch events. Cheers, channel-point redemptions,
+## follows and other single-viewer purchases go out as RSTwitchEventData
+## signals consumers bind to directly; slot machine spins (kind "slots") and
+## roulette spins (kind "roulette") as raw payload Dictionaries (slots_spun,
+## roulette_spun). Subs, gift batches, resubs and raids (kinds subscribe,
+## sub_gift, resub, raid) are RSTwitchEventData too, but consumers bind to
+## RSMain's signals of the same names, which drop re-sent, replayed and stale
+## ones (RSMain._on_relay_sub_raid). The ready frame's broadcaster_user_id /
+## broadcaster_user_login are passed on (broadcaster_identity_received) so
+## RSMain can fill a blank saved broadcaster. Chat messages are not relayed;
+## chat commands (!b, !nuke, ...) arrive as live-only `command`
 ## frames, not events (command_received, _handle_command): no seq, no id, never
 ## replayed, no effect on the cursor. Unknown kinds are logged and skipped. Every event
 ## advances the cursor, whatever its kind. Relay RSTwitchEventData carries the
@@ -61,30 +55,26 @@ class_name RSNivekRelay
 ## write_cursor_file), so a crash mid-write can't truncate it to 0 and replay
 ## everything.
 ##
-## Why route cheers and redemptions through nivek instead of straight from
-## Twitch: durable replay, and no Twitch app credentials on the streamer's PC.
+## Why events come through nivek instead of straight from Twitch: durable
+## replay, and no Twitch app credentials on the streamer's PC.
 ## The server keeps a per-broadcaster ordered log; we persist the highest seq we
 ## have processed and send it as `since` on (re)connect, so a restart or dropped
 ## socket replays every missed event exactly once instead of losing it.
 
-## Mirrors RSTwitcher.cheered so consumers can bind to either source.
+## A cheer (type "channel.cheer").
 signal cheered(data: RSTwitchEventData)
 
-## Mirrors RSTwitcher.channel_points_redeemed so consumers can bind to either
-## source (RSMain.redemption_source()). `data` has the type
-## "channel.channel_points_custom_reward_redemption.add" and the same fields
-## RSTwitcher fills (redemption_event_body).
+## A channel-point redemption. `data` has the type
+## "channel.channel_points_custom_reward_redemption.add"
+## (redemption_event_body).
 signal channel_points_redeemed(data: RSTwitchEventData)
 
-## Mirrors RSTwitcher.followed. RSMain listens to both and passes each follow
-## on from one source only (RSMain.follow_source(), handles_follows). `data`
-## has the type "channel.follow" and the same fields RSTwitcher fills, rebuilt
-## from nivek's FollowPayload (follow_event_body).
+## A follow. `data` has the type "channel.follow" (follow_event_body). RSCustom
+## dedupes and refuses replayed or stale ones.
 signal followed(data: RSTwitchEventData)
 
-## Mirror RSTwitcher.subscribed / sub_gifted / resubscribed / raided. RSMain
-## listens to both sources and passes each event on once
-## (RSMain.sub_raid_source, handles_subscription). `data` has the Twitch type
+## Subs, gift batches, resubs and raids. Only RSMain listens and passes each
+## event on once (RSMain._on_relay_sub_raid). `data` has the Twitch type
 ## (channel.subscribe, channel.subscription.gift, channel.subscription.message,
 ## channel.raid), rebuilt from nivek's flat payload (sub_event_body,
 ## sub_gift_event_body, resub_event_body, raid_event_body).
@@ -99,8 +89,7 @@ signal raided(data: RSTwitchEventData)
 ## broadcaster_id / broadcaster_name from it (RSMain.apply_relay_identity).
 signal broadcaster_identity_received(user_id: String, user_login: String)
 
-## Custom Power-up redemptions (paid with Bits). These have no twitcher
-## equivalent -- the addon predates the event -- so they only come via nivek.
+## Custom Power-up redemptions (paid with Bits).
 signal power_up_redeemed(data: RSTwitchEventData)
 
 ## Twitch Extension Bits interactions (a Bits-in-Extensions product purchase from
@@ -151,9 +140,7 @@ signal goal_unlocked(data: Dictionary, meta: Dictionary)
 ## broadcaster changed (nivek PR #315): a ready frame carrying
 ## `enabled_subscription_types`, or a live `subscriptions` frame (revocation, webhook
 ## verification completing, startup reconciliation finishing after we
-## connected). `types` is the new set, sorted. Ownership of follows
-## (handles_follows) follows it at once; RSMain reads it per event, so nothing
-## has to rebind.
+## connected). `types` is the new set, sorted.
 signal enabled_subscription_types_changed(types: PackedStringArray)
 
 ## A viewer's chat command (`command` frame). `cmd` is command_parse's
@@ -167,7 +154,7 @@ signal command_received(cmd: Dictionary)
 ## The config window listens so it can show whether the device token works.
 signal status_changed
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSNivekRelay")
+static var _log: RSLog = RSLog.new(&"RSNivekRelay")
 
 # Wire protocol (matches cmd/core-api/endpoints/overlay/connect.go +
 # internal/libraries/overlayrelay/const.go).
@@ -186,31 +173,30 @@ const _KIND_REDEMPTION := "redemption"
 const _KIND_POWER_UP := "power_up"
 const _KIND_EXTENSION := "extension"
 const _KIND_FOLLOW := "follow"
-## The EventSub type nivek must have confirmed (`enabled_subscription_types` in
-## the ready frame or a later `subscriptions` frame) before the relay owns
-## follows (handles_follows); otherwise Twitcher delivers them
-## (RSMain.follow_source).
-const FOLLOW_SUBSCRIPTION := "channel.follow"
 const _KIND_SUBSCRIBE := "subscribe"
 const _KIND_SUB_GIFT := "sub_gift"
 const _KIND_RESUB := "resub"
 const _KIND_RAID := "raid"
-## Relay kind -> the EventSub type nivek must have confirmed before the relay
-## owns that kind (handles_subscription; RSMain.sub_raid_source), which is
-## also the RSTwitchEventData type both sources build.
+## Relay kind -> its EventSub type, which is also the RSTwitchEventData type.
 const SUB_RAID_SUBSCRIPTIONS := {
 	"subscribe": "channel.subscribe",
 	"sub_gift": "channel.subscription.gift",
 	"resub": "channel.subscription.message",
 	"raid": "channel.raid",
 }
-## Relay kind -> the signal it is emitted on (same name on RSTwitcher and RSMain).
+## Relay kind -> the signal it is emitted on (same name on RSMain).
 const SUB_RAID_SIGNALS := {
 	"subscribe": &"subscribed",
 	"sub_gift": &"sub_gifted",
 	"resub": &"resubscribed",
 	"raid": &"raided",
 }
+## The EventSub types the overlay shows something for. nivek confirming them is
+## only logged (_log_missing_types); events are shown whenever they arrive.
+const EXPECTED_SUBSCRIPTIONS: Array[String] = [
+	"channel.cheer", "channel.channel_points_custom_reward_redemption.add", "channel.follow",
+	"channel.subscribe", "channel.subscription.gift", "channel.subscription.message", "channel.raid",
+]
 const _KIND_SLOTS := "slots"
 const _KIND_ROULETTE := "roulette"
 const _KIND_GOAL := "goal"
@@ -226,7 +212,7 @@ const _CURSOR_PATH := "user://nivek_relay_cursor.txt"
 # ends with "\n" once complete, so _load_cursor can trust a leftover one.
 const _CURSOR_TMP_PATH := "user://nivek_relay_cursor.txt.tmp"
 
-var _ws: WebsocketClient
+var _ws: RSWebSocket
 var _last_seq: int = 0
 var _ready_seen: bool = false
 # Highest seq seen on the current connection (0 at open). Rule 1 in the class
@@ -253,8 +239,7 @@ var _replayed_goal_unlocked: Dictionary = {}
 # `subscriptions` frame; a set: type -> true). Each update replaces the whole
 # set. Empty until nivek sends one (it omits the field while it doesn't know
 # yet; an older nivek never sends it) and after the socket closes or restarts
-# (_reset_connection_state, _on_closed), so follows fall back to Twitcher
-# whenever the relay is not connected, caught up and confirmed.
+# (_reset_connection_state, _on_closed).
 var _enabled_subscription_types: Dictionary = {}
 # True once nivek sent an enabled_subscription_types set on the current connection
 # (possibly empty). Cleared with _enabled_subscription_types.
@@ -288,10 +273,8 @@ var events_skipped: int = 0
 var cursor_resets: int = 0
 
 
-## True when the relay is configured. When false, RSMain.cheer_source() and
-## RSMain.redemption_source() fall back to the direct-Twitch path so cheers and
-## channel-point redemptions keep working as before (follows need more than
-## this: handles_follows).
+## True when the relay is configured (address and device token). Without it no
+## event reaches the overlay.
 func is_enabled() -> bool:
 	return not _url().is_empty() and not _token().is_empty()
 
@@ -306,12 +289,12 @@ var started: bool = false
 func start() -> void:
 	started = true
 	if not is_enabled():
-		_log.i("nivek relay disabled (relay url or device token not set); cheers, channel-point redemptions, follows, subs and raids stay on the Twitch path")
+		_log.i("nivek relay disabled (relay url or device token not set): no events or chat commands will arrive. Set the device token in the config window")
 		return
 
 	_last_seq = _load_cursor()
 
-	_ws = WebsocketClient.new()
+	_ws = RSWebSocket.new()
 	_ws.name = &"NivekWebsocket"
 	_ws.connection_url = _url()
 	add_child(_ws)
@@ -357,19 +340,9 @@ func enabled_subscription_types() -> PackedStringArray:
 	return out
 
 
-## True when the relay owns follows right now: configured, caught up
-## ("ready") on an open connection, and FOLLOW_SUBSCRIPTION is in nivek's
-## latest enabled_subscription_types (ready frame, or a later `subscriptions`
-## frame that added or revoked types). When false, RSMain takes follows from
-## Twitcher instead and drops the relay's copy.
-func handles_follows() -> bool:
-	return handles_subscription(FOLLOW_SUBSCRIPTION)
-
-
-## True when the relay owns events of EventSub type `type` right now (same
-## rule as handles_follows): configured, caught up ("ready") on an open
-## connection, and `type` is in nivek's latest enabled_subscription_types.
-## RSMain.sub_raid_source asks this per kind (SUB_RAID_SUBSCRIPTIONS).
+## True when nivek currently delivers events of EventSub type `type`:
+## configured, caught up ("ready") on an open connection, and `type` is in its
+## latest enabled_subscription_types. Informational only.
 func handles_subscription(type: String) -> bool:
 	return _ready_seen and is_enabled() and _enabled_subscription_types.has(type)
 
@@ -439,8 +412,7 @@ func token_source() -> String:
 #   1. OS environment variable (never touches disk in the project)
 #   2. a gitignored `.env` file next to the project (see nivek_relay.env.example)
 #   3. the settings resource field (saved under the app data dir, not the repo)
-# This keeps the device token out of any tracked file. Matches how the twitcher
-# addon keeps its OAuth token in a gitignored .tres.
+# This keeps the device token out of any tracked file.
 const _ENV_FILE := "res://nivek_relay.env"
 var _env_cache: Dictionary
 var _env_loaded: bool = false
@@ -461,12 +433,13 @@ func _token() -> String:
 
 
 ## The device token _token() resolves to. For RSDiagnostics' Authorization
-## header only; never log it.
+## and RSTwitchApi's Authorization headers only; never log it.
 func device_token() -> String:
 	return _token()
 
 
-## The relay URL _url() resolves to (RSDiagnostics derives its endpoint from it).
+## The relay URL _url() resolves to (RSDiagnostics and RSTwitchApi derive their
+## addresses from it).
 func relay_url() -> String:
 	return _url()
 
@@ -528,15 +501,20 @@ func _on_open() -> void:
 	status_changed.emit()
 
 
-# One info line at ready and on each `subscriptions` update: who delivers
-# follows now (type names only).
-func _log_follow_owner(field_sent: bool) -> void:
-	var owner := "relay" if handles_follows() else "twitch (%s not confirmed)" % FOLLOW_SUBSCRIPTION
-	var note := "" if field_sent else " (no enabled_subscription_types yet: nivek doesn't know them yet, or an older nivek)"
-	var subs := PackedStringArray()
-	for kind: String in SUB_RAID_SUBSCRIPTIONS:
-		subs.append("%s from %s" % [kind, "relay" if handles_subscription(SUB_RAID_SUBSCRIPTIONS[kind]) else "twitch"])
-	_log.i("nivek relay: follows from %s%s; %s" % [owner, note, ", ".join(subs)])
+# One line at ready and on each `subscriptions` update: the event types nivek
+# has not enabled for this streamer, whose alerts can't show (type names only).
+func _log_missing_types(field_sent: bool) -> void:
+	if not field_sent:
+		_log.i("nivek relay: no enabled_subscription_types yet (nivek doesn't know them yet, or is older)")
+		return
+	var missing := PackedStringArray()
+	for type: String in EXPECTED_SUBSCRIPTIONS:
+		if not _enabled_subscription_types.has(type):
+			missing.append(type)
+	if missing.is_empty():
+		_log.i("nivek relay: every event type the overlay uses is enabled")
+	else:
+		_log.w("nivek relay: not enabled, so these events won't arrive: %s. The streamer may have to sign in with Twitch again at peanutbudderbot.com" % ", ".join(missing))
 
 
 ## Per-connection state, cleared when a connection opens (and on restart): not
@@ -551,11 +529,9 @@ func _reset_connection_state() -> void:
 
 
 func _on_closed() -> void:
-	# WebsocketClient reconnects on its own with backoff; _on_open re-sends hello
+	# RSWebSocket reconnects on its own with backoff; _on_open re-sends hello
 	# from the (advanced) cursor, so this is informational.
 	_log.i("nivek relay connection closed; will reconnect")
-	# Not connected: follows go back to Twitcher until the next ready frame
-	# confirms them again (RSMain.follow_source).
 	_enabled_subscription_types.clear()
 	_enabled_subscription_types_known = false
 	# Closed mid-replay: their seqs are already in the cursor, so judge the held
@@ -585,7 +561,7 @@ func _on_message(bytes: PackedByteArray) -> void:
 				_set_enabled_subscription_types(parse_enabled_subscription_types(frame))
 			_handle_ready_identity(frame)
 			_log.i("nivek relay caught up (ready) at seq %d" % _last_seq)
-			_log_follow_owner(_enabled_subscription_types_known)
+			_log_missing_types(_enabled_subscription_types_known)
 			_flush_replayed_slots()
 			_flush_replayed_roulette()
 			_flush_replayed_goal()
@@ -620,12 +596,10 @@ func _handle_ready_identity(frame: Dictionary) -> void:
 
 
 # A live `subscriptions` frame: nivek's complete, authoritative set of enabled
-# EventSub types for this broadcaster (not a delta). Replaces the stored set,
-# so a revoked channel.follow hands follows back to Twitcher and a newly
-# enabled one hands them to the relay (once ready), from the next event on.
+# EventSub types for this broadcaster (not a delta). Replaces the stored set.
 # Deliberately touches nothing else: no seq, cursor, _conn_seq, _newest_ts,
 # ready state or held replay (the frame has no seq / id / event). Accepted
-# before ready too; ownership still waits for ready (handles_follows).
+# before ready too.
 # A frame without an array enabled_subscription_types is ignored (set kept).
 func _handle_subscriptions(frame: Dictionary) -> void:
 	if typeof(frame.get("enabled_subscription_types")) != TYPE_ARRAY:
@@ -634,7 +608,7 @@ func _handle_subscriptions(frame: Dictionary) -> void:
 		return
 	subscriptions_updates += 1
 	_set_enabled_subscription_types(parse_enabled_subscription_types(frame))
-	_log_follow_owner(true)
+	_log_missing_types(true)
 
 
 # A live `command` frame. Deliberately touches nothing but the counter and the
@@ -746,17 +720,13 @@ func _handle_event(event: Variant) -> void:
 		_KIND_CHEER:
 			# nivek's cheer payload {user_id,user_login,user_name,is_anonymous,
 			# bits,message} lines up field-for-field with what the existing parser
-			# reads for "channel.cheer", so consumers get an identical event shape
-			# whether it came from Twitch directly or via the relay.
+			# reads for "channel.cheer".
 			if typeof(payload) == TYPE_DICTIONARY:
 				cheered.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.cheer", payload), event_id, seq, paid_ctx))
 		_KIND_REDEMPTION:
 			# nivek's flat RedemptionPayload {user_id, user_login, user_name,
 			# reward_id, reward_title, reward_cost, user_input, status} is
-			# rebuilt into the Twitch body shape RSTwitcher hands the parser, so
-			# consumers get an identical event whichever source delivered it.
-			# Emitted whether or not the relay is the redemption source: only
-			# the active source has the consumers bound (RSMain.redemption_source).
+			# rebuilt into the Twitch body shape the parser reads.
 			if typeof(payload) == TYPE_DICTIONARY:
 				var body := redemption_event_body(payload, ev.get("ts"))
 				channel_points_redeemed.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("channel.channel_points_custom_reward_redemption.add", body), event_id, seq, paid_ctx))
@@ -773,11 +743,8 @@ func _handle_event(event: Variant) -> void:
 			if typeof(payload) == TYPE_DICTIONARY:
 				extension_interaction.emit(_with_relay_ids(RSTwitchEventData.create_from_event_body("extension.bits", payload), event_id, seq, paid_ctx))
 		_KIND_FOLLOW:
-			# nivek's flat FollowPayload rebuilt into the Twitch body shape
-			# RSTwitcher hands the parser, so consumers get an identical event
-			# whichever source delivered it. Emitted whether or not the relay
-			# owns follows: RSMain drops it unless handles_follows
-			# (RSMain.follow_source). Dedupe and the replayed / stale skip happen
+			# nivek's flat FollowPayload rebuilt into the Twitch body shape the
+			# parser reads. Dedupe and the replayed / stale skip happen
 			# in RSCustom.on_followed, like redemptions. Only usernames are
 			# logged, never ids.
 			var body := follow_event_body(payload)
@@ -789,12 +756,9 @@ func _handle_event(event: Variant) -> void:
 				_log.i("nivek relay: follow (%s, seq %d) user=%s" % ["replayed" if data.relay_replay else "live", seq, data.username])
 				followed.emit(data)
 		_KIND_SUBSCRIBE, _KIND_SUB_GIFT, _KIND_RESUB, _KIND_RAID:
-			# Rebuilt into the Twitch body shape RSTwitcher hands the parser, so
-			# consumers get an identical event whichever source delivered it.
-			# Emitted whether or not the relay owns the kind: RSMain's router
-			# drops it unless handles_subscription confirms the kind, and pairs
-			# it with Twitcher's copy (RSMain._route_sub_raid). Envelope-id
-			# dedupe and the replayed / stale rule are applied there too. Only
+			# Rebuilt into the Twitch body shape the parser reads. Envelope-id
+			# dedupe and the replayed / stale rule are applied in
+			# RSMain._on_relay_sub_raid. Only
 			# usernames are logged, never ids.
 			var body := sub_raid_event_body(kind, payload)
 			if body.is_empty():
@@ -1021,7 +985,7 @@ static func _payload_bool(payload: Dictionary, key: String) -> bool:
 
 ## nivek's flat redemption payload (overlayrelay.RedemptionPayload: user_id,
 ## user_login, user_name, reward_id, reward_title, reward_cost, user_input,
-## status) rebuilt as the Twitch EventSub body RSTwitcher passes to
+## status) rebuilt as the Twitch EventSub body for
 ## RSTwitchEventData.create_from_event_body for
 ## "channel.channel_points_custom_reward_redemption.add" (reward fields nested
 ## under "reward"). Every field is optional: a missing, null or wrongly typed

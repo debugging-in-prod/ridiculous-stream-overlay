@@ -2,20 +2,18 @@ extends PanelContainer
 class_name PnlUserLive
 
 
-var live_data: TwitchStream
-var _t_user: TwitchUser
+var live_data: RSTwitchStream
 
 
 func _ready() -> void:
 	clear()
 
 
-func populate(_live_data: TwitchStream) -> void:
+func populate(_live_data: RSTwitchStream) -> void:
 	live_data = _live_data
 	set_process(live_data != null)
 	_toggle_buttons(live_data != null)
 	if not live_data: return
-	_t_user = await RS.twitcher.service.get_user_by_id(live_data.user_id)
 	
 	%btn_stream_title.text = live_data.title
 	%lb_stream_viewer_count.text = str(live_data.viewer_count)
@@ -60,7 +58,7 @@ func _process(_delta: float) -> void:
 #region Signals MOVE TO PANEL LIVE
 func _on_btn_raid_current_pressed():
 	if not live_data: return
-	RS.twitcher.raid(live_data.user_id)
+	RS.twitch_api.raid(live_data.user_id)
 	RS.pnl_settings.hide()
 
 
@@ -73,6 +71,6 @@ func _on_btn_stream_title_pressed() -> void:
 func _on_ln_chat_live_streamer_text_submitted(new_text: String) -> void:
 	%ln_chat_live_streamer.clear()
 	%ln_chat_live_streamer.edit()
-	if !_t_user: return
-	RS.twitcher.service.chat(new_text, _t_user)
+	if not live_data: return
+	RS.twitch_api.chat(new_text, live_data.user_id)
 #endregion

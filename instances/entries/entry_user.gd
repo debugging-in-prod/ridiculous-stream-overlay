@@ -72,11 +72,14 @@ func reload_profile_pic() -> void:
 
 
 func reload_all_info_from_twitch() -> void:
-	var t_user: TwitchUser = await RS.user_mng.get_t_user_from_twitch_api(user.user_id)
-	if not t_user:
-		_on_btn_delete_pressed()
+	var res: RSTwitchApi.Result = await RS.twitch_api.request_user(str(user.user_id))
+	if not res.ok:
+		# Offer to delete the entry only when the account is really gone, not when
+		# the lookup failed.
+		if res.code == RSTwitchApi.CODE_USER_NOT_FOUND:
+			_on_btn_delete_pressed()
 		return
-	user.update_from_twitch_user(t_user)
+	user.update_from_twitch_user(RSTwitchUser.from_json(res.data))
 	RS.user_mng.save_user(user)
 	update()
 	reload_profile_pic()
@@ -172,13 +175,13 @@ func _on_btn_menu_mouse_entered() -> void:
 	toggle_buttons(true)
 
 func _on_btn_promote_pressed():
-	RS.twitcher.chat(user.promotion_description)
+	RS.twitch_api.chat(user.promotion_description)
 func _on_btn_special_pressed():
 	pass # Replace with function body.
 func _on_btn_reload_pressed():
 	reload_all_info_from_twitch()
 func _on_btn_raid_pressed() -> void:
-	RS.twitcher.raid( str(user.user_id) )
+	RS.twitch_api.raid( str(user.user_id) )
 
 func _on_btn_delete_pressed() -> void:
 	%pnl_delete.show()

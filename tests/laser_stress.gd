@@ -6,12 +6,12 @@
 # with exit code 0 when done. If the overlay hangs, nothing is printed after the
 # last "STRESS:" progress line, so run it under an external timeout.
 #
-# Network: before RS starts anything, the nivek relay and Twitch are stubbed
-# out the same way as smoke_all.gd (tests/test_isolation.gd): relay env vars
+# Network: before RS starts anything, the nivek relay and Twitch API client are
+# stubbed out the same way as smoke_all.gd (tests/test_isolation.gd): relay env vars
 # unset, credentials blanked in memory, res://nivek_relay.env ignored. After
-# boot the test fails with STRESS_FAIL if the relay or Twitch came up anyway.
+# boot the test fails with STRESS_FAIL if either could connect anyway.
 # It also refuses to run outside the throwaway user data dir (RSO_SMOKE_DATA_DIR),
-# because Twitcher add-on nodes read tokens from it before this script runs.
+# because RS reads and writes that dir before this script runs.
 #
 # Run it through the wrapper (see docs/TESTING.md):
 #   SMOKE_SCENE=res://tests/laser_stress.tscn SMOKE_MARKER=STRESS_OK tests/run_smoke.sh <godot>
@@ -42,7 +42,7 @@ func _ready() -> void:
 	if not net_err.is_empty():
 		_fail("network not isolated: " + net_err)
 		return
-	print("STRESS: relay and Twitch inert")
+	print("STRESS: relay and Twitch API inert")
 	var ps: RSPhysicsScene = RS.physic_scene
 	
 	for i in BEAN_ROUNDS:

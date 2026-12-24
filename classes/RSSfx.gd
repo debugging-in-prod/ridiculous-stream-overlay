@@ -33,7 +33,7 @@ const TTS_FULL_VOLUME := 100
 ## Slider value now applied to the Effects bus (0..100).
 static var effects_volume_percent: int = 100
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSSfx")
+static var _log: RSLog = RSLog.new(&"RSSfx")
 
 
 ## Adds the Notifications and Effects buses (0 dB, send to Master) when they

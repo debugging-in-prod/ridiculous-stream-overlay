@@ -7,31 +7,21 @@
 # CAPTURE_OK and quits (CAPTURE_FAIL and exit 1 otherwise, also when any pixel
 # of the captured viewport, not only the top rows, is below full alpha). It
 # always prints
-#   CAPTURE state=<state|none> height=<h> window=<size> button_rect=<rect>
-#     button_size=<size> min_alpha_all=<a> ...
+#   CAPTURE state=<state|none> height=<h> window=<size> channel_rect=<rect>
+#     min_alpha_all=<a> ...
 # Use the wrapper:
 #   xvfb-run -a bash tests/run_capture.sh <godot> /tmp/config.png [state]
 #   CAPTURE_DRIVER=wayland bash tests/run_capture.sh <godot> /tmp/config.png [state]
 #
 # Optional user argument --state=<state> (run_capture.sh arg 3 or CAPTURE_STATE)
-# renders the config window in one Twitch state, through the RSTwitcher test
-# seams (no network, no auth.conf read or written). The connect result shows
-# inside the Twitch button (RSWinConfig.show_twitch_result); its fade is paused
-# and stepped (custom_step) to a fixed point, so every capture is the same:
-#   fresh      no saved sign-in: button "Connect with Twitcher"
-#   saved      a saved sign-in at launch: button "Reconnect with Twitcher"
-#   connected  stubbed successful connect: the button reads "Connected!" in
-#              green, held mid-fade (CAPTURE_FADE_AT of the way to the normal
-#              font colour)
-#   error      stubbed failed connect: red "Connect failed: ..." in the button,
-#              held mid-fade the same way
-#   settled    stubbed successful connect, fade stepped to the end: the button
-#              reads "Reconnect with Twitcher" in the theme's colours
-# Before the state is applied the run records the plain fresh layout (no
-# saved sign-in, "Connect with Twitcher"): window size and the Twitch button's
-# rect. In every state the window height and size and the button rect must be
-# exactly those (the config window never resizes after it is shown, and the
-# button's size doesn't depend on its text). CAPTURE_FAIL otherwise.
+# renders the config window's Channel row in one state (throwaway data dir):
+#   no_channel  no saved broadcaster: "(filled in when nivek connects)"
+#   channel     a broadcaster filled in as nivek's ready frame does it
+#               (RSMain.apply_relay_identity), while the window is shown
+# Before the state is applied the run records the plain first-start layout: the
+# window size and the Channel label's rect. In every state the window size and
+# that rect must be exactly those (the config window never resizes after it is
+# shown). CAPTURE_FAIL otherwise.
 #
 # Once the state is reached and drawn it prints
 #   CAPTURE_READY state=<state|none> height=<config window height>
@@ -45,15 +35,12 @@ extends Node
 const Isolation := preload("res://tests/test_isolation.gd")
 const Smoke := preload("res://tests/smoke_all.gd")
 const SETTLE_FRAMES := 30
-const STATES: PackedStringArray = ["fresh", "saved", "connected", "error", "settled"]
-## Where the connected/error captures hold the fade: this fraction of the way
-## from the result colour to the button's normal font colour (clearly green or
-## red, but visibly fading).
-const CAPTURE_FADE_AT := 0.3
+const STATES: PackedStringArray = ["no_channel", "channel"]
+const CAPTURE_LOGIN := "rso_capture_login"
 
-## The plain fresh layout, recorded before the state is applied.
+## The plain first-start layout, recorded before the state is applied.
 var _base_size := Vector2i.ZERO
-var _base_button := Rect2()
+var _base_channel := Rect2()
 
 
 func _ready() -> void:
@@ -73,12 +60,8 @@ func _ready() -> void:
 	if not state.is_empty() and not (state in STATES):
 		_fail("unknown --state=%s (one of %s)" % [state, ", ".join(STATES)])
 		return
-	# Before RS.start_everything() resumes, so the launch path (start() ->
-	# refresh_twitch_button) already sees the stubbed saved sign-in.
-	if not state.is_empty():
-		RS.twitcher.saved_sign_in_hook = func() -> bool: return state == "saved"
 	await RS.all_started
-	var base_err: String = await _record_fresh_base(state)
+	var base_err: String = await _record_base()
 	if not base_err.is_empty():
 		_fail(base_err)
 		return
@@ -94,16 +77,14 @@ func _ready() -> void:
 	var root := get_window()
 	var wc: RSWinConfig = RS.win_config
 	# The state is reached and drawn: tell an external screenshot tool, then keep
-	# the window as it is for CAPTURE_HOLD seconds (the result's fade stays
-	# paused, nothing resizes) so the real window, with its compositor frame, can
+	# the window as it is for CAPTURE_HOLD seconds (nothing resizes) so the real window, with its compositor frame, can
 	# be captured from outside. 0 (default) captures right away, as in CI.
 	var hold_s: float = _hold_seconds()
 	if hold_s < 0.0:
 		_fail("CAPTURE_HOLD='%s' is not a number of seconds >= 0" % OS.get_environment("CAPTURE_HOLD"))
 		return
 	var held_size: Vector2i = wc.size
-	var held_text: String = wc.btn_connect_twitch.text
-	var held_fade: float = wc.twitch_result_fade
+	var held_text: String = wc.lb_twitch_login.text
 	_print_flushed("CAPTURE_READY state=%s height=%d" % [state if not state.is_empty() else "none", wc.size.y])
 	if hold_s > 0.0:
 		print("CAPTURE holding %.1fs" % hold_s)
@@ -111,10 +92,9 @@ func _ready() -> void:
 		for i in 2:
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
-		if wc.size != held_size or not wc.visible or wc.btn_connect_twitch.text != held_text \
-				or not is_equal_approx(wc.twitch_result_fade, held_fade):
-			_fail("config window changed during the hold: %s -> %s visible=%s button '%s' -> '%s' fade %.2f -> %.2f" % [
-				held_size, wc.size, wc.visible, held_text, wc.btn_connect_twitch.text, held_fade, wc.twitch_result_fade])
+		if wc.size != held_size or not wc.visible or wc.lb_twitch_login.text != held_text:
+			_fail("config window changed during the hold: %s -> %s visible=%s channel '%s' -> '%s'" % [
+				held_size, wc.size, wc.visible, held_text, wc.lb_twitch_login.text])
 			return
 	print("CAPTURE display=%s overlay_active=%s" % [DisplayServer.get_name(), RS.overlay_active])
 	print("CAPTURE main_window hold=%s held=%s mode=%d ds_mode=%d visible=%s pos=%s size=%s render_gated=%s" % [
@@ -165,12 +145,10 @@ func _ready() -> void:
 	for y in img.get_height():
 		for x in img.get_width():
 			min_alpha_all = minf(min_alpha_all, img.get_pixel(x, y).a)
-	var btn: Button = wc.btn_connect_twitch
-	var btn_rect := Rect2(btn.global_position, btn.size)
-	print("CAPTURE state=%s height=%d window=%s button_rect=%s button_size=%s min_alpha_all=%.3f image=%dx%d button='%s' colour=%s fade=%.2f fresh_height=%d fresh_window=%s fresh_button_rect=%s" % [
-		state if not state.is_empty() else "none", wc.size.y, wc.size, btn_rect, btn.size, min_alpha_all,
-		img.get_width(), img.get_height(), btn.text, btn.get_theme_color(&"font_color").to_html(), wc.twitch_result_fade,
-		_base_size.y, _base_size, _base_button])
+	var ch_rect: Rect2 = _channel_rect()
+	print("CAPTURE state=%s height=%d window=%s channel_rect=%s min_alpha_all=%.3f image=%dx%d channel='%s' base_window=%s base_channel_rect=%s" % [
+		state if not state.is_empty() else "none", wc.size.y, wc.size, ch_rect, min_alpha_all,
+		img.get_width(), img.get_height(), wc.lb_twitch_login.text, _base_size, _base_channel])
 	var err := img.save_png(path)
 	if err != OK:
 		_fail("could not save %s (error %d)" % [path, err])
@@ -188,10 +166,10 @@ func _ready() -> void:
 		_fail("captured viewport height %d differs from the window height %d" % [img.get_height(), wc.size.y])
 		return
 	if wc.size.y != _base_size.y or wc.size != _base_size:
-		_fail("config window %s differs from the plain fresh window %s (height %d vs %d)" % [wc.size, _base_size, wc.size.y, _base_size.y])
+		_fail("config window %s differs from the plain first-start window %s (height %d vs %d)" % [wc.size, _base_size, wc.size.y, _base_size.y])
 		return
-	if not btn_rect.position.is_equal_approx(_base_button.position) or not btn_rect.size.is_equal_approx(_base_button.size):
-		_fail("Twitch button rect %s differs from the plain fresh one %s" % [btn_rect, _base_button])
+	if not ch_rect.position.is_equal_approx(_base_channel.position) or not ch_rect.size.is_equal_approx(_base_channel.size):
+		_fail("Channel label rect %s differs from the plain first-start one %s" % [ch_rect, _base_channel])
 		return
 	print("CAPTURE_OK")
 	get_tree().quit(0)
@@ -228,91 +206,41 @@ func _user_arg(prefix: String) -> String:
 	return ""
 
 
-## Records the plain fresh layout (no saved sign-in: "Connect with Twitcher")
-## that every state is compared with: the window size and the Twitch button's
-## rect. For --state=saved it first checks the launch label ("Reconnect with
-## Twitcher", from the stubbed saved sign-in), shows the fresh label for the
-## measurement, then puts the saved one back. Returns "" or what is wrong.
-func _record_fresh_base(state: String) -> String:
+## Records the plain first-start layout (no channel yet) that every state is
+## compared with: the window size and the Channel label's rect. Returns "" or
+## what is wrong.
+func _record_base() -> String:
 	var wc: RSWinConfig = RS.win_config
-	var tw: RSTwitcher = RS.twitcher
-	var btn: Button = wc.btn_connect_twitch
-	var launch_text: String = btn.text
-	var want_launch: String = RSWinConfig.TWITCH_RECONNECT_TEXT if state == "saved" else RSWinConfig.TWITCH_CONNECT_TEXT
-	if launch_text != want_launch:
-		return "at launch the Twitch button reads '%s', want '%s'" % [launch_text, want_launch]
-	var hook: Callable = tw.saved_sign_in_hook
-	tw.saved_sign_in_hook = func() -> bool: return false
-	wc.refresh_twitch_button()
 	for i in 3:
 		await get_tree().process_frame
 	_base_size = wc.size
-	_base_button = Rect2(btn.global_position, btn.size)
-	var fresh_text: String = btn.text
-	tw.saved_sign_in_hook = hook
-	wc.refresh_twitch_button()
-	print("CAPTURE fresh base height=%d window=%s button_rect=%s button='%s' launch_button='%s'" % [
-		_base_size.y, _base_size, _base_button, fresh_text, launch_text])
-	if fresh_text != RSWinConfig.TWITCH_CONNECT_TEXT:
-		return "fresh button reads '%s', want '%s'" % [fresh_text, RSWinConfig.TWITCH_CONNECT_TEXT]
+	_base_channel = _channel_rect()
+	print("CAPTURE base height=%d window=%s channel_rect=%s channel='%s'" % [
+		_base_size.y, _base_size, _base_channel, wc.lb_twitch_login.text])
+	if wc.lb_twitch_login.text != RSWinConfig.TWITCH_NO_CHANNEL_TEXT:
+		return "at launch the Channel row reads '%s', want '%s'" % [wc.lb_twitch_login.text, RSWinConfig.TWITCH_NO_CHANNEL_TEXT]
 	return ""
 
 
-## Puts the config window in `state` (see the header) and checks the button's
-## text and colour. The window size and the button rect are checked against the
-## fresh base after the capture. Returns "" or what is wrong.
+func _channel_rect() -> Rect2:
+	var lb: Label = RS.win_config.lb_twitch_login
+	return Rect2(lb.global_position, lb.size)
+
+
+## Puts the Channel row in `state` (see the header) and checks its text. The
+## window size and the label's rect are checked against the base after the
+## capture. Returns "" or what is wrong.
 func _apply_state(state: String) -> String:
 	var wc: RSWinConfig = RS.win_config
-	var tw: RSTwitcher = RS.twitcher
-	var btn: Button = wc.btn_connect_twitch
-	# Theme colour, read with no result showing (no overrides).
-	wc.clear_twitch_result()
-	var theme_font: Color = btn.get_theme_color(&"font_color")
-	var want_text: String = RSWinConfig.TWITCH_CONNECT_TEXT
-	var prefix_only := false
-	var want_color: Color = theme_font
-	match state:
-		"saved", "settled":
-			want_text = RSWinConfig.TWITCH_RECONNECT_TEXT
-		"connected":
-			want_text = RSWinConfig.TWITCH_RESULT_OK_TEXT
-			want_color = RSWinConfig.TWITCH_RESULT_OK_COLOR.lerp(theme_font, CAPTURE_FADE_AT)
-		"error":
-			want_text = RSWinConfig.TWITCH_RESULT_ERROR_PREFIX
-			prefix_only = true
-			want_color = RSWinConfig.TWITCH_RESULT_ERROR_COLOR.lerp(theme_font, CAPTURE_FADE_AT)
-	if state in ["connected", "error", "settled"]:
-		var succeed: bool = state != "error"
-		tw.authorize_hook = func() -> bool: return succeed
-		await wc._on_btn_connect_twitch_pressed()
-		var tween: Tween = wc.twitch_result_tween
-		if tween == null or not tween.is_valid():
-			return "state %s: no result fade after the connect" % state
-		# Deterministic: paused at once, then stepped (never left to run).
-		tween.pause()
-		if state == "settled":
-			tween.custom_step(RSWinConfig.TWITCH_RESULT_FADE_S + 0.1)
-		else:
-			tween.custom_step(RSWinConfig.TWITCH_RESULT_FADE_S * CAPTURE_FADE_AT)
-	var color: Color = btn.get_theme_color(&"font_color")
-	print("CAPTURE state=%s button='%s' colour=%s want_colour=%s fade=%.2f showing=%s tween=%s" % [
-		state, btn.text, color.to_html(), want_color.to_html(), wc.twitch_result_fade, wc.is_twitch_result_showing(),
-		wc.twitch_result_tween])
-	var text_ok: bool = (btn.text.begins_with(want_text) and btn.text.length() > want_text.length()) if prefix_only \
-		else btn.text == want_text
-	if not text_ok:
-		return "state %s: button reads '%s', want '%s%s'" % [state, btn.text, want_text, "..." if prefix_only else ""]
-	if not _color_near(color, want_color, 0.02):
-		return "state %s: button colour %s, want %s" % [state, color.to_html(), want_color.to_html()]
-	if state in ["connected", "error"] and not (wc.is_twitch_result_showing() and is_equal_approx(wc.twitch_result_fade, CAPTURE_FADE_AT)):
-		return "state %s: result not held mid-fade (fade %.2f, want %.2f)" % [state, wc.twitch_result_fade, CAPTURE_FADE_AT]
-	if state == "settled" and (wc.is_twitch_result_showing() or wc.twitch_result_tween != null):
-		return "state settled: result still showing"
+	var want: String = RSWinConfig.TWITCH_NO_CHANNEL_TEXT
+	if state == "channel":
+		want = CAPTURE_LOGIN
+		RS.apply_relay_identity("1", CAPTURE_LOGIN)
+	for i in 3:
+		await get_tree().process_frame
+	if wc.lb_twitch_login.text != want:
+		return "state %s: the Channel row reads '%s', want '%s'" % [state, wc.lb_twitch_login.text, want]
 	return ""
-
-
-static func _color_near(a: Color, b: Color, tol: float) -> bool:
-	return absf(a.r - b.r) <= tol and absf(a.g - b.g) <= tol and absf(a.b - b.b) <= tol and absf(a.a - b.a) <= tol
 
 
 func _fail(why: String) -> void:

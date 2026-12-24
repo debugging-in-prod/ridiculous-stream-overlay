@@ -43,33 +43,6 @@ static func get_sfx_path() -> String: return data_dir.path_join(RS_SFX_FOLDER)
 static func get_logs_path() -> String: return data_dir.path_join(RS_LOG_FOLDER)
 static func get_summaries_path() -> String: return data_dir.path_join(RS_SUMMARIES)
 
-static var project_settings_twitch_publish: bool:
-	get: return ProjectSettings.get_setting("ridiculous_stream/twitch/publish", false)
-
-static var project_settings_twitch_client_id: String:
-	get: return ProjectSettings.get_setting("ridiculous_stream/twitch/client_id", "")
-
-static var project_settings_twitch_redirect_uri: String:
-	get: return ProjectSettings.get_setting("ridiculous_stream/twitch/redirect_uri", "http://localhost:7170")
-
-static var project_settings_twitch_grant_type: OAuth.AuthorizationFlow:
-	get:
-		var default_grant_type := OAuth.AuthorizationFlow.AUTHORIZATION_CODE_FLOW
-		if project_settings_twitch_publish:
-			default_grant_type = OAuth.AuthorizationFlow.IMPLICIT_FLOW
-
-		var default_grant_type_key := OAuth.AuthorizationFlow.keys()[default_grant_type] as String
-		var grant_type_key := ProjectSettings.get_setting(
-			"ridiculous_stream/twitch/grant_type",
-			default_grant_type_key
-		) as String
-		var grant_type := OAuth.AuthorizationFlow.get(
-			grant_type_key,
-			default_grant_type
-		) as OAuth.AuthorizationFlow
-		return grant_type
-
-
 const LOCAL_RES_FOLDER = "res://local_res/"
 const RS_SETTINGS_FILE_NAME = "settings.tres"
 const RS_VETTING_FILE_NAME = "user_vetting_list.json"
@@ -119,9 +92,6 @@ func is_cut_off() -> bool:
 
 
 @export var welcome_version: String = &""
-
-@export var twitch_features_enabled: Array[String] = []
-@export var twitch_scopes: Array[String] = []
 
 # RS settings
 @export var app_scale: float = 1.0
@@ -244,7 +214,6 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 ## skips it while false, so an untouched file gains no line. No migration.
 @export var share_diagnostics_enabled := false
 
-@export var auto_connect : bool = false
 # max_messages_in_chat (default 100) was removed: it was never used, and
 # the on-screen chat panel it was meant for is gone. Older settings.tres files
 # still contain it; it is listed in RETIRED_KEYS, so the loader ignores it
@@ -424,7 +393,14 @@ var _explicit_keys: Dictionary = {}
 ## hold them: they are ignored on load and the next save drops them. Every
 ## other key the script doesn't know is kept (_unknown_keys).
 const RETIRED_KEYS: Array[StringName] = [&"max_messages_in_chat", &"shut_down_stream_reward_enabled"]
-## Keys this version doesn't know (written by a newer version), in file order:
+## Keys of the direct Twitch sign-in earlier versions had (the streamer's own
+## Twitch application and its options). Nothing reads them any more (only
+## RSDiagnostics, to keep their values out of a report). They are kept in the
+## file unchanged, like an unknown key, so going back to an earlier version
+## still works; unknown_keys() leaves them out.
+const LEGACY_TWITCH_KEYS: Array[StringName] = [&"twitch_features_enabled", &"twitch_scopes", &"auto_connect", &"client_id", &"client_secret", &"redirect_url", &"redirect_port"]
+## Keys this version doesn't know (written by a newer version, or one of
+## LEGACY_TWITCH_KEYS), in file order:
 ## key -> value as loaded. Written back unchanged on every save (in
 ## _get_property_list, before settings_file_end), so running an older version
 ## for a while (e.g. the stable tag) never drops a newer version's settings.
@@ -435,13 +411,24 @@ var _unknown_keys: Dictionary = {}
 func unknown_keys() -> PackedStringArray:
 	var out := PackedStringArray()
 	for key: StringName in _unknown_keys:
-		out.append(String(key))
+		if not LEGACY_TWITCH_KEYS.has(key):
+			out.append(String(key))
+	return out
+
+
+## The old Twitch application's ID and secret, when the file still holds them.
+## For RSDiagnostics' redaction only; never log or show them.
+func legacy_secret_values() -> PackedStringArray:
+	var out := PackedStringArray()
+	for key: StringName in [&"client_id", &"client_secret"]:
+		if _unknown_keys.has(key):
+			out.append(str(_unknown_keys[key]))
 	return out
 
 
 # Called by the resource loader (Object.set) for properties the script doesn't
 # declare: the end marker, renamed keys (LEGACY_RENAMED_KEYS), retired keys
-# (RETIRED_KEYS, ignored) and keys from newer versions (kept). Only plain
+# (RETIRED_KEYS, ignored) and keys from newer versions or the old Twitch sign-in (kept). Only plain
 # identifiers are kept: "script", "metadata/..." and the Resource properties
 # never get here as unknown keys (Object.set handles them), and anything else
 # is left to Godot.
@@ -488,53 +475,16 @@ func _get_property_list() -> Array[Dictionary]:
 	out.append({"name": FILE_END_KEY, "type": TYPE_BOOL, "usage": PROPERTY_USAGE_STORAGE})
 	return out
 
-# Nivek overlay relay (durable cheer feed). Leave blank to keep cheers on the
-# direct-Twitch path. When both are set, RSNivekRelay becomes the cheer source.
-# url e.g. "wss://peanutbudderbot.com/api/overlay/connect"; token is a device
-# token minted from the nivek dashboard for this broadcaster.
+# nivek: every event reaches the overlay through its relay (RSNivekRelay) and
+# everything the overlay does on Twitch goes through its API (RSTwitchApi, same
+# host and token). url e.g. "wss://peanutbudderbot.com/api/overlay/connect";
+# token is a device token minted from the nivek dashboard for this broadcaster.
 @export var nivek_relay_url: String = "wss://peanutbudderbot.com/api/overlay/connect"
 @export var nivek_device_token: String = ""
 
-# Twitcher settings
+# The streamer's Twitch account
 ## Blank on a fresh install: filled (with broadcaster_name, when that is blank
-## too) from the signed-in account after the first Twitch sign-in
-## (RSTwitcher.ensure_broadcaster_id). A saved value is never replaced.
+## too) from the nivek relay's ready frame (RSMain.apply_relay_identity). A
+## saved value is never replaced.
 @export var broadcaster_id: String
 @export var broadcaster_name: String
-@export var client_id: String
-@export var client_secret: String
-## Blank means TWITCH_REDIRECT_URL_DEFAULT (effective_redirect_url). The blank
-## is kept as it is (never written as the default), so a saved value keeps its
-## meaning and an old settings.tres needs no migration.
-@export var redirect_url: String
-@export var redirect_port: int = 7170
-
-## The local OAuth redirect URL Twitcher listens on in this repo: the
-## OAuthSetting in rs_main.tscn (smoke check twitch_zero_setup compares them).
-## Register exactly this URL as an "OAuth Redirect URL" of the Twitch
-## application (dev.twitch.tv/console); the config window's credentials drawer
-## shows it.
-const TWITCH_REDIRECT_URL_DEFAULT := "http://localhost:18297"
-
-
-## redirect_url, or TWITCH_REDIRECT_URL_DEFAULT when it is blank.
-func effective_redirect_url() -> String:
-	var url: String = redirect_url.strip_edges()
-	return url if not url.is_empty() else TWITCH_REDIRECT_URL_DEFAULT
-
-
-## The Twitch application is set up: client ID and secret (config window
-## drawer) and a redirect URL (blank = the default). Enough to sign in; the
-## broadcaster is read from that sign-in when it is blank.
-func is_twitch_app_setup() -> bool:
-	if !client_id: return false
-	if !client_secret: return false
-	if effective_redirect_url().is_empty(): return false
-	if !redirect_port: return false
-	return true
-
-
-## Everything Twitch needs to subscribe: the application and the broadcaster.
-func is_twitcher_setup() -> bool:
-	if !broadcaster_id: return false
-	return is_twitch_app_setup()

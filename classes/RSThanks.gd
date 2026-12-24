@@ -6,7 +6,7 @@ class_name RSThanks
 ## RSCheer and RSSlots.
 ##
 ## Credited (from RSCustom, after the relay-id dedupe, so a duplicate id never
-## makes a second banner): cheers (on_cheered, relay or direct Twitch path) and
+## makes a second banner): cheers (on_cheered) and
 ## power-ups / extension SKUs whose effect was accepted (RSEffects.run returned
 ## STARTED or QUEUED). Replays after a
 ## restart are credited like live events, same as the effects they credit.
@@ -31,7 +31,7 @@ class_name RSThanks
 ## event alerts (top band) and the slots corner (top right); it never evicts an
 ## alert. Built with RSOnScreen, so it stays click-through.
 
-static var _log: TwitchLogger = TwitchLogger.new(&"RSThanks")
+static var _log: RSLog = RSLog.new(&"RSThanks")
 
 ## Emitted when a banner appears (read by tests/smoke_all.gd).
 signal banner_shown(text: String)

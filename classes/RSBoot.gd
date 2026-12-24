@@ -47,7 +47,6 @@ const SCAN_DIRS: Array[String] = [
 	"res://instances",
 	"res://lib",
 	"res://ui",
-	"res://addons/twitcher",
 ]
 ## A class_name line comes before the first member; stop reading a file there,
 ## or after this many lines.
@@ -79,7 +78,7 @@ func _init() -> void:
 			missing.append(n)
 		elif cached[n] != declared[n] and not FileAccess.file_exists(cached[n]):
 			# Cached under a path that no longer exists (the script moved). A
-			# different path that exists is fine: TwitchAPI is declared twice.
+			# different path that exists is fine (a class_name declared twice).
 			missing.append(n)
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	var dry_run := OS.get_environment(ENV_DRY_RUN) == "1"

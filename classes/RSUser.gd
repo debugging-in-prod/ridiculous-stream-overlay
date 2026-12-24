@@ -133,13 +133,7 @@ func to_json() -> String:
 	return JSON.stringify(to_dict())
 
 
-func to_twitch_user() -> TwitchUser:
-	var t_user = TwitchUser.from_json(to_dict())
-	t_user.id = str(user_id)
-	return t_user
-
-
-func update_from_twitch_user(t_user: TwitchUser) -> void:
+func update_from_twitch_user(t_user: RSTwitchUser) -> void:
 	if int(t_user.id) != user_id:
 		push_warning("update_with_user: user ids are different")
 		return
@@ -234,7 +228,7 @@ static func from_json(d: Dictionary) -> RSUser:
 	return user
 
 
-static func from_twitcher_user(t_user: TwitchUser) -> RSUser:
+static func from_twitch_user(t_user: RSTwitchUser) -> RSUser:
 	var user := RSUser.new()
 	user.added_on = Time.get_unix_time_from_system()
 	

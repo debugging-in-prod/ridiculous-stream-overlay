@@ -4,7 +4,7 @@ class_name NoOBSWS
 const NoOBSAuthenticator := preload("res://lib/no-obs-ws/Authenticator.gd")
 const NoOBSEnums := preload("res://lib/no-obs-ws/Utility/Enums.gd")
 
-static var _log: TwitchLogger = TwitchLogger.new(&"NoOBSWS")
+static var _log: RSLog = RSLog.new(&"NoOBSWS")
 
 var _ws: WebSocketPeer
 # {request_id: NoOBSRequestResponse}

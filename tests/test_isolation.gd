@@ -4,21 +4,21 @@
 #
 # Timing: call stub_network() from the test scene's _ready. RSMain._ready loads
 # settings synchronously, then RSMain.start_everything() awaits one frame before
-# it starts Twitch and creates/starts the nivek relay. The main scene's _ready
+# it creates the nivek relay. The main scene's _ready
 # runs inside that gap, so the stubs land before any connection is attempted.
 # stub_network() refuses if the relay already exists, because clearing config
 # after the relay has started would not stop it.
 #
-# What this does NOT cover: nodes in rs_main.tscn (Twitcher add-on) run their
-# _ready before the test does. They only act on tokens from user://auth.conf, so
-# the throwaway user data dir set up by tests/run_smoke.* is still required;
-# is_isolated() checks for it.
+# What this does NOT cover: nodes in rs_main.tscn run their _ready before the
+# test does, and RS reads and writes the user data dir, so the throwaway one set
+# up by tests/run_smoke.* is still required; is_isolated() checks for it.
 extends RefCounted
 
 const RELAY_ENV_VARS := ["NIVEK_DEVICE_TOKEN", "NIVEK_RELAY_URL"]
 
 
-## Disables the nivek relay and Twitch for this run. Returns "" on success, or
+## Disables the nivek relay and the Twitch API client (RSTwitchApi, which uses
+## the relay's address and device token) for this run. Returns "" on success, or
 ## why the stubs could not be applied in time.
 static func stub_network(rs: Node) -> String:
 	if rs.nivek_relay != null:
@@ -27,9 +27,6 @@ static func stub_network(rs: Node) -> String:
 		OS.unset_environment(key)
 	rs.settings.nivek_device_token = ""
 	rs.settings.nivek_relay_url = ""
-	rs.settings.auto_connect = false
-	rs.settings.client_id = "" # RSSettings.is_twitcher_setup() -> false, RSTwitcher.start() aborts
-	rs.settings.client_secret = ""
 	# RSMain adds the relay as its own child before calling start(); pin its
 	# nivek_relay.env cache empty at that point so res://nivek_relay.env in the
 	# checkout is never read.
@@ -53,8 +50,8 @@ static func is_isolated() -> bool:
 	return actual.begins_with(expected)
 
 
-## After RS.all_started: "" if the relay is inert and Twitch did not start,
-## otherwise what is wrong.
+## After RS.all_started: "" if the relay is inert and the Twitch API client has
+## no address or token to call with, otherwise what is wrong.
 static func check_network_inert(rs: Node) -> String:
 	var relay: RSNivekRelay = rs.nivek_relay
 	if relay == null:
@@ -65,6 +62,8 @@ static func check_network_inert(rs: Node) -> String:
 		return "relay is enabled (url and token resolved)"
 	if relay._ws != null:
 		return "relay created a websocket"
-	if rs.settings.is_twitcher_setup():
-		return "Twitch settings still complete; RSTwitcher.start() would connect"
+	if rs.twitch_api == null:
+		return "RS.twitch_api was never created"
+	if rs.twitch_api.is_configured():
+		return "Twitch API client is configured (address and token resolved)"
 	return ""

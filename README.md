@@ -1,6 +1,6 @@
 # Ridiculous Stream
 
-A transparent, click-through Godot overlay for Twitch streams, with Twitch chat
+A transparent, click-through Godot overlay for Twitch streams, with chat-command
 and channel-point actions, physics-based effects, follow/raid/sub alerts, user
 management and session summaries. It is meant to run on Windows and Linux.
 
@@ -9,8 +9,8 @@ This is a GDScript fork of
 Upstream has moved to Godot 4.7 with C#. This fork stays on Godot 4.6 and
 GDScript; see [ROADMAP.md](ROADMAP.md).
 
-**New install? Follow [SETUP.md](SETUP.md)** (Godot 4.6.1, Twitch sign-in,
-device token, the one-command self-check `tests/self_check.sh` /
+**New install? Follow [SETUP.md](SETUP.md)** (Godot 4.6.1, device
+token, the one-command self-check `tests/self_check.sh` /
 `tests/self_check.ps1`, and what "working" looks like). It is written for
 people and for coding agents.
 
@@ -26,17 +26,17 @@ Channel-specific behaviour of the author's channel is off by default (see
   as an ordinary window.
 - The bundled add-ons and native libraries, including Rapier2D and the
   `rs_clickthrough` GDExtension.
-- A Twitch account and a Twitch application (client ID and secret) for Twitch
-  features.
-- Optional: a nivek relay device token for Bits/extension events and chat
-  commands (`!b`, `!nuke`, ...; they come only through nivek).
+- A Twitch account signed in at <https://peanutbudderbot.com> and a device
+  token from there. All Twitch events, chat commands and calls to Twitch go
+  through it (the nivek relay); without one the overlay starts but nothing
+  from Twitch arrives.
 
 ## Opening and running the project
 
 1. Clone the repository and open `project.godot` in the Godot 4.6 editor, or
    run `<godot-binary> --path <repo>`. Let the first import finish.
-2. Enabled editor plugins (**Project Settings > Plugins**) are `kanban_tasks`,
-   `script-ide` and `twitcher`, all bundled. The upstream local tools
+2. Enabled editor plugins (**Project Settings > Plugins**) are `kanban_tasks`
+   and `script-ide`, both bundled. The upstream local tools
    `editorscriptmanager` and `ridiculous_coding` are not enabled and not in
    the repo.
 3. Press **F5**. The `RS` autoload loads `rs_main.tscn`; the configured main
@@ -45,12 +45,9 @@ Channel-specific behaviour of the author's channel is off by default (see
    window stays off screen until Start: minimized on Windows and X11 (a taskbar
    entry remains); on Wayland with the patched engine it can't be hidden, so it
    draws nothing and lets every click through. At this point nothing is connected
-   and nothing of the overlay shows or plays: no Twitch EventSub/chat, no nivek
-   relay. "Connect with Twitcher" only signs you in; a short "Connected!" (or
-   "Connect failed: ...") note under it confirms, and once a sign-in is saved
-   the button reads "Reconnect with Twitcher". Press **Save & Start
-   Overlay** to save the settings, close the config window and start the
-   transparent overlay; Twitch and the relay connect then. Events that arrived
+   and nothing of the overlay shows or plays. Press **Save & Start Overlay** to
+   save the settings, close the config window and start the transparent
+   overlay; the nivek relay connects then. Events that arrived
    before that are not lost: nivek keeps them and replays them once the relay
    connects, so they play once, after Start. Closing the config window with its
    X at this point quits the app.
@@ -68,56 +65,44 @@ it, or the binary is not an editor build, it shows an error with that
 command and quits (exit code 3) instead of half-starting. A normal start
 logs one `RSBOOT ok ...` line.
 
-## Twitch setup
+## Twitch and the nivek relay
 
-Twitch credentials come from `settings.tres` in the data directory (see below),
-not from `rs_main.tscn`. The secret baked into that scene is encrypted per
-install and cannot be decrypted on your machine; if it is used, Twitch sign-in
-looks successful but EventSub keeps reconnecting with code 4003.
+The overlay doesn't sign in to Twitch itself. You sign in once at
+<https://peanutbudderbot.com>, create a device token there and give it to the
+overlay. nivek, the server behind it, then:
 
-Enter your Twitch application's client ID and secret in the config window:
-open **+ Twitch app credentials** (right above **Connect with Twitcher**), fill
-both fields and press Enter, **Connect with Twitcher** or the primary button.
-The secret field is masked and always shows blank; a blank field keeps the
-saved value, and **Forget saved** clears both on the next save.
-Nothing else needs editing by hand:
-- **Redirect URL**: the drawer shows it read-only (`http://localhost:18297`,
-  the one the sign-in listens on). Add exactly that URL as an OAuth Redirect
-  URL of your Twitch application. A blank `redirect_url` in `settings.tres`
-  means this default.
-- **Broadcaster**: press **Connect with Twitcher** and sign in in the browser.
-  A blank `broadcaster_id` (and a blank `broadcaster_name`) is filled from the
-  account you signed in with and saved. A saved value is never replaced; to
-  change channel, edit `broadcaster_id` / `broadcaster_name` in
-  `settings.tres` with the app closed.
+- sends the Twitch events (cheers, channel-point redemptions, follows, subs,
+  raids), Power-ups, slot machine spins and chat commands over a websocket, and
+  replays the ones the overlay missed;
+- makes the overlay's calls to Twitch: chat replies, announcements, shoutouts,
+  raids, the stream title, rewards, and user and stream lookups
+  (`classes/RSTwitchApi.gd`).
 
-Changing the client ID (another application, or **Forget saved**) also clears
-the saved Twitch sign-in, because a token only works with the application that
-issued it; sign in again afterwards. While the overlay is running, the new ID
-is saved but the current sign-in keeps chat and events up until the next
-**Reconnect with Twitcher** or restart, which then clears it. If reading your
-account after the sign-in stalls, the connect fails after 15 s with "signed in,
-but could not read your Twitch account" instead of hanging.
-
-Without a Twitch application the overlay runs relay-only: with just a
-peanutbudder device token, **Save & Start Overlay** starts the relay and leaves
-Twitch off (one warning in the log, no reconnect loop).
-
-Keep credentials and tokens out of commits and builds. The OAuth resource files
-`twitch_oauth_setting.tres` and `twitch_oauth_token.tres` are gitignored.
-
-## nivek relay (optional)
-
-The relay delivers cheers, power-ups, Twitch Extension interactions and slot
-machine spins over a websocket and replays missed events. To enable it:
+Paste the token in the config window's device token field, or:
 
 ```bash
 cp nivek_relay.env.example nivek_relay.env   # gitignored; paste the device token
 ```
 
 The token is looked up in this order: the `NIVEK_DEVICE_TOKEN` environment
-variable, `nivek_relay.env`, then the device token field in the config window.
-Without a token the relay is disabled and cheers come from Twitch EventSub.
+variable, `nivek_relay.env`, then the config window field. Without one, no
+event arrives and calls to Twitch are skipped with a warning in the log.
+
+Your channel (**Channel** in the config window) is filled in on the first
+connection. A saved value is never replaced; to change channel, edit
+`broadcaster_id` / `broadcaster_name` in `settings.tres` with the app closed.
+
+If nivek says the Twitch sign-in is missing, expired or lacks a permission, the
+log and the device token field's tooltip say so: sign in again at
+peanutbudderbot.com. The overlay keeps running meanwhile; only the calls that
+need it are skipped.
+
+Raw chat messages are not sent to the overlay, so features that read chat text
+are idle (see [docs/FEATURES.md](docs/FEATURES.md)).
+
+Settings from versions that had their own Twitch application (client ID,
+secret, redirect URL) are ignored but kept in `settings.tres`. Keep it and your
+device token out of commits and builds.
 
 ## OBS
 
@@ -203,16 +188,12 @@ reward and the floating-menu test button, which uses PowerShell).
 | `lib/no-obs-ws/` | OBS WebSocket integration with application-specific actions |
 | `lib/games_info/` | Steam and itch.io information |
 | `lib/polygon2d-fracture/` | Polygon fracture support |
-| `addons/twitcher/` | Bundled Twitcher 2.2.2 and its dependencies |
 | `addons/godot-rapier2d/` | Native Rapier2D physics extension |
 | `addons/rs_clickthrough/` | Windows click-through GDExtension (C++; see its README to rebuild) |
 | `godot-patches/` | Engine patches for the Linux/Wayland overlay |
 | `local_res/`, `ui/`, `shaders/` | Media, UI assets and visual effects |
 | `tests/` | Automated headless smoke and stress tests |
-| `test/`, `tools/`, `example/` | Manual experiments, developer tools and examples |
-
-Generated Twitch API files can be overwritten by regeneration; consult
-`addons/twitcher/generated/README.md` before changing them.
+| `test/`, `tools/` | Manual experiments and developer tools |
 
 ## License
 

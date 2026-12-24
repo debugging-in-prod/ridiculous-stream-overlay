@@ -3,7 +3,7 @@
 extends Node
 class_name ItchIOService
 
-static var _log: TwitchLogger = TwitchLogger.new(&"ItchIOService")
+static var _log: RSLog = RSLog.new(&"ItchIOService")
 
 
 
