@@ -42,6 +42,9 @@ var roulette: RSRoulette
 var thanks: RSThanks
 # Group goal bar for the relay's "goal" / "goal_unlocked" frames (RSGoalBar).
 var goal_bar: RSGoalBar
+# The goal as last received, its contributors and the streamer's title / reward
+# edits, kept on disk (RSGoalStore). Read at launch, follows the relay from Start.
+var goal_store: RSGoalStore
 # Goal unlock effects ("chaos" bundle / celebration) and the top contributor
 # thank-you, hooked to RSGoalBar.unlock_moment (RSGoalUnlock).
 var goal_unlock: RSGoalUnlock
@@ -245,7 +248,7 @@ func start_everything() -> void:
 	add_child(diagnostics)
 	user_mng.start()
 	# Split out of RSCustom. Created before custom.start() so its forwarders
-	# always resolve. custom / slots / roulette / goal_bar / goal_unlock are started with the
+	# always resolve. custom / slots / roulette / goal_store / goal_bar / goal_unlock are started with the
 	# sources in _start_sources(); cheer, hydration and thanks only load assets / log here.
 	event_alerts = RSEventAlerts.new()
 	event_alerts.name = &"RSEventAlerts"
@@ -265,6 +268,8 @@ func start_everything() -> void:
 	thanks = RSThanks.new()
 	thanks.name = &"RSThanks"
 	$Modules.add_child(thanks)
+	goal_store = RSGoalStore.new()
+	goal_store.load_state()
 	goal_bar = RSGoalBar.new()
 	goal_bar.name = &"RSGoalBar"
 	$Modules.add_child(goal_bar)
@@ -353,6 +358,7 @@ func _start_sources() -> void:
 	custom.start()
 	slots.start()
 	roulette.start()
+	goal_store.start(nivek_relay)
 	goal_bar.start()
 	goal_unlock.start()
 	shoutout_mng.start()

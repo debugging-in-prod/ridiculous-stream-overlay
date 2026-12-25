@@ -65,13 +65,13 @@ static func empty() -> Dictionary:
 ## (never written to disk): the caller must not save over the file. Static and
 ## path-driven so the smoke test can use temp paths.
 static func read_file(path: String, tmp_path: String) -> Dictionary:
-	var tmp: Variant = _parse(tmp_path)
+	var tmp: Variant = parse_file(tmp_path)
 	if tmp != null:
 		_log.i("paid ledger: using the complete tmp file %s" % tmp_path)
 		return normalise(tmp)
 	if not FileAccess.file_exists(path):
 		return empty()
-	var main: Variant = _parse(path)
+	var main: Variant = parse_file(path)
 	if main == null:
 		var kept := preserve_bad_file(path)
 		var where := ("kept it as %s" % kept) if not kept.is_empty() \
@@ -169,9 +169,9 @@ static func write_file(path: String, tmp_path: String, ledger: Dictionary) -> Er
 	return result
 
 
-# The file parsed as a JSON object, or null (missing, unreadable, not JSON, or
-# not an object: a truncated write never parses).
-static func _parse(path: String) -> Variant:
+## The file parsed as a JSON object, or null (missing, unreadable, not JSON, or
+## not an object: a truncated write never parses). Also used by RSGoalStore.
+static func parse_file(path: String) -> Variant:
 	if not FileAccess.file_exists(path):
 		return null
 	var f := FileAccess.open(path, FileAccess.READ)
