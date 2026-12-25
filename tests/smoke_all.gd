@@ -821,6 +821,10 @@ func _run() -> void:
 	# --- non-physics effects ---
 	await _test_jumpscare_power_up()
 	await _test_jumpscare_extension()
+	await _test_jumpscare_fx(RSCustom.JumpscareFx.GRAVESCREAMER, RSCustom.GRAVESCREAMER_POWER_UP, "gravescreamer")
+	await _test_jumpscare_fx(RSCustom.JumpscareFx.LURKER, RSCustom.LURKER_POWER_UP, "the_lurker")
+	_test_lurker_pacing()
+	await _test_jumpscare_fx_abort()
 	await _test_paid_jumpscare_queue()
 	await _test_effect_cooldown()
 	await _test_effect_fifo_policy()
@@ -5662,7 +5666,8 @@ static func _has_paid_verb(text: String) -> bool:
 ##   GATE_KEVIN) with no cooldown / age limit, its
 ##   label from the catalog, clean on-stream text (label and banner without
 ##   buy/spend/purchase/donate) and a suggested price of 30-50 Bits;
-##   jumpscare_woman runs through RSCustom.jumpscare_queue with the abort hook;
+##   the scares (jumpscare_woman, gravescreamer, the_lurker) run through
+##   RSCustom.jumpscare_queue with the abort hook;
 ##   any SKU outside the catalog is gated by GATE_KEVIN; the table's default
 ##   gate is NONE.
 ## - extension_sku_extras_off: with the extras off (and the Jumpscare toggle
@@ -5718,9 +5723,10 @@ func _test_extension_catalog_extras_off() -> void:
 		var bits: int = int(row[1])
 		if bits < 30 or bits > 50:
 			problems.append("%s: suggested %d Bits" % [sku, bits])
-	var js_e: RSEffects.Entry = x.find("jumpscare_woman")
-	if js_e == null or js_e.queue != q or not js_e.abort.is_valid():
-		problems.append("jumpscare_woman: not on jumpscare_queue with its abort hook")
+	for sku: String in ["jumpscare_woman", "gravescreamer", "the_lurker"]:
+		var js_e: RSEffects.Entry = x.find(sku)
+		if js_e == null or js_e.queue != q or not js_e.abort.is_valid():
+			problems.append("%s: not on jumpscare_queue with its abort hook" % sku)
 	for key: String in x.keys():
 		if not RSCustom.GENERIC_EXTENSION_SKUS.has(key) and x.gate_for(key) != RSEffects.GATE_KEVIN:
 			problems.append("%s: outside the catalog but not gated KEVIN" % key)
@@ -5805,7 +5811,8 @@ func _test_extension_catalog_extras_off() -> void:
 	if c.power_up_effects.default_gate != RSEffects.GATE_KEVIN or c.kevin_reward_effects.default_gate != RSEffects.GATE_KEVIN:
 		gate_problems.append("default gates power_up=%s kevin_reward=%s" % [c.power_up_effects.default_gate, c.kevin_reward_effects.default_gate])
 	# Own toggles (default off), not KEVIN.
-	var pu_gates := {"jumpscare": RSCustom.GATE_JUMPSCARE, "A mullion beanz": RSCustom.GATE_MULLION_BEANZ_POWER_UP}
+	var pu_gates := {"jumpscare": RSCustom.GATE_JUMPSCARE, "Gravescreamer": RSCustom.GATE_JUMPSCARE,
+		"The Lurker": RSCustom.GATE_JUMPSCARE, "A mullion beanz": RSCustom.GATE_MULLION_BEANZ_POWER_UP}
 	for title: String in pu_gates:
 		if c.power_up_effects.gate_for(title) != pu_gates[title] or RSEffects.gate_open(c.power_up_effects.gate_for(title)):
 			gate_problems.append("power-up '%s' gate %s (want %s, closed)" % [title, c.power_up_effects.gate_for(title), pu_gates[title]])
@@ -7716,6 +7723,106 @@ func _test_jumpscare_power_up() -> void:
 
 func _test_jumpscare_extension() -> void:
 	await _test_jumpscare("relay_extension_jumpscare_woman", "extension", {"product_sku": "jumpscare_woman", "bits": 1, "user_login": SMOKE_USER})
+
+
+## Gravescreamer / The Lurker (RSCustom.JumpscareFx), one report each
+## (jumpscare_gravescreamer, jumpscare_the_lurker). The Power-up `title` and the
+## SKU `sku` are paid entries on the Jumpscare toggle (not KEVIN), on
+## jumpscare_queue with an abort hook. With the toggle off neither runs; with it
+## on each shows its own scare (0.4 s, own sound, JumpscareImage hidden) and
+## cleans up. The real length fits the queue's watchdog and the sound covers it.
+## The old jumpscare then shows its own picture and scream again.
+func _test_jumpscare_fx(fx_kind: StringName, title: String, sku: String) -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	var q: RSEffects.Queue = c.jumpscare_queue
+	var fx: Variant = c.jumpscare_fx
+	var bad: PackedStringArray = []
+	var saved_toggle: bool = RS.settings.jumpscare_enabled
+	var saved_thanks: bool = RS.settings.thanks_enabled
+	var idle := func() -> bool: return not q.is_busy() and not _jumpscare_visible()
+	if fx == null or not fx.load_assets(fx_kind):
+		_report("jumpscare_%s" % fx_kind, false, "assets missing")
+		return
+	for e: RSEffects.Entry in [c.power_up_effects.find(title), c.extension_effects.find(sku)]:
+		if e == null or not e.paid or e.gate != RSCustom.GATE_JUMPSCARE or e.queue != q or not e.abort.is_valid():
+			bad.append("entry not paid / gated / queued / abortable: %s" % (e.key if e != null else "missing"))
+	var real_s: float = fx.seconds(fx_kind) + RSCustom.JUMPSCARE_WOMAN_AUDIO_LEAD
+	if real_s + 1.0 > RSEffects.QUEUE_WATCHDOG_S or fx.sound(fx_kind).get_length() < real_s:
+		bad.append("length %.2f s, sound %.2f s, watchdog %.1f s" % [real_s, fx.sound(fx_kind).get_length(), RSEffects.QUEUE_WATCHDOG_S])
+	var frames := {
+		"power_up": {"power_up_id": "smoke", "power_up_title": title, "bits": 1, "user_login": SMOKE_USER},
+		"extension": {"product_sku": sku, "bits": 1, "user_login": SMOKE_USER},
+	}
+	if not await _until(idle, 3.0):
+		bad.append("queue not idle at the start")
+	RS.settings.thanks_enabled = false
+	c.jumpscare_seconds_override = 0.4
+	for relay_kind: String in frames:
+		var id := "smoke-fx-%s-%s" % [fx_kind, relay_kind]
+		var runs0: int = q.runs
+		RS.settings.jumpscare_enabled = false
+		_relay_frame(relay_kind, frames[relay_kind], "", id + "-off")
+		await _physics_frames(10)
+		if q.runs != runs0 or q.is_busy() or _jumpscare_visible():
+			bad.append("%s ran with the toggle off" % relay_kind)
+		RS.settings.jumpscare_enabled = true
+		_relay_frame(relay_kind, frames[relay_kind], "", id)
+		var shown: bool = await _until(_jumpscare_visible, 1.5)
+		if not shown or q.runs != runs0 + 1 or fx.kind != fx_kind or not fx.visible or c.jumpscare_image.visible \
+				or c.jumpscare_sfx.stream != fx.sound(fx_kind):
+			bad.append("%s: shown=%s kind=%s runs +%d" % [relay_kind, shown, fx.kind, q.runs - runs0])
+		if not await _until(idle, 2.5) or c.jumpscare_sfx.playing or fx.visible or not c.jumpscare_image.visible:
+			bad.append("%s: not cleaned up" % relay_kind)
+	_relay_frame("power_up", {"power_up_id": "smoke", "power_up_title": "jumpscare", "bits": 1, "user_login": SMOKE_USER}, "",
+		"smoke-fx-%s-old" % fx_kind)
+	if not await _until(_jumpscare_visible, 1.5) or not c.jumpscare_image.visible or fx.visible \
+			or c.jumpscare_sfx.stream == fx.sound(fx_kind):
+		bad.append("the old jumpscare doesn't show its own picture and scream afterwards")
+	await _until(idle, 2.5)
+	c.jumpscare_seconds_override = 0.0
+	RS.settings.jumpscare_enabled = saved_toggle
+	RS.settings.thanks_enabled = saved_thanks
+	_report("jumpscare_%s" % fx_kind, bad.is_empty(), "power_up='%s' sku=%s real_length=%.2fs problems=%s" % [title, sku, real_s, bad])
+
+
+## The Lurker's pacing (JumpscareFx.lurker_pose): nothing at the start or end,
+## the eyes open before any face shows, they blink, the face comes closer, and
+## at the stare the head is upright.
+func _test_lurker_pacing() -> void:
+	_begin()
+	var pose := func(t: float) -> Dictionary: return RSCustom.JumpscareFx.lurker_pose(t)
+	var a: Dictionary = pose.call(0.0)
+	var eyes_only: Dictionary = pose.call(2.6)
+	var blink: Dictionary = pose.call(RSCustom.JumpscareFx.LURKER_BLINKS[0])
+	var near: Dictionary = pose.call(6.0)
+	var stare: Dictionary = pose.call(6.6)
+	var end: Dictionary = pose.call(7.5)
+	var empty_ends: bool = a["dark"] == 0.0 and a["eyes"] == 0.0 and a["face"] == 0.0 \
+		and end["dark"] == 0.0 and end["eyes"] == 0.0 and end["face"] == 0.0
+	var eyes_first: bool = eyes_only["eyes"] > 0.9 and eyes_only["face"] == 0.0 and blink["eyes"] == 0.0
+	var closer: bool = near["face"] > 0.8 and near["height"] > eyes_only["height"] * 1.5 and near["tilt"] > 0.1
+	var stares: bool = stare["eyes"] > 1.0 and is_zero_approx(stare["tilt"])
+	_report("jumpscare_lurker_pacing", empty_ends and eyes_first and closer and stares,
+		"empty_ends=%s eyes_first_and_blink=%s comes_closer=%s stares=%s" % [empty_ends, eyes_first, closer, stares])
+
+
+## abort_jumpscare() on a showing Lurker hides it and stops its sound at once,
+## and the abandoned coroutine doesn't bring it back.
+func _test_jumpscare_fx_abort() -> void:
+	_begin()
+	var c: RSCustom = RS.custom
+	c.jumpscare_seconds_override = 0.6
+	c.the_lurker()
+	var shown: bool = await _until(_jumpscare_visible, 1.0)
+	c.abort_jumpscare()
+	var cleared := func() -> bool: return not _jumpscare_visible() and not c.jumpscare_sfx.playing \
+		and not c.jumpscare_fx.visible and c.jumpscare_image.visible
+	var hidden: bool = cleared.call()
+	await _wait(0.8)
+	var stays: bool = cleared.call()
+	c.jumpscare_seconds_override = 0.0
+	_report("jumpscare_fx_abort", shown and hidden and stays, "shown=%s hidden_at_once=%s stays_hidden=%s" % [shown, hidden, stays])
 
 
 ## Polls the jumpscare layer every frame until it is hidden and `q` is idle (or
