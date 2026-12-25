@@ -921,6 +921,8 @@ func _run() -> void:
 	await _test_chat_temp_widget()
 	await _test_chat_temp_silence()
 	await _test_chat_temp_reward()
+	await _test_chat_temp_own_limits()
+	await _test_chat_temp_goal_unlock()
 
 	# Last: every sound player the whole run spawned (slots, roulette, cheer,
 	# grenades, chat notifications, chaos, ...) was on its bus.
@@ -13692,8 +13694,8 @@ func _test_chat_temp_widget() -> void:
 		vp_h, "none" if bad.is_empty() else "; ".join(bad)])
 
 
-## chat_temp_silence: 14 s after the last frame the strip still shows it; past
-## 15 s it cools to 0, gradually. The frame's age is moved, not waited out.
+## chat_temp_silence: 29 s after the last frame the strip still shows it; past
+## 30 s it cools to 0, gradually. The frame's age is moved, not waited out.
 func _test_chat_temp_silence() -> void:
 	_begin()
 	var saved := _chat_temp_save()
@@ -13703,9 +13705,9 @@ func _test_chat_temp_silence() -> void:
 	RS.chat_temp.apply_settings()
 	_chat_activity_frame(20.0)
 	var full: bool = await _until(func(): return RS.chat_temp.shown_level == 1.0, 5.0)
-	RS.chat_temp._frame_ms = Time.get_ticks_msec() - 14000
+	RS.chat_temp._frame_ms = Time.get_ticks_msec() - 29000
 	var held: bool = RS.chat_temp.target_level() == 1.0
-	RS.chat_temp._frame_ms = Time.get_ticks_msec() - 15001
+	RS.chat_temp._frame_ms = Time.get_ticks_msec() - 30001
 	var target_zero: bool = RS.chat_temp.target_level() == 0.0
 	var seen := [false]
 	var at_zero := func() -> bool:
@@ -13716,7 +13718,7 @@ func _test_chat_temp_silence() -> void:
 	var still_shown: bool = RS.chat_temp.is_showing()
 	_chat_temp_restore(saved)
 	_report("chat_temp_silence", full and held and target_zero and cooled and seen[0] and still_shown,
-		"full=%s held_at_14s=%s target_0_after_15s=%s cooled=%s gradually=%s strip_stays=%s" % [
+		"full=%s held_at_29s=%s target_0_after_30s=%s cooled=%s gradually=%s strip_stays=%s" % [
 		full, held, target_zero, cooled, seen[0], still_shown])
 
 
@@ -13726,7 +13728,7 @@ func _test_chat_temp_silence() -> void:
 ## new triggered frames inside the cooldown play nothing. Once it is over the
 ## next one plays, with "chaos" as chosen. The strip's own toggles stop the
 ## reward even with goal_unlock_effects_enabled on. Without the flag, chat rising
-## to the target setting triggers once, but not during nivek's own cooldown.
+## to a lower target setting triggers, once per cooldown; offline never does.
 func _test_chat_temp_reward() -> void:
 	_begin()
 	var u: RSGoalUnlock = RS.goal_unlock
@@ -13765,7 +13767,8 @@ func _test_chat_temp_reward() -> void:
 	_chat_activity_frame(20.0, {"triggered": true, "ts": ts})
 	if RS.chat_temp.cooldown_skips != skips0:
 		bad.append("re-sent frame counted as a trigger")
-	_chat_activity_frame(16.0, {"triggered": true, "cooldown": true, "ts": _slots_time(1)})
+	_chat_activity_frame(20.0, {"triggered": true, "cooldown": true, "ts": _slots_time(1)})
+	_chat_activity_frame(16.0, {"cooldown": true, "ts": _slots_time(1)})
 	if RS.chat_temp.cooldown_skips != skips0 + 1 or not is_equal_approx(RS.chat_temp.target_level(), 0.8):
 		bad.append("in cooldown: skips +%d level %.2f" % [RS.chat_temp.cooldown_skips - skips0, RS.chat_temp.target_level()])
 	if not await _until(func(): return is_equal_approx(RS.chat_temp.shown_level, 0.8), 5.0):
@@ -13779,11 +13782,11 @@ func _test_chat_temp_reward() -> void:
 	s.chat_temp_cooldown_s = 10
 	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 9000
 	s.chat_temp_reward = "chaos"
-	_chat_activity_frame(16.0, {"triggered": true, "ts": _slots_time(2)})
+	_chat_activity_frame(20.0, {"triggered": true, "ts": _slots_time(2)})
 	if RS.chat_temp.rewards != rewards0 + 1:
 		bad.append("played 1 s before the cooldown ended")
 	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 10001
-	_chat_activity_frame(16.0, {"triggered": true, "ts": _slots_time(3)})
+	_chat_activity_frame(20.0, {"triggered": true, "ts": _slots_time(3)})
 	if RS.chat_temp.rewards != rewards0 + 2 or u.chaos_runs != chaos0 + 1:
 		bad.append("after the cooldown: rewards +%d chaos +%d" % [RS.chat_temp.rewards - rewards0, u.chaos_runs - chaos0])
 	u.stop_now()
@@ -13808,25 +13811,148 @@ func _test_chat_temp_reward() -> void:
 	# --- target setting, no nivek flag ---
 	s.chat_temp_target_mpm = 10
 	_chat_temp_forget()
-	_chat_activity_frame(12.0, {"cooldown": true})
-	_chat_activity_frame(12.0)
-	if RS.chat_temp.rewards != rewards0 + 2:
-		bad.append("fired for chat already hot in nivek's cooldown")
 	_chat_activity_frame(5.0)
+	if RS.chat_temp.rewards != rewards0 + 2:
+		bad.append("fired below the target setting")
 	_chat_activity_frame(12.0)
 	if RS.chat_temp.rewards != rewards0 + 3:
 		bad.append("target setting reached: rewards +%d" % (RS.chat_temp.rewards - rewards0 - 2))
-	RS.chat_temp._reward_ms = -1
 	_chat_activity_frame(13.0)
-	_chat_activity_frame(12.0, {"live": false, "triggered": true})
 	if RS.chat_temp.rewards != rewards0 + 3:
-		bad.append("fired again while still hot, or offline")
+		bad.append("fired again inside the cooldown")
 	var done: bool = await _until(func(): return not u.is_busy(), 5.0)
+	var refused0: int = RS.chat_temp.refused
+	_chat_temp_forget()
+	_chat_activity_frame(12.0, {"live": false, "triggered": true})
+	if RS.chat_temp.rewards != rewards0 + 3 or RS.chat_temp.refused != refused0:
+		bad.append("fired offline")
 
 	_chat_temp_restore(saved)
 	_unlock_restore(saved_unlock)
 	_report("chat_temp_reward", calm and done and bad.is_empty(), "calm=%s queue_done=%s rewards=%d problems: %s" % [
 		calm, done, RS.chat_temp.rewards - rewards0, "none" if bad.is_empty() else "; ".join(bad)])
+
+
+## chat_temp_own_limits: the overlay's own target and cooldown control the
+## reward, not nivek's (20/min, 180 s). Target 100: a triggered frame at 20/min
+## plays nothing; reaching 100/min while nivek reports its cooldown plays exactly
+## one reward. Cooldown 60 s: nothing at 59 s, and chat that stayed hot the whole
+## time plays again past 60 s, so the cooldown never used up the rise (_was_hot).
+## The reward's age is moved, not waited out.
+func _test_chat_temp_own_limits() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var saved_unlock := _unlock_save()
+	var saved := _chat_temp_save()
+	var s: RSSettings = RS.settings
+	var bad: PackedStringArray = []
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0, 15.0)
+	_chaos_test_timing()
+	u.seconds_scale = 0.1
+	s.chat_temp_enabled = true
+	s.chat_temp_reward_enabled = true
+	s.chat_temp_reward = "celebration"
+	s.chat_temp_target_mpm = 100
+	s.chat_temp_cooldown_s = 180
+	RS.chat_temp.apply_settings()
+	_chat_temp_forget()
+	var rewards0: int = RS.chat_temp.rewards
+	var cel0: int = u.celebrations
+
+	# --- (a) nivek's flag with the strip 20 % full ---
+	_chat_activity_frame(20.0, {"triggered": true})
+	if RS.chat_temp.rewards != rewards0 or u.celebrations != cel0 or u.is_busy():
+		bad.append("target 100: played at 20/min")
+
+	# --- (b) the target reached during nivek's cooldown ---
+	for mpm: float in [100.0, 100.0, 110.0]:
+		_chat_activity_frame(mpm, {"cooldown": true})
+	if RS.chat_temp.rewards != rewards0 + 1 or u.celebrations != cel0 + 1:
+		bad.append("100/min in nivek's cooldown: rewards +%d played +%d" % [
+			RS.chat_temp.rewards - rewards0, u.celebrations - cel0])
+	if not await _until(func(): return not u.is_busy() and u.queue.gap_left_s() <= 0.0, 5.0):
+		bad.append("first reward never ended")
+
+	# --- (c) 60 s local cooldown, chat hot all along ---
+	s.chat_temp_cooldown_s = 60
+	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 59000
+	_chat_activity_frame(100.0, {"cooldown": true})
+	if RS.chat_temp.rewards != rewards0 + 1:
+		bad.append("60 s cooldown: played at 59 s")
+	if RS.chat_temp._was_hot:
+		bad.append("rise used up inside the cooldown")
+	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 60001
+	_chat_activity_frame(100.0, {"cooldown": true})
+	_chat_activity_frame(100.0, {"cooldown": true})
+	if RS.chat_temp.rewards != rewards0 + 2 or u.celebrations != cel0 + 2:
+		bad.append("still hot after 60 s: rewards +%d played +%d" % [
+			RS.chat_temp.rewards - rewards0, u.celebrations - cel0])
+	var done: bool = await _until(func(): return not u.is_busy(), 5.0)
+
+	_chat_temp_restore(saved)
+	_unlock_restore(saved_unlock)
+	_report("chat_temp_own_limits", calm and done and bad.is_empty(), "calm=%s queue_done=%s problems: %s" % [
+		calm, done, "none" if bad.is_empty() else "; ".join(bad)])
+
+
+## chat_temp_goal_unlock: chat rewards share the goal unlock queue but never cost
+## a goal its effect. Two goal unlocks behind a playing chat reward both wait and
+## play; a chat trigger meanwhile is refused, takes no slot and starts no
+## cooldown. MAX_AGE_S outlasts two unscaled chaos bundles and their gaps.
+func _test_chat_temp_goal_unlock() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var saved_unlock := _unlock_save()
+	var saved := _chat_temp_save()
+	var s: RSSettings = RS.settings
+	var bad: PackedStringArray = []
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0, 15.0)
+	_chaos_test_timing()
+	u.seconds_scale = 0.1
+	u.beans_override = 1
+	s.goal_unlock_effects_enabled = true
+	s.chat_temp_enabled = true
+	s.chat_temp_reward_enabled = true
+	s.chat_temp_reward = "celebration"
+	s.chat_temp_target_mpm = 20
+	RS.chat_temp.apply_settings()
+	_chat_temp_forget()
+	if RSGoalUnlock.MAX_AGE_S <= 2.0 * (RSGoalUnlock.CHAOS_S + RSGoalUnlock.QUEUE_GAP_S):
+		bad.append("MAX_AGE_S %.0f too short for two chaos bundles" % RSGoalUnlock.MAX_AGE_S)
+	for key: String in u.effects.keys():
+		if u.effects.find(key).max_age_s != RSGoalUnlock.MAX_AGE_S:
+			bad.append("'%s' max age %.0f" % [key, u.effects.find(key).max_age_s])
+	var rewards0: int = RS.chat_temp.rewards
+	var refused0: int = RS.chat_temp.refused
+	var cel0: int = u.celebrations
+	var chaos0: int = u.chaos_runs
+	var stale0: int = u.queue.stale
+	var dropped0: int = u.queue.dropped
+
+	_chat_activity_frame(20.0)
+	if RS.chat_temp.rewards != rewards0 + 1:
+		bad.append("chat reward not played on an idle queue")
+	if not u.play("chaos") or u.queue.waiting_count() != 1:
+		bad.append("goal unlock not waiting behind the chat reward")
+	_chat_temp_forget()
+	_chat_activity_frame(20.0)
+	if RS.chat_temp.rewards != rewards0 + 1 or RS.chat_temp.refused != refused0 + 1 \
+			or u.queue.waiting_count() != 1 or RS.chat_temp.cooldown_left_s() > 0.0:
+		bad.append("busy queue: rewards +%d refused +%d waiting %d cooldown %.0f s" % [RS.chat_temp.rewards - rewards0,
+			RS.chat_temp.refused - refused0, u.queue.waiting_count(), RS.chat_temp.cooldown_left_s()])
+	if not u.play("celebration") or u.queue.waiting_count() != 2:
+		bad.append("second goal unlock found no slot")
+	var done: bool = await _until(func(): return not u.is_busy(), 15.0)
+	if u.chaos_runs != chaos0 + 1 or u.celebrations != cel0 + 2 or u.queue.stale != stale0 or u.queue.dropped != dropped0:
+		bad.append("played chaos +%d celebration +%d, stale +%d dropped +%d" % [u.chaos_runs - chaos0,
+			u.celebrations - cel0, u.queue.stale - stale0, u.queue.dropped - dropped0])
+
+	_chat_temp_restore(saved)
+	_unlock_restore(saved_unlock)
+	_report("chat_temp_goal_unlock", calm and done and bad.is_empty(), "calm=%s queue_done=%s problems: %s" % [
+		calm, done, "none" if bad.is_empty() else "; ".join(bad)])
 
 
 # ============================ nivek Twitch API ================================

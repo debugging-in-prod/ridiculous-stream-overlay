@@ -16,19 +16,20 @@
 ## nor a cooldown resets it. After SILENCE_S without a frame, or when the stream
 ## is offline (live false), it cools to 0.
 ##
-## Trigger: either of
-## - nivek's `triggered` flag, always honoured, whatever the target here is;
-## - the displayed level rising to 1.0, so a target below nivek's own fires
-##   sooner. Only on the way up (chat that stays hot fires once), and not while
-##   nivek reports its own cooldown (it already triggered for this burst).
+## Trigger: only with the strip full (displayed level 1.0), so the target here
+## decides, not nivek's own. Either of
+## - the level reaching 1.0, also while nivek reports its own cooldown;
+## - nivek's `triggered` flag on a frame that fills the strip.
 ## A frame that does both is one trigger, and a re-sent triggered frame (same ts)
 ## is ignored. After a reward was accepted, every trigger is ignored for
-## chat_temp_cooldown_s, whatever nivek sends.
+## chat_temp_cooldown_s, whatever nivek sends. The cooldown doesn't use up the
+## rise to 1.0: chat still (or again) at the target when it ends triggers then.
 ##
 ## Reward: chat_temp_reward ("celebration" or "chaos") through
-## RSGoalUnlock.play_reward, so it waits its turn in the goal unlock queue. Its
-## own toggle is chat_temp_reward_enabled; goal_unlock_effects_enabled does not
-## matter here. With the strip off (chat_temp_enabled) there is no reward either.
+## RSGoalUnlock.play_reward, which refuses it while a goal unlock effect plays or
+## waits (no cooldown starts then). Its own toggle is chat_temp_reward_enabled;
+## goal_unlock_effects_enabled does not matter here. With the strip off
+## (chat_temp_enabled) there is no reward either.
 ##
 ## Built with RSOnScreen: click-through (mouse ignored, not in the "UI" group).
 extends Node
@@ -38,8 +39,9 @@ static var _log: RSLog = RSLog.new(&"RSChatTemp")
 const CHAT_TEMP_GROUP := &"rs_chat_temp"
 ## Under the goal bar (RSGoalBar.GOAL_LAYER, 99) and the speed lines (98).
 const CHAT_TEMP_LAYER := 96
-## Seconds without a frame before the strip cools down.
-const SILENCE_S := 15.0
+## Seconds without a frame before the strip cools down (nivek's contract: about
+## 30 s; steady chat gets a frame every 10 s, so one lost frame doesn't show).
+const SILENCE_S := 30.0
 ## Share of the remaining way covered per second (exponential, so the same at any
 ## frame rate): about 1 s to get most of the way.
 const FOLLOW_RATE := 3.0
@@ -59,7 +61,7 @@ const PULSE_S := 1.2
 ## Level the strip shows right now, 0..1 (follows target_level()).
 var shown_level := 0.0
 ## Frames received, rewards accepted by RSGoalUnlock, and triggers that played
-## nothing: inside the cooldown, switched off, or refused (its queue was full).
+## nothing: inside the cooldown, switched off, or refused (its queue was busy).
 var frames := 0
 var rewards := 0
 var cooldown_skips := 0
@@ -70,7 +72,8 @@ var _started := false
 # Latest frame (RSNivekRelay.chat_activity_parse shape) and when it arrived.
 var _frame: Dictionary = {}
 var _frame_ms := 0
-# The latest frame was at the target (only the way up triggers).
+# The latest frame was at the target outside the cooldown (only the way up
+# triggers). Stays false during the cooldown, see on_chat_activity.
 var _was_hot := false
 # ts of the last triggered frame, to ignore the same frame sent again.
 var _trigger_ts := ""
@@ -107,13 +110,13 @@ func on_chat_activity(data: Dictionary) -> void:
 	_frame_ms = Time.get_ticks_msec()
 	var live: bool = data["live"]
 	var hot: bool = live and displayed_level(data) >= 1.0
-	var reached: bool = hot and not _was_hot and not bool(data["cooldown"])
-	_was_hot = hot
-	if not live:
-		return
-	var flagged: bool = bool(data["triggered"]) and not _is_repeated_trigger(str(data["ts"]))
+	var reached: bool = hot and not _was_hot and cooldown_left_s() <= 0.0
+	var flagged: bool = hot and bool(data["triggered"]) and not _is_repeated_trigger(str(data["ts"]))
 	if flagged or reached:
 		_trigger("nivek" if flagged else "target reached")
+	# After the trigger, so a reward that just started the cooldown counts too:
+	# chat that is still hot when the cooldown ends triggers again.
+	_was_hot = hot and cooldown_left_s() <= 0.0
 
 
 ## Re-reads the settings after a config change: shows, hides or resizes the
@@ -160,7 +163,7 @@ func is_pulsing() -> bool:
 
 ## Seconds until a trigger can play a reward again (0 = now).
 func cooldown_left_s() -> float:
-	if _reward_ms < 0:
+	if _reward_ms == -1:
 		return 0.0
 	var cooldown: int = clampi(RS.settings.chat_temp_cooldown_s, RSSettings.CHAT_TEMP_COOLDOWN_MIN_S, RSSettings.CHAT_TEMP_COOLDOWN_MAX_S)
 	return maxf(float(cooldown) - float(Time.get_ticks_msec() - _reward_ms) / 1000.0, 0.0)

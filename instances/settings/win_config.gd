@@ -1567,7 +1567,7 @@ func _build_chat_temp_controls() -> void:
 
 	sp_chat_temp_target = _chat_temp_spin(&"sp_chat_temp_target", 1,
 		RSSettings.CHAT_TEMP_TARGET_MAX, "", RS.settings.chat_temp_target_mpm)
-	sp_chat_temp_target.tooltip_text = "Messages per minute that fill the bar. nivek can also call the target reached on its own."
+	sp_chat_temp_target.tooltip_text = "Messages per minute that fill the bar. The reward only plays with the bar full."
 	sp_chat_temp_target.value_changed.connect(_on_sp_chat_temp_target_changed)
 
 	opt_chat_temp_reward = OptionButton.new()
@@ -1579,7 +1579,7 @@ func _build_chat_temp_controls() -> void:
 
 	sp_chat_temp_cooldown = _chat_temp_spin(&"sp_chat_temp_cooldown", RSSettings.CHAT_TEMP_COOLDOWN_MIN_S,
 		RSSettings.CHAT_TEMP_COOLDOWN_MAX_S, "s", RS.settings.chat_temp_cooldown_s)
-	sp_chat_temp_cooldown.tooltip_text = "After a reward, no other one for this long. The bar keeps showing the live temperature."
+	sp_chat_temp_cooldown.tooltip_text = "After a reward, no other one for this long. Chat still at the target then plays it again. The bar keeps showing the live temperature."
 	sp_chat_temp_cooldown.value_changed.connect(_on_sp_chat_temp_cooldown_changed)
 
 	for n: Control in [ck_chat_temp, ck_chat_temp_reward,

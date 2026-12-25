@@ -1471,11 +1471,19 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
 - `chat_temp_widget`: layer 96, x 0, full viewport height, width clamped to
   5..10, click-through, smooth fill from the bottom, target setting, level
   fallback, colours, pulse, offline cools, off hides.
-- `chat_temp_silence`: held at 14 s, cools gradually to 0 past 15 s (the
+- `chat_temp_silence`: held at 29 s, cools gradually to 0 past 30 s (the
   frame's age is moved, not waited out).
 - `chat_temp_reward`: plays with `goal_unlock_effects_enabled` off; the display
   stays live and nothing repeats inside the cooldown; plays again after it; its
-  own toggles stop it; the target setting triggers once on the way up.
+  own toggles stop it; a lower target setting triggers without nivek's flag,
+  once per cooldown.
+- `chat_temp_own_limits`: target 100: a `triggered` frame at 20/min plays
+  nothing, reaching 100/min during nivek's cooldown plays exactly one reward.
+  Cooldown 60 s: nothing at 59 s, and chat that stayed hot plays again past 60 s
+  (the reward's age is moved, not waited out).
+- `chat_temp_goal_unlock`: a goal unlock behind a playing chat reward waits and
+  plays; a chat reward is refused while the queue is busy (no cooldown starts)
+  and takes no waiting slot; `MAX_AGE_S` outlasts two chaos bundles.
 - `config_chat_temp_drawer` (with the config window checks, before Start):
   collapsed by default, defaults shown, the reward picker offers the goal
   drawer's rewards (`GOAL_REWARDS`), every control saves, window stays

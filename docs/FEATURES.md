@@ -808,15 +808,18 @@ on the connection.
 
 - **Display:** `msgs_per_min / chat_temp_target_mpm`, or the frame's `level`
   without `msgs_per_min`. A trigger or a cooldown never resets it. Above 90 % it
-  pulses. After 15 s without a frame, or with `live` false, it cools to 0.
-- **Trigger:** nivek's `triggered` flag (always honoured, whatever the target
-  setting), or the displayed level rising to 100 % while nivek reports no
-  cooldown. So a target below nivek's fires sooner, but a higher one does not
-  hold back nivek's flag. Chat that stays hot fires once.
+  pulses. After 30 s without a frame, or with `live` false, it cools to 0.
+- **Trigger:** only with the strip full, so `chat_temp_target_mpm` decides: the
+  displayed level reaching 100 %, or nivek's `triggered` flag on a frame that
+  fills the strip. A target above nivek's own holds its flag back, a lower one
+  fires sooner. nivek's `cooldown` flag is ignored.
 - **Cooldown:** after a reward plays, every trigger is ignored for
-  `chat_temp_cooldown_s`.
+  `chat_temp_cooldown_s`, the only rate limit. Chat still at the target when it
+  ends fires again, so chat that stays hot fires once per cooldown.
 - **Reward:** `chat_temp_reward` ("celebration" or "chaos") through
-  `RSGoalUnlock.play_reward`, in the goal unlock queue. Its toggle is
+  `RSGoalUnlock.play_reward`, in the goal unlock queue, but only when that is
+  idle: while an effect plays or waits the reward is refused and no cooldown
+  starts, so it never costs a goal its unlock effect. Its toggle is
   `chat_temp_reward_enabled`; `goal_unlock_effects_enabled` does not affect it.
 
 | Setting | Default |
@@ -829,7 +832,7 @@ on the connection.
 | `chat_temp_cooldown_s` (10 to 3600) | `180` |
 
 Smoke: `chat_activity_frames`, `chat_temp_widget`, `chat_temp_silence`,
-`chat_temp_reward`.
+`chat_temp_reward`, `chat_temp_own_limits`, `chat_temp_goal_unlock`.
 
 ## Goal unlock effects and thanks (RSGoalUnlock)
 
@@ -843,7 +846,7 @@ Smoke: `chat_activity_frames`, `chat_temp_widget`, `chat_temp_silence`,
 - Effects go through the effect registry: its own `RSEffects` table
   (`effects`), gate `goal_unlock_effects_enabled`, entries `chaos` (label
   "Chaos mode") and `celebration` (label "Goal celebration"). Both share a
-  queue (`goal_unlock`: cap 2 waiting, 0.5 s gap, `max_age_s` 30, watchdog =
+  queue (`goal_unlock`: cap 2 waiting, 0.5 s gap, `max_age_s` 45, watchdog =
   bundle + 5 s, abort `stop_now()`). nivek only sends the `effect_key`
   string: `chaos` (case and spaces ignored) plays Chaos mode, and any other
   key or none plays the celebration. The key is logged and nothing crashes.
