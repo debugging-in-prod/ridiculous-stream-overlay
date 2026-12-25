@@ -249,9 +249,20 @@ func play(effect_key: String) -> bool:
 		suppressed += 1
 		_log.i("Goal unlock effect '%s' not run: %s is off" % [e.label, GATE])
 		return false
+	return _run_bundle(e, "goal unlock")
+
+
+## Plays a bundle as another feature's reward (RSChatTemp), through the same
+## queue. That feature has its own toggle: goal_unlock_effects_enabled is not
+## checked. `source` names it in the queue's logs. True if it was accepted.
+func play_reward(effect_key: String, source: String) -> bool:
+	return _run_bundle(effects.find(resolve_key(effect_key)), source)
+
+
+func _run_bundle(e: RSEffects.Entry, source: String) -> bool:
 	queue.watchdog_s = maxf(chaos_s(), celebration_s()) + WATCHDOG_MARGIN_S
 	var d := RSTwitchEventData.new()
-	d.display_name = "goal unlock"
+	d.display_name = source
 	if not RSEffects.accepted(RSEffects.run(e, null, d)):
 		return false
 	accepted += 1

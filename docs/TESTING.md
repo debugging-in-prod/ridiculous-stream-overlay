@@ -1439,6 +1439,21 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   ignored (no second moment, nothing redrawn). New goal 951 then shows at full
   opacity (`10 / 100`) with no fade tween left. About 3 s.
 
+- `chat_activity_frames`: live `chat_activity` frames are normalised; missing
+  and unknown fields are fine, malformed and stale ones are dropped and counted;
+  none runs a command or touches the cursor, seq or replay state.
+- `chat_temp_widget`: layer 96, x 0, full viewport height, width clamped to
+  5..10, click-through, smooth fill from the bottom, target setting, level
+  fallback, colours, pulse, offline cools, off hides.
+- `chat_temp_silence`: held at 14 s, cools gradually to 0 past 15 s (the
+  frame's age is moved, not waited out).
+- `chat_temp_reward`: plays with `goal_unlock_effects_enabled` off; the display
+  stays live and nothing repeats inside the cooldown; plays again after it; its
+  own toggles stop it; the target setting triggers once on the way up.
+- `config_chat_temp_drawer` (with the config window checks, before Start):
+  collapsed by default, defaults shown, every control saves, window stays
+  728 x 573 open and closed.
+
 The config window has two more rows since the goal bar, and two more since the
 goal unlock toggles, so the measured heights printed by `thanks_settings` are
 larger than before; its checks and line format are unchanged.
@@ -1460,7 +1475,7 @@ the event consumers are not bound there yet.
   `CONFIG_WINDOW_MAX_HEIGHT` (640). Each tab is shown in turn (as a click
   does): the page is visible with no vertical scrollbar and its rows fit
   (`tab_page_needed_height` <= page height), the primary button is visible,
-  and nothing outside the pages moves; on the Media & Chat and
+  and nothing outside the pages moves; on the Widgets & Banners, Media & Chat and
   Advanced tabs the drawer is opened and closed with nothing outside the page
   moving. The window size and `natural_height` never change and no shown
   resize is recorded. One setting per tab changed through its own control

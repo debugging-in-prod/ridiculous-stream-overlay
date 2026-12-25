@@ -150,6 +150,11 @@ signal enabled_subscription_types_changed(types: PackedStringArray)
 ## was not connected never arrives.
 signal command_received(cmd: Dictionary)
 
+## How busy chat is right now (`chat_activity` frame). `data` is
+## chat_activity_parse's normalised Dictionary. Live state only: nothing is held
+## or replayed, and a frame older than the server time already seen is dropped.
+signal chat_activity_received(data: Dictionary)
+
 ## Emitted whenever the connection state changes (opened, closed, caught up).
 ## The config window listens so it can show whether the device token works.
 signal status_changed
@@ -167,6 +172,13 @@ const _MSG_SUBSCRIPTIONS := "subscriptions"
 # A viewer's chat command: live only, no seq / id / event, never touches the
 # cursor or replay state.
 const _MSG_COMMAND := "command"
+# How busy chat is: live only, no seq / id / event, never touches the cursor or
+# replay state.
+const _MSG_CHAT_ACTIVITY := "chat_activity"
+## A chat_activity frame this much older than the newest server time seen on the
+## connection is stale and dropped. Server times only, so the PC's clock is
+## irrelevant.
+const CHAT_ACTIVITY_STALE_S := 15.0
 
 const _KIND_CHEER := "cheer"
 const _KIND_REDEMPTION := "redemption"
@@ -251,6 +263,13 @@ var subscriptions_invalid: int = 0
 ## `command` frames dropped because command_parse rejected them (read by the
 ## smoke test).
 var commands_invalid: int = 0
+## `chat_activity` frames dropped because chat_activity_parse rejected them, and
+## ones dropped as stale (read by the smoke test).
+var chat_activity_invalid: int = 0
+var chat_activity_stale: int = 0
+# Newest server ts of a chat_activity frame on this connection, -1.0 = none.
+# Separate from _newest_ts, which judges replayed events.
+var _chat_activity_ts: float = -1.0
 ## Goal frames dropped because the payload failed goal_parse (read by the
 ## smoke test). The cursor still advances past them.
 var goal_frames_invalid: int = 0
@@ -523,6 +542,7 @@ func _log_missing_types(field_sent: bool) -> void:
 func _reset_connection_state() -> void:
 	_ready_seen = false
 	_newest_ts = -1.0
+	_chat_activity_ts = -1.0
 	_conn_seq = 0
 	_enabled_subscription_types.clear()
 	_enabled_subscription_types_known = false
@@ -572,6 +592,8 @@ func _on_message(bytes: PackedByteArray) -> void:
 			_handle_subscriptions(frame)
 		_MSG_COMMAND:
 			_handle_command(frame)
+		_MSG_CHAT_ACTIVITY:
+			_handle_chat_activity(frame)
 		_:
 			# pong or anything else: nothing to do (WebSocketPeer auto-pongs pings).
 			pass
@@ -651,6 +673,57 @@ static func command_parse(frame: Dictionary) -> Dictionary:
 			return {}
 		args.append(arg)
 	out["args"] = args
+	return out
+
+
+# A live `chat_activity` frame. Like _handle_command it touches no seq, cursor,
+# _newest_ts, ready state or held replay.
+func _handle_chat_activity(frame: Dictionary) -> void:
+	var data := chat_activity_parse(frame)
+	if data.is_empty():
+		chat_activity_invalid += 1
+		_log.w("nivek relay: malformed chat_activity frame, ignored")
+		return
+	var ts := frame_ts(frame)
+	if ts > 0.0:
+		if maxf(_newest_ts, _chat_activity_ts) - ts > CHAT_ACTIVITY_STALE_S:
+			chat_activity_stale += 1
+			_log.i("nivek relay: stale chat_activity frame, ignored")
+			return
+		_chat_activity_ts = maxf(_chat_activity_ts, ts)
+	chat_activity_received.emit(data)
+
+
+## A `chat_activity` frame as {level: float (0..1), msgs_per_min: float (-1.0
+## when missing), target: float, triggered, cooldown, live: bool, ts: String},
+## or {} when malformed: a field of the wrong type, a negative or non-finite
+## number, or neither level nor msgs_per_min on a live frame. Other missing
+## fields read 0 / false / live true / "". Unknown fields are ignored. Static for
+## the smoke test.
+static func chat_activity_parse(frame: Dictionary) -> Dictionary:
+	var out := {"level": 0.0, "msgs_per_min": -1.0, "target": 0.0}
+	for key: String in ["level", "msgs_per_min", "target"]:
+		if not frame.has(key):
+			continue
+		var v: Variant = frame[key]
+		if typeof(v) != TYPE_FLOAT and typeof(v) != TYPE_INT:
+			return {}
+		var n := float(v)
+		if not is_finite(n) or n < 0.0:
+			return {}
+		out[key] = n
+	out["level"] = minf(out["level"], 1.0)
+	for key: String in ["triggered", "cooldown", "live"]:
+		var v: Variant = frame.get(key, key == "live")
+		if typeof(v) != TYPE_BOOL:
+			return {}
+		out[key] = v
+	if out["live"] and not frame.has("level") and not frame.has("msgs_per_min"):
+		return {}
+	var ts: Variant = frame.get("ts", "")
+	if typeof(ts) != TYPE_STRING:
+		return {}
+	out["ts"] = ts
 	return out
 
 

@@ -49,6 +49,9 @@
 #               RESTART_SLOTS_VOLUME, saved next to every fixture value
 #               (slots_sound_saved) and loaded by restart
 #               (restart_slots_sound).
+#               The chat temperature keys (chat_temp_*), absent from the
+#               fixture, load and save as their defaults (chat_temp_default /
+#               chat_temp_saved).
 #               The old Twitch sign-in keys (RSSettings.LEGACY_TWITCH_KEYS:
 #               client ID, secret, redirect port, scopes ...), which this
 #               version no longer uses, load without an error, are not reported
@@ -299,6 +302,29 @@ func _interactions_state(r: RSSettings, wc: RSWinConfig) -> String:
 	return " ".join(parts)
 
 
+## Chat temperature settings (RSSettings.chat_temp_*) and their defaults.
+const CHAT_TEMP_DEFAULTS := {"chat_temp_enabled": true, "chat_temp_width": 8, "chat_temp_target_mpm": 20,
+	"chat_temp_reward": "celebration", "chat_temp_reward_enabled": true, "chat_temp_cooldown_s": 180}
+
+
+func _chat_temp_defaults_ok(r: RSSettings) -> bool:
+	if r == null:
+		return false
+	for key: String in CHAT_TEMP_DEFAULTS:
+		if r.get(key) != CHAT_TEMP_DEFAULTS[key]:
+			return false
+	return true
+
+
+func _chat_temp_state(r: RSSettings) -> String:
+	if r == null:
+		return "<not loaded>"
+	var parts: PackedStringArray = []
+	for key: String in CHAT_TEMP_DEFAULTS:
+		parts.append("%s=%s" % [key, r.get(key)])
+	return " ".join(parts)
+
+
 func _check_preserve() -> void:
 	var fixture := _fixture_values()
 	var migrate: bool = _case == "turn_stream_off_migrate"
@@ -453,6 +479,13 @@ func _check_preserve() -> void:
 	_report("thanks_credits_default", credits_default, "slots=%s/%s redemptions=%s/%s (setting/toggle)" % [
 		RS.settings.thanks_slots_enabled, wc.ck_thanks_slots.button_pressed,
 		RS.settings.thanks_redemptions_enabled, wc.ck_thanks_redemptions.button_pressed])
+
+	# The chat temperature settings are newer than the fixture format and not in
+	# it: they load their defaults and the drawer (collapsed) shows them.
+	var ct_absent: bool = not fixture_text.contains("chat_temp_")
+	_report("chat_temp_default", ct_absent and _chat_temp_defaults_ok(RS.settings) and wc.ck_chat_temp.button_pressed \
+		and wc.ck_chat_temp_reward.button_pressed and wc.opt_chat_temp_reward.selected == 0 and not wc.is_chat_temp_drawer_open(),
+		"fixture_lacks_keys=%s %s" % [ct_absent, _chat_temp_state(RS.settings)])
 
 	# The fixture's OBS WebSocket values show in the config window's drawer
 	# (collapsed, password field secret), and OBS is not connected (the overlay
@@ -635,6 +668,7 @@ func _check_preserve() -> void:
 	# Power-ups off) and kevin_channel_extras as the fixture had it.
 	_report("interactions_toggles_saved", _interactions_defaults_ok(after_discord, null, expected),
 		"on disk after the saves: %s" % _interactions_state(after_discord, null))
+	_report("chat_temp_saved", _chat_temp_defaults_ok(after_discord), "on disk after the saves: %s" % _chat_temp_state(after_discord))
 	# Still off on disk after the saves, and the key is not written while it
 	# holds its default (an untouched file gains no line).
 	var diag_disk: bool = after_discord != null and after_discord.share_diagnostics_enabled == false \

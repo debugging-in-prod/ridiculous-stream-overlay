@@ -38,8 +38,10 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ##     follow / raid / sub alerts, Effects volume.
 ##   1 Widgets & Banners: slot machine (with its Sound toggle and volume in the
 ##     same row), roulette wheel, viewer thanks banner (Slots / Rewards,
-##     position + Preview, duration, min Bits), group goal bar (position),
-##     goal unlock effects, goal unlock thanks.
+##     position + Preview, duration and min Bits in one row), group goal bar
+##     (position), goal unlock effects, goal unlock thanks, chat temperature
+##     drawer. This tab fills the window's height: a new row here needs another
+##     one to go.
 ##   2 Media & Chat: Discord invite, custom sounds & videos drawer.
 ##   3 Interactions, three sections (RSConfigHeader captions): Power-ups
 ##     ("Turn Stream Off" + note: OBS settings are in Advanced; "A mullion
@@ -372,6 +374,7 @@ func start() -> void:
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
+	_build_chat_temp_controls()
 	# Interactions tab (Turn Stream Off Power-up toggle) and Advanced tab (OBS
 	# drawer).
 	_build_turn_stream_off_controls()
@@ -875,9 +878,9 @@ func refresh_settings_warning() -> void:
 # width must stay well under the tab's content width (about 400 px is the
 # budget the smoke checks hold rows to), or the window would have to be wider
 # (fit_to_content widens it before it is shown rather than clip a row). Hence
-# short texts and at most one setting per row, except the first: the banner's
-# toggle shares its row with its two sub-toggles (Slots, Rewards), so they add no
-# height to the tab.
+# short texts and at most one setting per row, except where the tab has no height
+# to spare: the banner's toggle shares its row with its two sub-toggles (Slots,
+# Rewards), and Duration shares one with Min Bits.
 var ck_thanks: CheckButton
 var ck_thanks_slots: CheckButton
 var ck_thanks_redemptions: CheckButton
@@ -956,8 +959,6 @@ func _build_thanks_controls() -> void:
 	row_dur.add_child(_thanks_caption("Duration"))
 	row_dur.add_child(sp_thanks_duration)
 
-	var row_bits := HBoxContainer.new()
-	row_bits.name = &"hb_thanks_min_bits"
 	sp_thanks_min_bits = SpinBox.new()
 	sp_thanks_min_bits.name = &"sp_thanks_min_bits"
 	sp_thanks_min_bits.min_value = 0
@@ -965,10 +966,13 @@ func _build_thanks_controls() -> void:
 	sp_thanks_min_bits.step = 1
 	sp_thanks_min_bits.set_value_no_signal(maxi(RS.settings.thanks_min_bits, 0))
 	sp_thanks_min_bits.value_changed.connect(_on_sp_thanks_min_bits_changed)
-	row_bits.add_child(_thanks_caption("Min Bits for cheers"))
-	row_bits.add_child(sp_thanks_min_bits)
+	var lb_min_bits := _thanks_caption("Min Bits for cheers")
+	lb_min_bits.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lb_min_bits.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row_dur.add_child(lb_min_bits)
+	row_dur.add_child(sp_thanks_min_bits)
 
-	for n: Control in [row_toggles, row_pos, row_dur, row_bits]:
+	for n: Control in [row_toggles, row_pos, row_dur]:
 		vb.add_child(n)
 		vb.move_child(n, at)
 		at += 1
@@ -1255,8 +1259,8 @@ func _on_opt_goal_bar_position_selected(index: int) -> void:
 
 
 #region Goal unlock (RSGoalUnlock)
-# Two toggles right below the goal bar rows (Widgets & Banners tab, the last
-# rows of that tab), same rules as above. Called from
+# Two toggles right below the goal bar rows (Widgets & Banners tab), same rules
+# as above. Called from
 # start() right after _build_goal_bar_controls(), before fit_to_content().
 var ck_goal_unlock_effects: CheckButton
 var ck_goal_unlock_thanks: CheckButton
@@ -1297,6 +1301,178 @@ func _on_ck_goal_unlock_effects_toggled(toggled_on: bool) -> void:
 
 func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 	RS.settings.goal_unlock_thanks_enabled = toggled_on
+	RS.mark_settings_dirty()
+#endregion
+
+
+#region Chat temperature (RSChatTemp)
+# Last row of the Widgets & Banners tab: a drawer like the Advanced tab's
+# (collapsed by default and whenever the window is hidden; opens inside the tab's
+# scroll area, so the window never resizes; smoke check config_chat_temp_drawer).
+# Built before fit_to_content(). Every control applies at once and is saved by
+# the debounced autosave.
+const CHAT_TEMP_DRAWER_CLOSED_TEXT := "+ Chat temperature"
+const CHAT_TEMP_DRAWER_OPEN_TEXT := "- Chat temperature"
+## [RSSettings.chat_temp_reward value (a RSGoalUnlock KEY_*), label], in picker
+## order.
+const CHAT_TEMP_REWARDS: Array = [["celebration", "Celebration"], ["chaos", "Chaos"]]
+var btn_chat_temp_drawer: Button
+## The drawer body (hidden = collapsed).
+var gc_chat_temp: GridContainer
+var ck_chat_temp: CheckButton
+var ck_chat_temp_reward: CheckButton
+var sp_chat_temp_width: SpinBox
+var sp_chat_temp_target: SpinBox
+var opt_chat_temp_reward: OptionButton
+var sp_chat_temp_cooldown: SpinBox
+
+
+func _build_chat_temp_controls() -> void:
+	if btn_chat_temp_drawer != null:
+		return
+	btn_chat_temp_drawer = Button.new()
+	btn_chat_temp_drawer.name = &"btn_chat_temp_drawer"
+	btn_chat_temp_drawer.toggle_mode = true
+	btn_chat_temp_drawer.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn_chat_temp_drawer.clip_text = true
+	btn_chat_temp_drawer.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn_chat_temp_drawer.text = CHAT_TEMP_DRAWER_CLOSED_TEXT
+	btn_chat_temp_drawer.tooltip_text = "Shows or hides the settings of the bar on the left edge that heats up as chat gets busier."
+	btn_chat_temp_drawer.toggled.connect(_on_btn_chat_temp_drawer_toggled)
+
+	gc_chat_temp = GridContainer.new()
+	gc_chat_temp.name = &"gc_chat_temp"
+	gc_chat_temp.columns = 2
+	gc_chat_temp.add_theme_constant_override(&"h_separation", 8)
+	gc_chat_temp.add_theme_constant_override(&"v_separation", 8)
+	gc_chat_temp.visible = false
+	_add_drawer_card(gc_chat_temp)
+
+	ck_chat_temp = CheckButton.new()
+	ck_chat_temp.name = &"ck_chat_temp"
+	ck_chat_temp.text = "Temperature bar"
+	ck_chat_temp.tooltip_text = "Bar on the left edge that heats up as chat gets busier. Off: no bar and no reward."
+	ck_chat_temp.set_pressed_no_signal(RS.settings.chat_temp_enabled)
+	ck_chat_temp.toggled.connect(_on_ck_chat_temp_toggled)
+
+	ck_chat_temp_reward = CheckButton.new()
+	ck_chat_temp_reward.name = &"ck_chat_temp_reward"
+	ck_chat_temp_reward.text = "Reward at the target"
+	ck_chat_temp_reward.tooltip_text = "Plays the reward when chat reaches the target. Separate from \"Goal unlock effects\"."
+	ck_chat_temp_reward.set_pressed_no_signal(RS.settings.chat_temp_reward_enabled)
+	ck_chat_temp_reward.toggled.connect(_on_ck_chat_temp_reward_toggled)
+
+	sp_chat_temp_width = _chat_temp_spin(&"sp_chat_temp_width", RSSettings.CHAT_TEMP_WIDTH_MIN,
+		RSSettings.CHAT_TEMP_WIDTH_MAX, "px", RS.settings.chat_temp_width)
+	sp_chat_temp_width.value_changed.connect(_on_sp_chat_temp_width_changed)
+
+	sp_chat_temp_target = _chat_temp_spin(&"sp_chat_temp_target", 1,
+		RSSettings.CHAT_TEMP_TARGET_MAX, "", RS.settings.chat_temp_target_mpm)
+	sp_chat_temp_target.tooltip_text = "Messages per minute that fill the bar. nivek can also call the target reached on its own."
+	sp_chat_temp_target.value_changed.connect(_on_sp_chat_temp_target_changed)
+
+	opt_chat_temp_reward = OptionButton.new()
+	opt_chat_temp_reward.name = &"opt_chat_temp_reward"
+	var saved_reward: String = RSGoalUnlock.resolve_key(RS.settings.chat_temp_reward)
+	for i: int in CHAT_TEMP_REWARDS.size():
+		opt_chat_temp_reward.add_item(CHAT_TEMP_REWARDS[i][1])
+		if CHAT_TEMP_REWARDS[i][0] == saved_reward:
+			opt_chat_temp_reward.select(i)
+	opt_chat_temp_reward.item_selected.connect(_on_opt_chat_temp_reward_selected)
+
+	sp_chat_temp_cooldown = _chat_temp_spin(&"sp_chat_temp_cooldown", RSSettings.CHAT_TEMP_COOLDOWN_MIN_S,
+		RSSettings.CHAT_TEMP_COOLDOWN_MAX_S, "s", RS.settings.chat_temp_cooldown_s)
+	sp_chat_temp_cooldown.tooltip_text = "After a reward, no other one for this long. The bar keeps showing the live temperature."
+	sp_chat_temp_cooldown.value_changed.connect(_on_sp_chat_temp_cooldown_changed)
+
+	for n: Control in [ck_chat_temp, ck_chat_temp_reward,
+			_thanks_caption("Bar width"), sp_chat_temp_width,
+			_thanks_caption("Target messages / min"), sp_chat_temp_target,
+			_thanks_caption("Reward"), opt_chat_temp_reward,
+			_thanks_caption("Reward cooldown"), sp_chat_temp_cooldown]:
+		gc_chat_temp.add_child(n)
+
+	vb_widgets.add_child(btn_chat_temp_drawer)
+	vb_widgets.add_child(gc_chat_temp)
+	visibility_changed.connect(_on_visibility_changed_chat_temp_drawer)
+
+
+func _chat_temp_spin(node_name: StringName, min_v: int, max_v: int, suffix: String, value: int) -> SpinBox:
+	var sp := SpinBox.new()
+	sp.name = node_name
+	sp.min_value = min_v
+	sp.max_value = max_v
+	sp.step = 1
+	sp.suffix = suffix
+	sp.set_value_no_signal(clampi(value, min_v, max_v))
+	return sp
+
+
+func is_chat_temp_drawer_open() -> bool:
+	return gc_chat_temp != null and gc_chat_temp.visible
+
+
+## Opens or closes the drawer (same as clicking btn_chat_temp_drawer).
+func set_chat_temp_drawer_open(open: bool) -> void:
+	if btn_chat_temp_drawer == null:
+		return
+	if btn_chat_temp_drawer.button_pressed != open:
+		btn_chat_temp_drawer.button_pressed = open # emits toggled
+	else:
+		_on_btn_chat_temp_drawer_toggled(open)
+
+
+## The drawer is the tab's last row, so its body opens below the visible part:
+## scroll to it once it is laid out.
+func _on_btn_chat_temp_drawer_toggled(toggled_on: bool) -> void:
+	gc_chat_temp.visible = toggled_on
+	btn_chat_temp_drawer.text = CHAT_TEMP_DRAWER_OPEN_TEXT if toggled_on else CHAT_TEMP_DRAWER_CLOSED_TEXT
+	if not toggled_on or not is_inside_tree():
+		return
+	await get_tree().process_frame
+	if gc_chat_temp.is_visible_in_tree():
+		(tabs.get_tab_control(TAB_WIDGETS) as ScrollContainer).ensure_control_visible(gc_chat_temp)
+
+
+func _on_visibility_changed_chat_temp_drawer() -> void:
+	if not visible:
+		set_chat_temp_drawer_open(false)
+
+
+func _on_ck_chat_temp_toggled(toggled_on: bool) -> void:
+	RS.settings.chat_temp_enabled = toggled_on
+	_apply_chat_temp()
+
+
+func _on_ck_chat_temp_reward_toggled(toggled_on: bool) -> void:
+	RS.settings.chat_temp_reward_enabled = toggled_on
+	_apply_chat_temp()
+
+
+func _on_sp_chat_temp_width_changed(value: float) -> void:
+	RS.settings.chat_temp_width = int(value)
+	_apply_chat_temp()
+
+
+func _on_sp_chat_temp_target_changed(value: float) -> void:
+	RS.settings.chat_temp_target_mpm = int(value)
+	_apply_chat_temp()
+
+
+## index = position in CHAT_TEMP_REWARDS.
+func _on_opt_chat_temp_reward_selected(index: int) -> void:
+	RS.settings.chat_temp_reward = CHAT_TEMP_REWARDS[clampi(index, 0, CHAT_TEMP_REWARDS.size() - 1)][0]
+	_apply_chat_temp()
+
+
+func _on_sp_chat_temp_cooldown_changed(value: float) -> void:
+	RS.settings.chat_temp_cooldown_s = int(value)
+	_apply_chat_temp()
+
+
+func _apply_chat_temp() -> void:
+	if RS.chat_temp:
+		RS.chat_temp.apply_settings()
 	RS.mark_settings_dirty()
 #endregion
 

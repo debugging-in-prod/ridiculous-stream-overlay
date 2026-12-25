@@ -199,6 +199,25 @@ const DISCORD_URL_DEFAULT := "https://discord.gg/4YhKaHkcMb"
 ## Goal unlock thank-you banner (RSGoalUnlock -> RSThanks.credit_goal): names
 ## the top contributor, or thanks chat. Also needs thanks_enabled.
 @export var goal_unlock_thanks_enabled := true
+# Chat activity temperature strip (RSChatTemp). A settings.tres written before
+# these existed has no key for them and loads the defaults; no migration.
+const CHAT_TEMP_WIDTH_MIN := 5
+const CHAT_TEMP_WIDTH_MAX := 10
+const CHAT_TEMP_TARGET_MAX := 1000
+const CHAT_TEMP_COOLDOWN_MIN_S := 10
+const CHAT_TEMP_COOLDOWN_MAX_S := 3600
+## The strip on the left edge. Off: hidden, and no reward either.
+@export var chat_temp_enabled := true
+## Strip width in pixels, CHAT_TEMP_WIDTH_MIN..MAX.
+@export var chat_temp_width: int = 8
+## Messages per minute that fill the strip.
+@export var chat_temp_target_mpm: int = 20
+## Reward at the target: "celebration" or "chaos" (RSGoalUnlock's bundles).
+@export var chat_temp_reward := "celebration"
+## The reward's own toggle; goal_unlock_effects_enabled doesn't affect it.
+@export var chat_temp_reward_enabled := true
+## Seconds after a reward during which further triggers are ignored.
+@export var chat_temp_cooldown_s: int = 180
 ## "Effects volume" slider in the config window, 0..100 %: scales the Effects
 ## bus (every effect, reward and widget sound, Beer Nye's video, TTS) through
 ## RSSfx.set_effects_volume. The Notifications bus (chat notification sounds, the
