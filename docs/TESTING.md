@@ -436,17 +436,17 @@ which make Godot log a parse error, in `upgrade_truncated`'s `mid_line_cuts`).
 | 07 | `upgrade_corrupt` | Same, with `settings.tres` = garbage text. | Save block on, one `settings.tres.unreadable-<UTC time>` next to it with identical bytes, the config window warning names the file and the backup, the debounced, close-request and direct saves are each refused (`settings_saves_refused` +1 each, `UPGRADE saves_refused=3`), `settings.tres` byte-identical, no defaults written anywhere, not reported as cut off (`not_cut_off`), no pre-migration copy, other files as in 04. |
 | 08 | `upgrade_wrong_type` | Same, with a valid Gradient resource as `settings.tres`. | As 07. |
 | 09 | `upgrade_truncated` | Same, with `tests/fixtures/upgrade_v3/truncated/settings_truncated.tres`: the `upgrade_v3` file cut off right after `nivek_device_token` (the wrapper checks it is a byte prefix of the full file, holds the begin marker and not the end marker). Godot's loader still loads it. | As 07, but reported as cut off (`cut_off_detected`: `RSLoader.last_load_cut_off` and `settings_cut_off`) and the warning says the file is "incomplete (cut off)". Then `mid_line_cuts`: an `RSSettings` with a few dummy non-default values is saved to a temp file in `user://`, and each line from the one after `settings_file_begin` to `settings_file_end` is cut inside its key, right after the `=`, right after `= `, in the middle of its value and before its last character, and the end marker's line also after each of its characters. Every cut fails to load or loads as cut off, never as a complete file, and both outcomes occur; the temp files are removed. Godot logs a parse error for each cut that fails to load. That is expected and allowed here: the wrapper fails a boot only on `SCRIPT ERROR` lines, as for 07. The wrapper and `verify_isolation.sh` also require the `UPGRADE mid_line_cuts OK` line. |
-| 10 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); the cache file and RS untouched. |
-| 11 | `stale_cache_repair` | Same scratch copy plus the fixture, real run (watchdog `UPGRADE_REPAIR_TIMEOUT`, default 300 s). RSBoot imports and restarts; the restarted process runs in its own session but keeps the stdout pipe, so the wrapper sees both. | In order: the decision line, `RSBOOT import exit=`, `RSBOOT repaired: restarting`, `RSBOOT ok ... after_repair=1`, `UPGRADE_OK`; first process exit 0; no `SCRIPT ERROR` from the `RSBOOT ok ... after_repair=1` line on; the classes are back in the cache; the 04 file checks. Non-editor build: exit 3, the error text, RS never started. |
+| 10 | `stale_cache_dry_run` | Copies the checkout (no `.git`, path with a space) after the normal import, removes `RSGoalUnlock` and `RSThanks` from `.godot/global_script_class_cache.cfg` and runs it with `RSO_BOOT_REPAIR_DRY_RUN=1`. | Exit 42 and `RSBOOT missing=[RSGoalUnlock, RSThanks] action=import+restart` (`action=error` if the binary reports `editor=false`); no `SCRIPT ERROR`; the cache file and RS untouched. |
+| 11 | `stale_cache_repair` | Same scratch copy plus the fixture, real run (watchdog `UPGRADE_REPAIR_TIMEOUT`, default 300 s). RSBoot imports and restarts; the restarted process runs in its own session but keeps the stdout pipe, so the wrapper sees both. | In order: the decision line, `RSBOOT import exit=`, `RSBOOT repaired: restarting`, `RSBOOT ok ... after_repair=1`, `UPGRADE_OK`; first process exit 0; no `SCRIPT ERROR` in the whole log (both processes); the classes are back in the cache; the 04 file checks. Non-editor build: exit 3, the error text, RS never started. |
 | 12 | `stale_cache_no_godot` | Like 11 with `.godot/` removed from the copy, so the repair is a full import (watchdog `UPGRADE_NO_GODOT_TIMEOUT`, default 900 s). | As 11; the decision line lists the stripped classes and `RSMain` among many. |
 
-In 11 and 12 the log shows `Parse Error: Identifier "RSThanks" not declared`
-and similar `SCRIPT ERROR` lines (e.g. `Invalid access to property or key ...`
-in `entry_beans.gd`, `pnl_user_stats.gd`) between
-`RSBOOT repaired: restarting` and `RSBOOT ok ... after_repair=1`. They come
-from the pre-restart process, which still loads the autoloads and finishes its
-frame with the stale cache after RSBoot calls `quit()`. That is expected and
-not checked; the restarted process (same stdout, new pid) must be clean.
+In 10 to 12 the pre-restart process must be as clean as the restarted one (same
+stdout, new pid). The engine still loads the `RS` autoload and the main scene
+in it before it can quit; `RSBoot` replaces every scene with an empty node
+there (`StubSceneLoader`), so no script is parsed against the stale cache. A
+`Parse Error: Identifier "RSThanks" not declared` means that stopped working.
+In a real run each process writes its own file in `user://logs`: the repair is
+in the rotated `godot<time>.log`, the restarted app in `godot.log`.
 
 The wrapper kills any Godot it started that is still alive at the end (pids
 from the `RSBOOT` lines, checked against the binary).

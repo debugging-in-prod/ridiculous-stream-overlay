@@ -21,8 +21,13 @@
 #     repair per launch).
 #   - missing after a repair, or not an editor build: prints how to fix it,
 #     shows OS.alert (not when headless) and quits with STALE_CACHE_EXIT.
-# While repairing or failing, boot_ok is false and RSMain._ready() returns at
-# once, so RS loads no settings and saves nothing.
+# While repairing or failing, boot_ok is false and the project's scenes are not
+# loaded at all: _init() puts StubSceneLoader in front of the engine's loaders,
+# so the RS autoload and the main scene, which the engine still loads before
+# this process can quit, are empty nodes. The class list of a running process
+# can't be refreshed, so loading them would only print a parse error for every
+# script that uses a new class (issue #118). RSMain._ready() also returns at
+# once when boot_ok is false. So RS loads no settings and saves nothing.
 #
 # Exported builds have no plain .gd sources to scan (and bake the cache), so
 # the check finds nothing to compare and is a no-op there.
@@ -52,8 +57,8 @@ const SCAN_DIRS: Array[String] = [
 ## or after this many lines.
 const MAX_HEADER_LINES := 200
 
-## False while repairing + restarting, failing, or in a dry run. RSMain._ready()
-## returns at once when it is false.
+## False while repairing + restarting, failing, or in a dry run. No project scene
+## is loaded then (StubSceneLoader), and RSMain._ready() returns at once.
 var boot_ok: bool = true
 ## Classes declared in the scanned scripts but missing from the cache (sorted).
 var missing: PackedStringArray = []
@@ -89,6 +94,9 @@ func _init() -> void:
 		action = "import+restart" if editor and not repaired else "error"
 	if dry_run:
 		boot_ok = false
+	if not boot_ok:
+		# The engine loads the next autoload (rs_main.tscn) right after this.
+		ResourceLoader.add_resource_format_loader(StubSceneLoader.new(), true)
 	if missing.is_empty() and not dry_run:
 		print("RSBOOT ok classes=%d files=%d ms=%.1f pid=%d%s" % [
 			declared.size(), _files_scanned, ms, OS.get_process_id(), " after_repair=1" if repaired else ""])
@@ -121,7 +129,10 @@ func _repair_and_restart() -> void:
 	var t0 := Time.get_ticks_msec()
 	var code := OS.execute(exe, args, output, true)
 	print("RSBOOT import exit=%d secs=%.1f" % [code, (Time.get_ticks_msec() - t0) / 1000.0])
-	_print_tail(output, 15)
+	# Only a failed import: a good one ends in editor-only noise (plugin and
+	# leak messages) that reads like overlay errors in the startup log.
+	if code != 0:
+		_print_tail(output, 15)
 	# Restart even if the import failed: the restarted process re-checks and,
 	# with RSO_BOOT_REPAIRED set, shows the error instead of repairing again.
 	OS.set_environment(ENV_REPAIRED, "1")
@@ -221,3 +232,27 @@ func _print_tail(output: Array, max_lines: int) -> void:
 	var lines := str(output[0]).strip_edges().split("\n")
 	for i in range(maxi(lines.size() - max_lines, 0), lines.size()):
 		print("RSBOOT import| %s" % lines[i])
+
+
+## Loads every scene file as one plain, scriptless Node. Installed only in a
+## process that is about to quit (boot_ok false); never removed there, the engine
+## drops script loaders at exit.
+class StubSceneLoader extends ResourceFormatLoader:
+	func _is_scene(path: String) -> bool:
+		return path.get_extension().to_lower() in ["tscn", "scn"]
+
+	func _recognize_path(path: String, _type: StringName) -> bool:
+		return _is_scene(path)
+
+	func _get_resource_type(path: String) -> String:
+		return "PackedScene" if _is_scene(path) else ""
+
+	func _load(_path: String, _original_path: String, _use_sub_threads: bool, _cache_mode: int) -> Variant:
+		var root := Node.new()
+		root.name = "RSBootStub"
+		var scene := PackedScene.new()
+		var err := scene.pack(root)
+		root.free()
+		if err != OK:
+			return err
+		return scene
