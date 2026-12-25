@@ -809,6 +809,16 @@ data.
   Both go through `RS.custom.jumpscare_queue`, so the second shows ~0.35 s
   after it is sent (the 0.3 s gap after the first one's hide, plus the 0.05 s
   audio lead), well inside its 1 s wait.
+- `jumpscare_gravescreamer` / `jumpscare_the_lurker`: the Power-up and the SKU
+  of each are paid, on the Jumpscare toggle and on `jumpscare_queue` with an
+  abort hook. Toggle off: neither runs. On: each shows its own scare (0.4 s)
+  with its own sound and cleans up, and the old jumpscare still shows its own
+  picture and scream afterwards. The real length fits the queue's 10 s watchdog
+  and the sound is long enough for it.
+- `jumpscare_lurker_pacing`: The Lurker's pose over time (nothing at the start
+  and end, eyes before the face, a blink, closer, then the upright stare).
+- `jumpscare_fx_abort`: `abort_jumpscare` hides a showing Lurker at once and it
+  stays hidden.
 - `paid_jumpscare_queue` (extras on): shows are shortened to 0.2 s with
   `RS.custom.jumpscare_seconds_override` (the gap stays real). Both paid
   entries use `jumpscare_queue`, are paid and have no `max_age_s`. A power-up
@@ -1044,8 +1054,8 @@ Kevin channel extras (`RSSettings.kevin_channel_extras`, see
     `GATE_KEVIN`; the Jumpscare toggle is turned on for this function and its
     default, off, checked), no cooldown / age limit, its catalog label (label and
     banner text without buy / spend / purchase / donate) and a suggested price
-    of 30-50 Bits; `jumpscare_woman` is on `jumpscare_queue` with its abort
-    hook; the table's default gate is none; any SKU outside the catalog must
+    of 30-50 Bits; the three scares are on `jumpscare_queue` with their
+    abort hook; the table's default gate is none; any SKU outside the catalog must
     be gated `GATE_KEVIN`.
   - `extension_sku_extras_off`: relay frames with ids: `beans` spawns beans
     and one banner, the same id again counts a duplicate and adds no banner or

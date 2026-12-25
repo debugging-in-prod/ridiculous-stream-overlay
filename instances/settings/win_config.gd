@@ -1826,7 +1826,7 @@ func _take_obs_name_fields() -> bool:
 # - Power-ups (each off by default, none a Kevin extra): the "Turn Stream Off"
 #   toggle and its note (_build_turn_stream_off_controls), then "A mullion
 #   beanz" (mullion_beanz_power_up_enabled) and "Jumpscare" (jumpscare_enabled:
-#   the "jumpscare" Power-up AND the jumpscare_woman Extension SKU) in a
+#   every jumpscare Power-up and SKU, RSCustom._add_jumpscare) in a
 #   two-column grid.
 # - Effects (each on by default, so an upgraded install keeps them): Beans
 #   (beans reward, beans / test_beans SKUs, !b), Grenades (Granades! reward,
@@ -1864,7 +1864,8 @@ func _build_interactions_controls() -> void:
 		"The \"%s\" Power-up (Bits): 11 x 69 fake beans. Off: the Power-up does nothing." % RSCustom.MULLION_BEANZ_POWER_UP,
 		RSCustom.GATE_MULLION_BEANZ_POWER_UP)
 	ck_jumpscare = _interactions_toggle(&"ck_jumpscare", "Jumpscare",
-		"The \"%s\" Power-up and the jumpscare_woman Extension Bits product: a scary face and a scream. Off: both do nothing." % RSCustom.JUMPSCARE_POWER_UP,
+		"The jumpscare Power-ups and their Bits products (jumpscare_woman, gravescreamer, the_lurker). Off: none of them does anything.\n- \"%s\": a scary face and a scream.\n- \"%s\": a loud, sudden full-screen shriek.\n- \"%s\": slow and quiet, something watching from the dark." % [
+		RSCustom.JUMPSCARE_POWER_UP, RSCustom.GRAVESCREAMER_POWER_UP, RSCustom.LURKER_POWER_UP],
 		RSCustom.GATE_JUMPSCARE)
 	ck_beans_effect = _interactions_toggle(&"ck_beans_effect", "Beans",
 		"The \"beans\" channel-point reward, the beans / test_beans Extension Bits products and the !b chat command.",
