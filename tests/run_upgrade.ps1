@@ -386,6 +386,8 @@ try {
                 $want = if ($line.Contains(" editor=true ")) { "import+restart" } else { "error" }
                 if (-not $line.Contains(" action=$want ")) { Fail "expected action=$want" }
                 if ((Sha $scratchCache) -ne $sum) { Fail "the dry run changed the class cache" }
+                $errs = @(Log-Lines | Where-Object { $_ -match 'SCRIPT ERROR' })
+                if ($errs.Count -gt 0) { $errs | Select-Object -First 5 | ForEach-Object { Write-Host $_ }; Fail "SCRIPT ERROR in the dry run" }
                 $rc = 0
             }
         }

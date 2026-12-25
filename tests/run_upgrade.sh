@@ -50,12 +50,11 @@
 #                         .godot/global_script_class_cache.cfg. RSBoot with
 #                         RSO_BOOT_REPAIR_DRY_RUN=1 must name exactly those two and
 #                         action=import+restart (action=error on a non-editor build),
-#                         exit 42 and leave the cache alone.
+#                         exit 42, print no SCRIPT ERROR and leave the cache alone.
 #   stale_cache_repair    Same scratch copy plus the upgrade_v1 fixture, real repair:
 #                         RSBoot imports, restarts, and the restarted process must boot
-#                         fully (UPGRADE_OK, preserve checks) with no SCRIPT ERROR
-#                         from its 'RSBOOT ok ... after_repair=1' line on (the old
-#                         process may print parse errors before it exits).
+#                         fully (UPGRADE_OK, preserve checks). No SCRIPT ERROR in
+#                         the whole log, the old process included (issue #118).
 #   stale_cache_no_godot  Like stale_cache_repair with .godot/ removed entirely (a full
 #                         import, the slowest case).
 #
@@ -609,6 +608,7 @@ case_dry_run() {
 	grep -q '^RSBOOT repairing' "$LOG" && fail "the dry run started an import"
 	[[ "$(sha "$CACHE_FILE")" == "$sum" ]] || fail "the dry run changed the class cache"
 	grep -q 'RIDICULOUS STREAM STARTED' "$LOG" && fail "RS started during the dry run"
+	check_no_script_errors 1 "the dry run"
 	echo "run_upgrade: RSBoot would run: $ACTION"
 }
 
@@ -628,6 +628,7 @@ case_repair() {
 		(( rc == STALE_CACHE_EXIT )) || fail "non-editor build: expected exit $STALE_CACHE_EXIT, got $rc"
 		grep -q "can't start: the Godot import cache" "$LOG" || fail "no stale-cache error message"
 		grep -q 'RIDICULOUS STREAM STARTED' "$LOG" && fail "RS started with a stale cache"
+		check_no_script_errors 1 "the refused boot"
 		check_user_files
 		echo "run_upgrade: non-editor build: RSBoot refused to start (exit $rc), files untouched"
 		return
@@ -643,10 +644,9 @@ case_repair() {
 	[[ -n "$l_pass" ]] || fail "the restarted process did not print UPGRADE_OK"
 	(( rc == 0 )) || fail "the first process exited $rc, expected 0 (quit for restart)"
 	grep -q 'RIDICULOUS STREAM STARTED' <(head -n "$l_rep" "$LOG") && fail "RS started before the repair"
-	# Start at the restarted process's own RSBOOT line: between 'RSBOOT repaired'
-	# and it, the old process (stale cache) still finishes its frame and can
-	# print parse errors (e.g. RSThanks not declared) before it exits.
-	check_no_script_errors "$l_ok" "the boot after the repair"
+	# Both processes: the old one (stale cache) must not load any project scene
+	# (RSBoot.StubSceneLoader), so it prints no parse errors either.
+	check_no_script_errors 1 "the repair and the boot after it"
 	for c in "${STRIP_CLASSES[@]}" RSMain; do
 		grep -qE "^\"class\": &?\"$c\"" "$CACHE_FILE" || fail "class cache still lacks $c after the repair"
 	done
