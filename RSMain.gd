@@ -48,6 +48,10 @@ var goal_store: RSGoalStore
 # Goal unlock effects ("chaos" bundle / celebration) and the top contributor
 # thank-you, hooked to RSGoalBar.unlock_moment (RSGoalUnlock).
 var goal_unlock: RSGoalUnlock
+# Chat activity temperature strip for the relay's "chat_activity" frames
+# (classes/RSChatTemp.gd, no class_name, so it is preloaded).
+const ChatTemp := preload("res://classes/RSChatTemp.gd")
+var chat_temp: ChatTemp
 # Opt-in diagnostics upload (RSDiagnostics). Created in start_everything(); it
 # sends nothing unless RSSettings.share_diagnostics_enabled is on: once from
 # _start_sources(), or from the config window's "Send diagnostics" button.
@@ -248,8 +252,8 @@ func start_everything() -> void:
 	add_child(diagnostics)
 	user_mng.start()
 	# Split out of RSCustom. Created before custom.start() so its forwarders
-	# always resolve. custom / slots / roulette / goal_store / goal_bar / goal_unlock are started with the
-	# sources in _start_sources(); cheer, hydration and thanks only load assets / log here.
+	# always resolve. custom / slots / roulette / goal_store / goal_bar / goal_unlock /
+	# chat_temp are started with the sources in _start_sources(); cheer, hydration and thanks only load assets / log here.
 	event_alerts = RSEventAlerts.new()
 	event_alerts.name = &"RSEventAlerts"
 	$Modules.add_child(event_alerts)
@@ -276,6 +280,9 @@ func start_everything() -> void:
 	goal_unlock = RSGoalUnlock.new()
 	goal_unlock.name = &"RSGoalUnlock"
 	$Modules.add_child(goal_unlock)
+	chat_temp = ChatTemp.new()
+	chat_temp.name = &"RSChatTemp"
+	$Modules.add_child(chat_temp)
 	custom_media_player = CustomMediaPlayer.new()
 	custom_media_player.name = &"RSCustomMediaPlayer"
 	$Modules.add_child(custom_media_player)
@@ -361,6 +368,7 @@ func _start_sources() -> void:
 	goal_store.start(nivek_relay)
 	goal_bar.start()
 	goal_unlock.start()
+	chat_temp.start()
 	shoutout_mng.start()
 	summary_mng.start()
 	# OBS WebSocket for Turn Stream Off: connects only if the Turn Stream Off

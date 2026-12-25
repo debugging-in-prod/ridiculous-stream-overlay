@@ -139,10 +139,12 @@ const SPEED_LINES_LAYER := 98
 const SPEED_LINES_FADE_S := 0.3
 
 ## Queue: at most this many bundles WAIT (two goals unlocking back to back);
-## a waiting one older than MAX_AGE_S is skipped (cosmetic, a moment).
+## a waiting one older than MAX_AGE_S is skipped (cosmetic, a moment). MAX_AGE_S
+## outlasts two chaos bundles and their gaps (33 s), even two that run into the
+## watchdog (43 s), so a goal unlock behind them still plays.
 const QUEUE_CAP := 2
 const QUEUE_GAP_S := 0.5
-const MAX_AGE_S := 30.0
+const MAX_AGE_S := 45.0
 ## Watchdog = the bundle's length plus this.
 const WATCHDOG_MARGIN_S := 5.0
 ## Goal ids remembered for the once-per-goal guard.
@@ -249,9 +251,24 @@ func play(effect_key: String) -> bool:
 		suppressed += 1
 		_log.i("Goal unlock effect '%s' not run: %s is off" % [e.label, GATE])
 		return false
+	return _run_bundle(e, "goal unlock")
+
+
+## Plays a bundle as another feature's reward (RSChatTemp), through the same
+## queue. That feature has its own toggle: goal_unlock_effects_enabled is not
+## checked. `source` names it in the queue's logs. Only runs on an idle queue, so
+## it never takes a waiting slot from a goal unlock. True if it was accepted.
+func play_reward(effect_key: String, source: String) -> bool:
+	if queue.is_busy():
+		_log.i("Reward from %s not run: the goal unlock queue is busy" % source)
+		return false
+	return _run_bundle(effects.find(resolve_key(effect_key)), source)
+
+
+func _run_bundle(e: RSEffects.Entry, source: String) -> bool:
 	queue.watchdog_s = maxf(chaos_s(), celebration_s()) + WATCHDOG_MARGIN_S
 	var d := RSTwitchEventData.new()
-	d.display_name = "goal unlock"
+	d.display_name = source
 	if not RSEffects.accepted(RSEffects.run(e, null, d)):
 		return false
 	accepted += 1

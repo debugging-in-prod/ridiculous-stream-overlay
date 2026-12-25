@@ -622,12 +622,15 @@ func _run() -> void:
 	# checks at the very end turn them on themselves.
 	RS.settings.goal_unlock_effects_enabled = false
 	RS.settings.goal_unlock_thanks_enabled = false
+	# And the chat temperature strip (RSChatTemp): the chat_temp_* checks.
+	RS.settings.chat_temp_enabled = false
 
 	await _test_config_window()
 	await _test_discord_url_config()
 	await _test_config_obs_drawer()
 	await _test_config_obs_names_drawer()
 	await _test_config_goal_drawer()
+	await _test_config_chat_temp_drawer()
 	_test_discord_url_old_settings()
 	# Before config_shown_once, so it also covers the slider moves.
 	await _test_effects_volume_config()
@@ -911,6 +914,15 @@ func _run() -> void:
 	_test_goal_store_file()
 	_test_goal_contributors()
 	await _test_goal_edit_live()
+
+	# --- chat temperature (RSChatTemp, relay frame "chat_activity"); after the
+	# goal unlock checks, whose queue its reward shares ---
+	await _test_chat_activity_frames()
+	await _test_chat_temp_widget()
+	await _test_chat_temp_silence()
+	await _test_chat_temp_reward()
+	await _test_chat_temp_own_limits()
+	await _test_chat_temp_goal_unlock()
 
 	# Last: every sound player the whole run spawned (slots, roulette, cheer,
 	# grenades, chat notifications, chaos, ...) was on its bus.
@@ -2704,6 +2716,96 @@ func _test_config_goal_drawer() -> void:
 		size0, size_open, natural0, wc.lb_goal_status.text, wc.lb_goal_contributors.text.c_escape()])
 
 
+## config_chat_temp_drawer: the "Chat temperature" drawer on the Widgets &
+## Banners tab, on the shown window before Start: collapsed by default, showing
+## the defaults (RSSettings.new() has them too), the tab fits without it open.
+## Every control writes its setting and marks the settings dirty; nothing shows
+## the strip before Start. Opening and closing it leaves the window at 728 x 573.
+func _test_config_chat_temp_drawer() -> void:
+	_begin()
+	const NAME := "config_chat_temp_drawer"
+	const WINDOW := Vector2i(728, 573)
+	var wc: RSWinConfig = RS.win_config
+	var s: RSSettings = RS.settings
+	if wc.btn_chat_temp_drawer == null or wc.gc_chat_temp == null or wc.tab_index_of(wc.btn_chat_temp_drawer) != RSWinConfig.TAB_WIDGETS:
+		_report(NAME, false, "drawer missing from the Widgets & Banners tab")
+		return
+	var bad: PackedStringArray = []
+	var keys: Array[String] = ["chat_temp_enabled", "chat_temp_width", "chat_temp_target_mpm", "chat_temp_reward",
+		"chat_temp_reward_enabled", "chat_temp_cooldown_s"]
+	var defaults: Array = [true, 8, 20, "celebration", true, 180]
+	var fresh := RSSettings.new()
+	var was: Array = []
+	for i: int in keys.size():
+		was.append(s.get(keys[i]))
+		if fresh.get(keys[i]) != defaults[i]:
+			bad.append("default %s=%s" % [keys[i], fresh.get(keys[i])])
+	if not wc.ck_chat_temp.button_pressed or not wc.ck_chat_temp_reward.button_pressed or wc.sp_chat_temp_width.value != 8.0 \
+			or wc.sp_chat_temp_target.value != 20.0 or wc.sp_chat_temp_cooldown.value != 180.0:
+		bad.append("controls don't show the defaults")
+	if wc.sp_chat_temp_width.min_value != 5.0 or wc.sp_chat_temp_width.max_value != 10.0:
+		bad.append("width range %s..%s" % [wc.sp_chat_temp_width.min_value, wc.sp_chat_temp_width.max_value])
+	var opt := wc.opt_chat_temp_reward
+	# The goal drawer's list: chaos, celebration.
+	if opt.item_count != 2 or opt.get_item_text(0) != RSGoalUnlock.LABEL_CHAOS \
+			or opt.get_item_text(1) != RSGoalUnlock.LABEL_CELEBRATION or opt.selected != 1 \
+			or RSWinConfig.GOAL_REWARDS[0][0] != RSGoalUnlock.KEY_CHAOS \
+			or RSWinConfig.GOAL_REWARDS[1][0] != RSGoalUnlock.KEY_CELEBRATION:
+		bad.append("reward picker")
+	if wc.is_chat_temp_drawer_open() or wc.btn_chat_temp_drawer.button_pressed:
+		bad.append("not collapsed by default")
+
+	# --- open and close ---
+	var resizes0: int = _config_resized_shown.size()
+	wc.select_tab(RSWinConfig.TAB_WIDGETS)
+	await _physics_frames(2)
+	var page := wc.tabs.get_tab_control(RSWinConfig.TAB_WIDGETS) as ScrollContainer
+	if page.get_v_scroll_bar().visible or wc.size != WINDOW:
+		bad.append("collapsed: scrolls=%s size=%s needs %.1f of %.1f" % [page.get_v_scroll_bar().visible, wc.size,
+			wc.tab_page_needed_height(RSWinConfig.TAB_WIDGETS), page.size.y])
+	wc.btn_chat_temp_drawer.button_pressed = true
+	await _physics_frames(3)
+	await get_tree().process_frame
+	if not wc.gc_chat_temp.is_visible_in_tree() or wc.size != WINDOW or wc.content_min_width() > wc.scroll_viewport_width():
+		bad.append("open: visible=%s size=%s" % [wc.gc_chat_temp.is_visible_in_tree(), wc.size])
+
+	# --- every control ---
+	var changes: Array = [
+		["chat_temp_enabled", false, func() -> void: wc.ck_chat_temp.button_pressed = false],
+		["chat_temp_enabled", true, func() -> void: wc.ck_chat_temp.button_pressed = true],
+		["chat_temp_reward_enabled", false, func() -> void: wc.ck_chat_temp_reward.button_pressed = false],
+		["chat_temp_reward_enabled", true, func() -> void: wc.ck_chat_temp_reward.button_pressed = true],
+		["chat_temp_width", 10, func() -> void: wc.sp_chat_temp_width.value = 99],
+		["chat_temp_width", 8, func() -> void: wc.sp_chat_temp_width.value = 8],
+		["chat_temp_target_mpm", 35, func() -> void: wc.sp_chat_temp_target.value = 35],
+		["chat_temp_target_mpm", 20, func() -> void: wc.sp_chat_temp_target.value = 20],
+		["chat_temp_cooldown_s", 60, func() -> void: wc.sp_chat_temp_cooldown.value = 60],
+		["chat_temp_cooldown_s", 180, func() -> void: wc.sp_chat_temp_cooldown.value = 180],
+		["chat_temp_reward", "chaos", func() -> void: opt.item_selected.emit(0)],
+		["chat_temp_reward", "celebration", func() -> void: opt.item_selected.emit(1)],
+	]
+	for change: Array in changes:
+		RS._settings_dirty = false
+		(change[2] as Callable).call()
+		if s.get(change[0]) != change[1] or not RS._settings_dirty:
+			bad.append("%s -> %s (want %s, dirty=%s)" % [change[0], s.get(change[0]), change[1], RS._settings_dirty])
+	if RS.chat_temp.is_showing():
+		bad.append("strip shown before Start")
+
+	wc.btn_chat_temp_drawer.button_pressed = false
+	await _physics_frames(3)
+	await get_tree().process_frame
+	if wc.is_chat_temp_drawer_open() or page.get_v_scroll_bar().visible or wc.size != WINDOW \
+			or _config_resized_shown.size() != resizes0:
+		bad.append("closed: size=%s shown_resizes +%d" % [wc.size, _config_resized_shown.size() - resizes0])
+	wc.select_tab(RSWinConfig.TAB_START)
+	for i: int in keys.size():
+		s.set(keys[i], was[i])
+	RS._flush_settings_save()
+	await _physics_frames(2)
+	_report(NAME, bad.is_empty(), "window=%s problems: %s" % [wc.size, "none" if bad.is_empty() else "; ".join(bad)])
+
+
 ## OBS scene & source names drawer (Advanced tab, under the OBS WebSocket
 ## drawer), on the shown window before Start: one field per
 ## RSSettings.OBS_NAME_DEFAULTS key, each showing the saved name (on the clean
@@ -3887,8 +3989,9 @@ func _tabs_outside_rects(wc: RSWinConfig) -> Dictionary:
 ## - showing each tab in turn (as a click does): the page shows with no
 ##   vertical scrollbar and its rows fit (no tab scrolls with its drawers
 ##   collapsed), the primary button is visible, and nothing outside the pages
-##   moves; opening and closing the Widgets & Banners tab's goal details drawer,
-##   the Media & Chat tab's custom media drawer and the Advanced tab's OBS drawer moves
+##   moves; opening and closing the Widgets & Banners tab's goal details and chat
+##   temperature drawers, the Media & Chat tab's custom media drawer and the
+##   Advanced tab's OBS drawer moves
 ##   nothing outside the page either; the window size and natural_height never
 ##   change and no shown resize is recorded (config_shown_once covers the
 ##   whole run too);
@@ -3932,7 +4035,8 @@ func _test_config_tabs() -> void:
 			wc.ck_thanks_redemptions, wc.opt_thanks_position,
 			wc.btn_thanks_preview, wc.sp_thanks_duration, wc.sp_thanks_min_bits, wc.ck_goal_bar, wc.opt_goal_bar_position,
 			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks, wc.btn_goal_drawer, wc.vb_goal, wc.lb_goal_status,
-			wc.ln_goal_title, wc.opt_goal_reward, wc.btn_goal_save, wc.lb_goal_contributors],
+			wc.ln_goal_title, wc.opt_goal_reward, wc.btn_goal_save, wc.lb_goal_contributors,
+			wc.btn_chat_temp_drawer, wc.gc_chat_temp],
 		RSWinConfig.TAB_MEDIA: [wc.ln_discord_url, wc.btn_custom_media_drawer, wc.vb_custom_media, wc.ck_custom_media_agree],
 		RSWinConfig.TAB_INTERACTIONS: [wc.lb_interactions_power_ups, wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note,
 			wc.ck_mullion_beanz_power_up, wc.ck_jumpscare, wc.lb_interactions_effects, wc.ck_beans_effect, wc.ck_grenades_effect,
@@ -3972,9 +4076,9 @@ func _test_config_tabs() -> void:
 	# --- every tab shown, every drawer toggled ---
 	var outside0 := _tabs_outside_rects(wc)
 	var drawers := {
-		RSWinConfig.TAB_WIDGETS: wc.btn_goal_drawer,
-		RSWinConfig.TAB_MEDIA: wc.btn_custom_media_drawer,
-		RSWinConfig.TAB_ADVANCED: wc.btn_obs_drawer,
+		RSWinConfig.TAB_WIDGETS: [wc.btn_goal_drawer, wc.btn_chat_temp_drawer],
+		RSWinConfig.TAB_MEDIA: [wc.btn_custom_media_drawer],
+		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer],
 	}
 	var visited: PackedStringArray = []
 	for i: int in [1, 2, 3, 4, 0, 4, 2, 0]:
@@ -3990,8 +4094,9 @@ func _test_config_tabs() -> void:
 			bad.append("tab %d: visible=%s vbar=%s fits=%s(need %.1f page %.1f) primary_visible=%s moved='%s' size %s" % [
 				i, page.is_visible_in_tree(), vbar_shown, fits, wc.tab_page_needed_height(i), page.size.y, primary_ok, moved, wc.size])
 		visited.append(str(i))
-		if drawers.has(i) and not visited.slice(0, visited.size() - 1).has(str(i)):
-			var d: Button = drawers[i]
+		if not drawers.has(i) or visited.slice(0, visited.size() - 1).has(str(i)):
+			continue
+		for d: Button in drawers[i]:
 			d.button_pressed = true
 			await _physics_frames(3)
 			await get_tree().process_frame
@@ -4003,8 +4108,8 @@ func _test_config_tabs() -> void:
 			var moved_closed := _rects_problem(outside0, _tabs_outside_rects(wc))
 			if not moved_open.is_empty() or not moved_closed.is_empty() or size_open != size0 or wc.size != size0 \
 					or page.get_v_scroll_bar().visible:
-				bad.append("tab %d drawer: moved_open='%s' moved_closed='%s' size %s/%s vbar_after_close=%s" % [
-					i, moved_open, moved_closed, size_open, wc.size, page.get_v_scroll_bar().visible])
+				bad.append("tab %d %s: moved_open='%s' moved_closed='%s' size %s/%s vbar_after_close=%s" % [
+					i, d.name, moved_open, moved_closed, size_open, wc.size, page.get_v_scroll_bar().visible])
 	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
 	if not same_size:
 		bad.append("window %s -> %s natural %d -> %d shown_resizes +%d" % [size0, wc.size, natural0, wc.natural_height,
@@ -4592,9 +4697,11 @@ func _test_startup_start() -> void:
 		and not relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
 		and not relay.goal_updated.is_connected(RS.goal_bar.on_goal_updated) \
 		and not relay.goal_frame.is_connected(RS.goal_store.on_goal_frame) \
+		and not relay.chat_activity_received.is_connected(RS.chat_temp.on_chat_activity) \
 		and RS.summary_mng.summary == null
 	var nothing_drawn: bool = _slots_layers().is_empty() and _roulette_layers().is_empty() and _event_alerts().is_empty() \
-		and _thanks_layers().is_empty() and _goal_layers().is_empty() and not RS.goal_bar.is_showing()
+		and _thanks_layers().is_empty() and _goal_layers().is_empty() and not RS.goal_bar.is_showing() \
+		and _chat_temp_layers().is_empty()
 	var preview_off: bool = wc.btn_thanks_preview != null and wc.btn_thanks_preview.disabled
 	_report("startup_before_start", boot_state and render_ok and held_ok and not_started and unbound and nothing_drawn and preview_off,
 		"config_only+start_button=%s render_gate_ok=%s(embedded=%s) main_window_held=%s(%s) nothing_started=%s consumers_unbound=%s nothing_drawn=%s preview_disabled=%s" % [
@@ -4639,6 +4746,7 @@ func _test_startup_start() -> void:
 		and relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
 		and relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
 		and relay.goal_frame.is_connected(RS.goal_store.on_goal_frame) \
+		and relay.chat_activity_received.is_connected(RS.chat_temp.on_chat_activity) \
 		and RS.summary_mng.summary != null and not wc.btn_thanks_preview.disabled
 	# custom.start() built the effect tables at Start; the probe is generic.
 	c.extension_effects.add(PROBE, func(_u, _d): probe_runs[0] += 1, false, RSEffects.GATE_NONE)
@@ -13385,6 +13493,466 @@ func _test_goal_edit_live() -> void:
 	_report("goal_edit_live", calm and edited and at_once and kept and rewarded and next,
 		"calm=%s saved=%s shown_at_once=%s kept_after_frame=%s unlock_runs_edited_reward=%s(%s) new_goal_unedited=%s" % [
 		calm, edited, at_once, kept, rewarded, keys, next])
+
+
+# ============================ chat temperature ================================
+# RSChatTemp (RS.chat_temp) and the relay's live `chat_activity` frames.
+
+## A live `chat_activity` frame as nivek sends it; `extra` overrides or adds
+## fields.
+func _chat_activity_frame(mpm: float, extra: Dictionary = {}) -> void:
+	var frame := {"type": "chat_activity", "level": clampf(mpm / 20.0, 0.0, 1.0), "msgs_per_min": mpm, "target": 20,
+		"triggered": false, "cooldown": false, "live": true, "ts": _slots_time()}
+	frame.merge(extra, true)
+	RS.nivek_relay._on_message(JSON.stringify(frame).to_utf8_buffer())
+
+
+func _chat_temp_layers() -> Array[Node]:
+	var out: Array[Node] = []
+	for n in get_tree().get_nodes_in_group(&"rs_chat_temp"):
+		if not n.is_queued_for_deletion():
+			out.append(n)
+	return out
+
+
+func _chat_temp_save() -> Dictionary:
+	var out := {"relay": _goal_relay_save(), "settings": {}}
+	for key: String in ["chat_temp_enabled", "chat_temp_width", "chat_temp_target_mpm", "chat_temp_reward",
+			"chat_temp_reward_enabled", "chat_temp_cooldown_s"]:
+		out["settings"][key] = RS.settings.get(key)
+	# Earlier checks' event times must not make these frames look stale.
+	RS.nivek_relay._newest_ts = -1.0
+	RS.nivek_relay._chat_activity_ts = -1.0
+	return out
+
+
+## Puts settings and relay state back and forgets the frames and rewards.
+func _chat_temp_restore(saved: Dictionary) -> void:
+	var st: Dictionary = saved["settings"]
+	for key: String in st:
+		RS.settings.set(key, st[key])
+	_goal_relay_restore(saved["relay"])
+	RS.nivek_relay._chat_activity_ts = -1.0
+	_chat_temp_forget()
+	RS.chat_temp._frame = {}
+	RS.chat_temp.apply_settings()
+
+
+## No reward yet and chat not hot, so the next trigger counts as a first one.
+func _chat_temp_forget() -> void:
+	RS.chat_temp._reward_ms = -1
+	RS.chat_temp._was_hot = false
+	RS.chat_temp._trigger_ts = ""
+
+
+## chat_activity_frames: `chat_activity` frames through RSNivekRelay._on_message.
+## A full frame arrives normalised (level clamped, unknown fields dropped);
+## missing optional fields read their defaults; an offline frame needs no
+## numbers; malformed ones are counted and reach nobody; one older than the
+## newest server time is dropped as stale. None is taken for a command, and none
+## touches the cursor, seq or replay state, before or after ready.
+func _test_chat_activity_frames() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var saved := _chat_temp_save()
+	var bad: PackedStringArray = []
+	var got: Array[Dictionary] = []
+	var on_activity := func(d: Dictionary) -> void: got.append(d)
+	var commands := [0]
+	var on_command := func(_c: Dictionary) -> void: commands[0] += 1
+	relay.chat_activity_received.connect(on_activity)
+	relay.command_received.connect(on_command)
+	var state0: Array = _command_relay_state()
+
+	var ts := _slots_time()
+	_chat_activity_frame(8.4, {"level": 1.7, "cooldown": true, "ts": ts, "seq": 999999, "id": "x", "future_field": [1]})
+	if got.size() != 1 or got[0] != {"level": 1.0, "msgs_per_min": 8.4, "target": 20.0, "triggered": false,
+			"cooldown": true, "live": true, "ts": ts}:
+		bad.append("full frame %s" % [got])
+	got.clear()
+	for f: Dictionary in [{"type": "chat_activity", "level": 0.5}, {"type": "chat_activity", "msgs_per_min": 3},
+			{"type": "chat_activity", "live": false}]:
+		relay._on_message(JSON.stringify(f).to_utf8_buffer())
+	if got.size() != 3 or got[0]["msgs_per_min"] != -1.0 or got[0]["live"] != true or got[0]["triggered"] != false \
+			or got[1]["msgs_per_min"] != 3.0 or got[2]["live"] != false:
+		bad.append("missing fields %s" % [got])
+	got.clear()
+
+	var invalid0: int = relay.chat_activity_invalid
+	var bad_fields: Array[Dictionary] = [{"level": "hot"}, {"level": null}, {"level": true}, {"level": -0.1},
+		{"msgs_per_min": "8"}, {"msgs_per_min": -1}, {"msgs_per_min": [8]}, {"target": "x"}, {"triggered": "true"},
+		{"triggered": 1}, {"cooldown": null}, {"live": 0}, {"ts": 5}]
+	for extra: Dictionary in bad_fields:
+		_chat_activity_frame(20.0, extra)
+	relay._on_message(JSON.stringify({"type": "chat_activity"}).to_utf8_buffer())
+	if not got.is_empty() or relay.chat_activity_invalid != invalid0 + bad_fields.size() + 1:
+		bad.append("malformed: emitted %d counted %d/%d" % [got.size(), relay.chat_activity_invalid - invalid0, bad_fields.size() + 1])
+
+	var stale0: int = relay.chat_activity_stale
+	_chat_activity_frame(20.0, {"triggered": true, "ts": _slots_time(-60)})
+	if not got.is_empty() or relay.chat_activity_stale != stale0 + 1:
+		bad.append("stale frame not dropped")
+	relay._ready_seen = not relay._ready_seen
+	_chat_activity_frame(5.0)
+	relay._ready_seen = not relay._ready_seen
+	if got.size() != 1:
+		bad.append("not delivered with ready flipped")
+
+	if commands[0] != 0:
+		bad.append("taken for a command")
+	if _command_relay_state() != state0:
+		bad.append("relay state touched")
+	relay.chat_activity_received.disconnect(on_activity)
+	relay.command_received.disconnect(on_command)
+	_chat_temp_restore(saved)
+	_report("chat_activity_frames", bad.is_empty(), "malformed=%d problems: %s" % [
+		bad_fields.size() + 1, "none" if bad.is_empty() else "; ".join(bad)])
+
+
+## chat_temp_widget: with the strip on, one click-through layer at 96, under the
+## goal bar, x 0 and the full viewport height, 8 px wide; widths outside 5..10
+## are clamped. A frame moves it smoothly to msgs_per_min / the target setting
+## (or the frame's level without msgs_per_min), filled from the bottom, hotter
+## colours higher up, pulsing above 0.9. Offline cools it to 0. Off hides it.
+func _test_chat_temp_widget() -> void:
+	_begin()
+	const ChatTemp := preload("res://classes/RSChatTemp.gd")
+	var saved := _chat_temp_save()
+	var s: RSSettings = RS.settings
+	var bad: PackedStringArray = []
+	s.chat_temp_reward_enabled = false
+	s.chat_temp_width = 8
+	s.chat_temp_target_mpm = 20
+	s.chat_temp_enabled = false
+	RS.chat_temp.apply_settings()
+	if RS.chat_temp.is_showing() or not _chat_temp_layers().is_empty():
+		bad.append("shown while off")
+	s.chat_temp_enabled = true
+	RS.chat_temp.apply_settings()
+	await _physics_frames(2)
+
+	var layers := _chat_temp_layers()
+	if layers.size() != 1:
+		_chat_temp_restore(saved)
+		_report("chat_temp_widget", false, "layers=%d" % layers.size())
+		return
+	var layer := layers[0] as CanvasLayer
+	if layer.layer != 96 or layer.layer >= RSGoalBar.GOAL_LAYER:
+		bad.append("layer %d" % layer.layer)
+	var vp_h: float = get_viewport().get_visible_rect().size.y
+	var root: Control = RS.chat_temp._root
+	if root.get_global_rect() != Rect2(0.0, 0.0, 8.0, vp_h):
+		bad.append("rect %s, viewport height %.0f" % [root.get_global_rect(), vp_h])
+	for pair: Array in [[1, 5.0], [5, 5.0], [10, 10.0], [50, 10.0]]:
+		s.chat_temp_width = pair[0]
+		RS.chat_temp.apply_settings()
+		if root.get_global_rect() != Rect2(0.0, 0.0, pair[1], vp_h):
+			bad.append("width %d: rect %s" % [pair[0], root.get_global_rect()])
+	for n: Node in [layer] + layer.find_children("*", "Control", true, false):
+		if n.is_in_group("UI") or (n is Control and (n as Control).mouse_filter != Control.MOUSE_FILTER_IGNORE):
+			bad.append("%s not click-through" % n.name)
+	if not layer.find_children("*", "Label", true, false).is_empty():
+		bad.append("has text")
+
+	_chat_activity_frame(8.0)
+	if not is_equal_approx(RS.chat_temp.target_level(), 0.4) or RS.chat_temp.shown_level > 0.1:
+		bad.append("8/min: target %.2f, jumped to %.2f" % [RS.chat_temp.target_level(), RS.chat_temp.shown_level])
+	if not await _until(func(): return is_equal_approx(RS.chat_temp.shown_level, 0.4), 5.0):
+		bad.append("never reached 0.4 (%.3f)" % RS.chat_temp.shown_level)
+	var fill: ColorRect = RS.chat_temp._fill
+	if absf(fill.size.y - vp_h * 0.4) > 0.5 or absf(fill.position.y + fill.size.y - vp_h) > 0.5 or fill.size.x != root.size.x:
+		bad.append("fill %s %s" % [fill.position, fill.size])
+	s.chat_temp_target_mpm = 10
+	if not is_equal_approx(RS.chat_temp.target_level(), 0.8):
+		bad.append("target setting 10: %.2f" % RS.chat_temp.target_level())
+	s.chat_temp_target_mpm = 20
+	RS.nivek_relay._on_message(JSON.stringify({"type": "chat_activity", "level": 0.3}).to_utf8_buffer())
+	if not is_equal_approx(RS.chat_temp.target_level(), 0.3):
+		bad.append("level fallback: %.2f" % RS.chat_temp.target_level())
+	var cold: Color = ChatTemp.level_color(0.0)
+	var mild: Color = ChatTemp.level_color(0.4)
+	var warm: Color = ChatTemp.level_color(0.7)
+	var hot: Color = ChatTemp.level_color(1.0)
+	if not (cold.b > cold.r and mild.g > mild.r and mild.g > mild.b and warm.r > warm.b and warm.g > warm.b \
+			and hot.r > hot.g and hot.r > hot.b):
+		bad.append("colours %s %s %s %s" % [cold, mild, warm, hot])
+	if RS.chat_temp.is_pulsing():
+		bad.append("pulses when cool")
+	_chat_activity_frame(40.0)
+	if not await _until(func(): return RS.chat_temp.shown_level == 1.0 and RS.chat_temp.is_pulsing(), 5.0):
+		bad.append("not full or not pulsing at 40/min")
+	_chat_activity_frame(40.0, {"live": false})
+	if not await _until(func(): return RS.chat_temp.shown_level == 0.0, 5.0):
+		bad.append("offline did not cool")
+	s.chat_temp_enabled = false
+	RS.chat_temp.apply_settings()
+	if RS.chat_temp.is_showing() or not _chat_temp_layers().is_empty():
+		bad.append("still shown after off")
+
+	_chat_temp_restore(saved)
+	_report("chat_temp_widget", bad.is_empty(), "viewport_height=%.0f problems: %s" % [
+		vp_h, "none" if bad.is_empty() else "; ".join(bad)])
+
+
+## chat_temp_silence: 29 s after the last frame the strip still shows it; past
+## 30 s it cools to 0, gradually. The frame's age is moved, not waited out.
+func _test_chat_temp_silence() -> void:
+	_begin()
+	var saved := _chat_temp_save()
+	RS.settings.chat_temp_enabled = true
+	RS.settings.chat_temp_reward_enabled = false
+	RS.settings.chat_temp_target_mpm = 20
+	RS.chat_temp.apply_settings()
+	_chat_activity_frame(20.0)
+	var full: bool = await _until(func(): return RS.chat_temp.shown_level == 1.0, 5.0)
+	RS.chat_temp._frame_ms = Time.get_ticks_msec() - 29000
+	var held: bool = RS.chat_temp.target_level() == 1.0
+	RS.chat_temp._frame_ms = Time.get_ticks_msec() - 30001
+	var target_zero: bool = RS.chat_temp.target_level() == 0.0
+	var seen := [false]
+	var at_zero := func() -> bool:
+		var level: float = RS.chat_temp.shown_level
+		seen[0] = seen[0] or (level > 0.0 and level < 1.0)
+		return level == 0.0
+	var cooled: bool = await _until(at_zero, 5.0)
+	var still_shown: bool = RS.chat_temp.is_showing()
+	_chat_temp_restore(saved)
+	_report("chat_temp_silence", full and held and target_zero and cooled and seen[0] and still_shown,
+		"full=%s held_at_29s=%s target_0_after_30s=%s cooled=%s gradually=%s strip_stays=%s" % [
+		full, held, target_zero, cooled, seen[0], still_shown])
+
+
+## chat_temp_reward: with goal_unlock_effects_enabled OFF a triggered frame plays
+## the celebration once (a goal unlock itself plays nothing then). The display is
+## not reset and follows new frames during the cooldown; the same frame again and
+## new triggered frames inside the cooldown play nothing. Once it is over the
+## next one plays, with "chaos" as chosen. The strip's own toggles stop the
+## reward even with goal_unlock_effects_enabled on. Without the flag, chat rising
+## to a lower target setting triggers, once per cooldown; offline never does.
+func _test_chat_temp_reward() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var saved_unlock := _unlock_save()
+	var saved := _chat_temp_save()
+	var s: RSSettings = RS.settings
+	var bad: PackedStringArray = []
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0, 15.0)
+	_chaos_test_timing()
+	u.seconds_scale = 0.1
+	u.beans_override = 1
+	s.goal_unlock_effects_enabled = false
+	s.chat_temp_enabled = true
+	s.chat_temp_reward_enabled = true
+	s.chat_temp_reward = "celebration"
+	s.chat_temp_target_mpm = 20
+	s.chat_temp_cooldown_s = 180
+	RS.chat_temp.apply_settings()
+	_chat_temp_forget()
+	var rewards0: int = RS.chat_temp.rewards
+	var skips0: int = RS.chat_temp.cooldown_skips
+	var suppressed0: int = RS.chat_temp.suppressed
+	var cel0: int = u.celebrations
+	var chaos0: int = u.chaos_runs
+
+	# --- trigger, no reset, no duplicates ---
+	if u.play("celebration") or u.celebrations != cel0:
+		bad.append("goal unlock effect ran while off")
+	var ts := _slots_time()
+	_chat_activity_frame(20.0, {"triggered": true, "ts": ts})
+	if RS.chat_temp.rewards != rewards0 + 1 or u.celebrations != cel0 + 1:
+		bad.append("trigger played %d reward(s)" % (u.celebrations - cel0))
+	if RS.chat_temp.target_level() != 1.0:
+		bad.append("display reset by the trigger")
+	_chat_activity_frame(20.0, {"triggered": true, "ts": ts})
+	if RS.chat_temp.cooldown_skips != skips0:
+		bad.append("re-sent frame counted as a trigger")
+	_chat_activity_frame(20.0, {"triggered": true, "cooldown": true, "ts": _slots_time(1)})
+	_chat_activity_frame(16.0, {"cooldown": true, "ts": _slots_time(1)})
+	if RS.chat_temp.cooldown_skips != skips0 + 1 or not is_equal_approx(RS.chat_temp.target_level(), 0.8):
+		bad.append("in cooldown: skips +%d level %.2f" % [RS.chat_temp.cooldown_skips - skips0, RS.chat_temp.target_level()])
+	if not await _until(func(): return is_equal_approx(RS.chat_temp.shown_level, 0.8), 5.0):
+		bad.append("strip not live during the cooldown")
+	await _until(func(): return not u.is_busy(), 5.0)
+	if RS.chat_temp.rewards != rewards0 + 1 or u.celebrations != cel0 + 1:
+		bad.append("reward repeated inside the cooldown")
+
+	# --- cooldown over: plays again, chaos this time (stopped at once) ---
+	await _until(func(): return u.queue.gap_left_s() <= 0.0, 2.0)
+	s.chat_temp_cooldown_s = 10
+	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 9000
+	s.chat_temp_reward = "chaos"
+	_chat_activity_frame(20.0, {"triggered": true, "ts": _slots_time(2)})
+	if RS.chat_temp.rewards != rewards0 + 1:
+		bad.append("played 1 s before the cooldown ended")
+	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 10001
+	_chat_activity_frame(20.0, {"triggered": true, "ts": _slots_time(3)})
+	if RS.chat_temp.rewards != rewards0 + 2 or u.chaos_runs != chaos0 + 1:
+		bad.append("after the cooldown: rewards +%d chaos +%d" % [RS.chat_temp.rewards - rewards0, u.chaos_runs - chaos0])
+	u.stop_now()
+	u.clear_chaos_bodies()
+	await _until(func(): return not u.is_busy(), 5.0)
+
+	# --- own toggles, whatever goal_unlock_effects_enabled says ---
+	s.goal_unlock_effects_enabled = true
+	s.chat_temp_reward = "celebration"
+	s.chat_temp_reward_enabled = false
+	_chat_temp_forget()
+	_chat_activity_frame(20.0, {"triggered": true})
+	s.chat_temp_reward_enabled = true
+	s.chat_temp_enabled = false
+	_chat_temp_forget()
+	_chat_activity_frame(20.0, {"triggered": true})
+	s.chat_temp_enabled = true
+	s.goal_unlock_effects_enabled = false
+	if RS.chat_temp.rewards != rewards0 + 2 or RS.chat_temp.suppressed != suppressed0 + 2:
+		bad.append("toggles off: rewards +%d suppressed +%d" % [RS.chat_temp.rewards - rewards0 - 2, RS.chat_temp.suppressed - suppressed0])
+
+	# --- target setting, no nivek flag ---
+	s.chat_temp_target_mpm = 10
+	_chat_temp_forget()
+	_chat_activity_frame(5.0)
+	if RS.chat_temp.rewards != rewards0 + 2:
+		bad.append("fired below the target setting")
+	_chat_activity_frame(12.0)
+	if RS.chat_temp.rewards != rewards0 + 3:
+		bad.append("target setting reached: rewards +%d" % (RS.chat_temp.rewards - rewards0 - 2))
+	_chat_activity_frame(13.0)
+	if RS.chat_temp.rewards != rewards0 + 3:
+		bad.append("fired again inside the cooldown")
+	var done: bool = await _until(func(): return not u.is_busy(), 5.0)
+	var refused0: int = RS.chat_temp.refused
+	_chat_temp_forget()
+	_chat_activity_frame(12.0, {"live": false, "triggered": true})
+	if RS.chat_temp.rewards != rewards0 + 3 or RS.chat_temp.refused != refused0:
+		bad.append("fired offline")
+
+	_chat_temp_restore(saved)
+	_unlock_restore(saved_unlock)
+	_report("chat_temp_reward", calm and done and bad.is_empty(), "calm=%s queue_done=%s rewards=%d problems: %s" % [
+		calm, done, RS.chat_temp.rewards - rewards0, "none" if bad.is_empty() else "; ".join(bad)])
+
+
+## chat_temp_own_limits: the overlay's own target and cooldown control the
+## reward, not nivek's (20/min, 180 s). Target 100: a triggered frame at 20/min
+## plays nothing; reaching 100/min while nivek reports its cooldown plays exactly
+## one reward. Cooldown 60 s: nothing at 59 s, and chat that stayed hot the whole
+## time plays again past 60 s, so the cooldown never used up the rise (_was_hot).
+## The reward's age is moved, not waited out.
+func _test_chat_temp_own_limits() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var saved_unlock := _unlock_save()
+	var saved := _chat_temp_save()
+	var s: RSSettings = RS.settings
+	var bad: PackedStringArray = []
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0, 15.0)
+	_chaos_test_timing()
+	u.seconds_scale = 0.1
+	s.chat_temp_enabled = true
+	s.chat_temp_reward_enabled = true
+	s.chat_temp_reward = "celebration"
+	s.chat_temp_target_mpm = 100
+	s.chat_temp_cooldown_s = 180
+	RS.chat_temp.apply_settings()
+	_chat_temp_forget()
+	var rewards0: int = RS.chat_temp.rewards
+	var cel0: int = u.celebrations
+
+	# --- (a) nivek's flag with the strip 20 % full ---
+	_chat_activity_frame(20.0, {"triggered": true})
+	if RS.chat_temp.rewards != rewards0 or u.celebrations != cel0 or u.is_busy():
+		bad.append("target 100: played at 20/min")
+
+	# --- (b) the target reached during nivek's cooldown ---
+	for mpm: float in [100.0, 100.0, 110.0]:
+		_chat_activity_frame(mpm, {"cooldown": true})
+	if RS.chat_temp.rewards != rewards0 + 1 or u.celebrations != cel0 + 1:
+		bad.append("100/min in nivek's cooldown: rewards +%d played +%d" % [
+			RS.chat_temp.rewards - rewards0, u.celebrations - cel0])
+	if not await _until(func(): return not u.is_busy() and u.queue.gap_left_s() <= 0.0, 5.0):
+		bad.append("first reward never ended")
+
+	# --- (c) 60 s local cooldown, chat hot all along ---
+	s.chat_temp_cooldown_s = 60
+	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 59000
+	_chat_activity_frame(100.0, {"cooldown": true})
+	if RS.chat_temp.rewards != rewards0 + 1:
+		bad.append("60 s cooldown: played at 59 s")
+	if RS.chat_temp._was_hot:
+		bad.append("rise used up inside the cooldown")
+	RS.chat_temp._reward_ms = Time.get_ticks_msec() - 60001
+	_chat_activity_frame(100.0, {"cooldown": true})
+	_chat_activity_frame(100.0, {"cooldown": true})
+	if RS.chat_temp.rewards != rewards0 + 2 or u.celebrations != cel0 + 2:
+		bad.append("still hot after 60 s: rewards +%d played +%d" % [
+			RS.chat_temp.rewards - rewards0, u.celebrations - cel0])
+	var done: bool = await _until(func(): return not u.is_busy(), 5.0)
+
+	_chat_temp_restore(saved)
+	_unlock_restore(saved_unlock)
+	_report("chat_temp_own_limits", calm and done and bad.is_empty(), "calm=%s queue_done=%s problems: %s" % [
+		calm, done, "none" if bad.is_empty() else "; ".join(bad)])
+
+
+## chat_temp_goal_unlock: chat rewards share the goal unlock queue but never cost
+## a goal its effect. Two goal unlocks behind a playing chat reward both wait and
+## play; a chat trigger meanwhile is refused, takes no slot and starts no
+## cooldown. MAX_AGE_S outlasts two unscaled chaos bundles and their gaps.
+func _test_chat_temp_goal_unlock() -> void:
+	_begin()
+	var u: RSGoalUnlock = RS.goal_unlock
+	var saved_unlock := _unlock_save()
+	var saved := _chat_temp_save()
+	var s: RSSettings = RS.settings
+	var bad: PackedStringArray = []
+	var calm: bool = await _until(func(): return not RS.manadono_snow.visible and not u.is_busy() \
+		and u.queue.gap_left_s() <= 0.0, 15.0)
+	_chaos_test_timing()
+	u.seconds_scale = 0.1
+	u.beans_override = 1
+	s.goal_unlock_effects_enabled = true
+	s.chat_temp_enabled = true
+	s.chat_temp_reward_enabled = true
+	s.chat_temp_reward = "celebration"
+	s.chat_temp_target_mpm = 20
+	RS.chat_temp.apply_settings()
+	_chat_temp_forget()
+	if RSGoalUnlock.MAX_AGE_S <= 2.0 * (RSGoalUnlock.CHAOS_S + RSGoalUnlock.QUEUE_GAP_S):
+		bad.append("MAX_AGE_S %.0f too short for two chaos bundles" % RSGoalUnlock.MAX_AGE_S)
+	for key: String in u.effects.keys():
+		if u.effects.find(key).max_age_s != RSGoalUnlock.MAX_AGE_S:
+			bad.append("'%s' max age %.0f" % [key, u.effects.find(key).max_age_s])
+	var rewards0: int = RS.chat_temp.rewards
+	var refused0: int = RS.chat_temp.refused
+	var cel0: int = u.celebrations
+	var chaos0: int = u.chaos_runs
+	var stale0: int = u.queue.stale
+	var dropped0: int = u.queue.dropped
+
+	_chat_activity_frame(20.0)
+	if RS.chat_temp.rewards != rewards0 + 1:
+		bad.append("chat reward not played on an idle queue")
+	if not u.play("chaos") or u.queue.waiting_count() != 1:
+		bad.append("goal unlock not waiting behind the chat reward")
+	_chat_temp_forget()
+	_chat_activity_frame(20.0)
+	if RS.chat_temp.rewards != rewards0 + 1 or RS.chat_temp.refused != refused0 + 1 \
+			or u.queue.waiting_count() != 1 or RS.chat_temp.cooldown_left_s() > 0.0:
+		bad.append("busy queue: rewards +%d refused +%d waiting %d cooldown %.0f s" % [RS.chat_temp.rewards - rewards0,
+			RS.chat_temp.refused - refused0, u.queue.waiting_count(), RS.chat_temp.cooldown_left_s()])
+	if not u.play("celebration") or u.queue.waiting_count() != 2:
+		bad.append("second goal unlock found no slot")
+	var done: bool = await _until(func(): return not u.is_busy(), 15.0)
+	if u.chaos_runs != chaos0 + 1 or u.celebrations != cel0 + 2 or u.queue.stale != stale0 or u.queue.dropped != dropped0:
+		bad.append("played chaos +%d celebration +%d, stale +%d dropped +%d" % [u.chaos_runs - chaos0,
+			u.celebrations - cel0, u.queue.stale - stale0, u.queue.dropped - dropped0])
+
+	_chat_temp_restore(saved)
+	_unlock_restore(saved_unlock)
+	_report("chat_temp_goal_unlock", calm and done and bad.is_empty(), "calm=%s queue_done=%s problems: %s" % [
+		calm, done, "none" if bad.is_empty() else "; ".join(bad)])
 
 
 # ============================ nivek Twitch API ================================

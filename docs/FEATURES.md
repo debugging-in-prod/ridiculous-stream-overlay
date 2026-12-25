@@ -537,7 +537,7 @@ the pinned primary button, which shows on every tab:
 | Tab | Rows |
 |---|---|
 | Start | Device token, Channel, Chat notifications (greyed out), Names on screen, Follow / raid / sub alerts, Effects volume |
-| Widgets & Banners | Slot machine widget (with Sound toggle and volume in the same row), Roulette wheel widget, Viewer thanks banner (Slots, Rewards, Position + Preview, Duration, Min Bits), Group goal bar (position, "+ Goal details" drawer), Goal unlock effects, Goal unlock thanks |
+| Widgets & Banners | Slot machine widget (with Sound toggle and volume in the same row), Roulette wheel widget, Viewer thanks banner (Slots, Rewards, Position + Preview, Duration and Min Bits in one row), Group goal bar (position, "+ Goal details" drawer), Goal unlock effects, Goal unlock thanks, "+ Chat temperature" drawer |
 | Media & Chat | Discord invite, "+ Custom sounds & videos" drawer |
 | Interactions | three sections, each under a caption (`RSConfigHeader` theme variation): **Power-ups** ("Turn Stream Off" Power-up + note: Power-up only, OBS settings on Advanced; "A mullion beanz" and Jumpscare side by side), **Effects** (Beans, Grenades, Fart, Cheer in two columns), **Channel Extras** (Kevin channel extras). See "Interactions toggles" in §2. |
 | Advanced | "+ OBS WebSocket v5 connection" drawer (Host, Port, Password), "+ OBS scene & source names" drawer (one field per OBS name the Kevin channel extras OBS actions use, see below), Toggle Debug View, **Diagnostics** caption: Share diagnostics toggle + one-sentence note, Send diagnostics + status |
@@ -589,6 +589,7 @@ settings warning, when there is one, sits above the tabs.
 | Interactions toggles (built in code by `_build_interactions_controls`: `ck_mullion_beanz_power_up`, `ck_jumpscare` in `gc_interactions_power_ups`; `ck_beans_effect`, `ck_grenades_effect`, `ck_fart_effect`, `ck_cheer_effect` in `gc_interactions_effects`; captions `lb_interactions_*`) | `_on_interactions_toggle` → the `RSSettings` key (`interactions_toggles()`) | Turns the triggers listed in "Interactions toggles" (§2) on/off at once; read when a trigger arrives, no reconnect. Power-ups off by default, Effects on. | yes, `config_interactions_sections`, `interactions_toggle_*`; upgrade `interactions_toggles_default` | same |
 | Kevin channel extras toggle (Interactions tab, "Channel Extras" section) | `_on_ck_kevin_channel_extras_toggled` | Turns `kevin_channel_extras` on/off (see "Kevin channel extras" above). Off by default. | yes, `config_window` (default off + toggle) + `kevin_extras_off` | same |
 | Settings saved on change | `RSMain.mark_settings_dirty` (called by the toggles above, the pnl_settings scale slider and OBS fields), flushed on window close (`NOTIFICATION_WM_CLOSE_REQUEST`) and on `RS.quit()`; `RSLoader.save_settings` writes `settings.tmp.tres` then renames it over `settings.tres` | A change is in `settings.tres` about 0.75 s later, without quitting. A leftover `settings.tmp.tres` is loaded if `settings.tres` is missing, unreadable or cut off; an existing unusable `settings.tres` is first copied to `settings.tres.unreadable-<UTC time>` (verified; written as a `.partial-*` file and renamed, never left half-written), and saving is blocked for the session if that copy fails (`RSLoader.backup_unusable_settings_before_recovery`). | yes, `settings_autosave`, `settings_recovery_backup` | Windows: if the rename onto an existing file fails, the old file is removed and the rename retried |
+| Chat temperature drawer (`btn_chat_temp_drawer`, last row of the Widgets & Banners tab; body `gc_chat_temp`: Temperature bar, Reward at the target, Bar width, Target messages / min, Reward, Reward cooldown) | `_build_chat_temp_controls` → the `RSSettings.chat_temp_*` keys → `RSChatTemp.apply_settings` | Every control applies at once and saves by the debounced autosave. Collapsed by default and on every hide; opens inside its tab's scroll area and scrolls into view. The tab has no height to spare, so Duration and Min Bits share a row to make room for it. | yes, `config_chat_temp_drawer`, `config_tabs`; upgrade `chat_temp_default`, `chat_temp_saved` | same |
 | OBS scene & source names drawer (Advanced tab, under the OBS WebSocket drawer, built in code by `_build_obs_names_controls`: `btn_obs_names_drawer`, grid `gc_obs_names`, fields `RSWinConfig.obs_name_edits`) | Enter in a field → `apply_obs_name_fields`; the primary button → `_take_obs_name_fields` | One field per `RSSettings.OBS_NAME_DEFAULTS` key: `obs_overlay_scene` ("Overlay Stream"), `obs_mute_icon_source` ("mute_icon"), `obs_brb_source` ("BRB_text"), `obs_mic_input` ("Mic/Aux"), `obs_browser_input` ("Brave"), `obs_music_input` ("Mozilla"), `obs_pixelate_source` ("main_desk"), `obs_pixelate_filter` ("Blur"), `obs_cam_cutout_source` ("Cam-cutout"), `obs_cam_composite_source` ("Cam-composite"), `obs_colour_filter` ("Colour Correction"), `obs_do_it_media` ("do_it_1.mp4, do_it_2.mp4, do_it_3.mp4", comma-separated, one picked at random; `\,` is a comma inside a name, `RSSettings.split_obs_name_list`, so a saved list without it reads as before), `obs_panda_no_media` ("Panda_no"). Trimmed; a blank field stores the default and shows it again. Changing the mic or browser input name while OBS is connected (extras on) reads the new input's mute state at once (`NoOBSWS.refresh_input_mute`). Collapsed by default and on every hide; X while running drops an unsaved edit. The actions using the names stay behind `kevin_channel_extras`. An older `settings.tres` has none of these keys and loads the defaults; nothing is written while a name holds its default. | yes, `config_obs_names_drawer`, `obs_names_configurable`, `obs_custom_names_fake_obs`; upgrade `obs_names_default`, `obs_names_not_written`, `obs_name_save_preserves`, `restart_obs_names` | same |
 | Toggle Debug View (Advanced tab) | `_on_btn_debug_pressed` | Toggles the debug view | same toggle as the menu (`menu_panel_toggles`) | same |
 | Share diagnostics toggle + Send diagnostics (Advanced tab, below Toggle Debug View, built in code by `_build_diagnostics_controls`: caption `lb_diagnostics_header`, `ck_share_diagnostics`, muted note `lb_diagnostics_note`, row `hb_diagnostics` = `btn_send_diagnostics` + status `lb_diagnostics_status`) | `_on_ck_share_diagnostics_toggled` → `RSSettings.share_diagnostics_enabled` (default off; debounced save); `send_diagnostics` → `RS.diagnostics.send_report("manual")` | Opt-in log upload, see "Diagnostics upload (opt-in)" below. Off: the button is disabled, the status reads "Turn on Share diagnostics first" and nothing is sent (the handler refuses too). On without a device token: the button is disabled and the status reads "Pair this overlay with a device token to send diagnostics" (nothing is sent, the startup report neither). On and paired: the button sends one sanitized report, also before Start; the status shows "Sending...", "Sent", "No log files to send", "Device token rejected, pair again", "Report too large", "Try again in N min" or "Failed: ...". The status label clips its text next to the taller button, so the window never resizes. | yes, `config_diagnostics`, `diagnostics_off_sends_nothing`, `diagnostics_manual_sanitized`, `diagnostics_no_token`; upgrade `share_diagnostics_default`, `share_diagnostics_saved_off` | same |
@@ -772,8 +773,8 @@ contributors and the streamer's edits. It is read at launch and follows the rela
 from Start on (also with the goal bar off), so the config window shows the goal
 without going live.
 
-- "+ Goal details" in the goal bar position row opens a drawer at the bottom of
-  the Widgets & Banners tab: status and progress, Title, Reward (Chaos mode or
+- "+ Goal details" in the goal bar position row opens a drawer below the goal
+  unlock toggles of the Widgets & Banners tab: status and progress, Title, Reward (Chaos mode or
   Goal celebration), Save goal, and the contributors, most Bits first (50 listed,
   the rest counted). Enter, Save goal or the primary button saves; X while the
   overlay runs drops an unsaved edit. Only an active goal can be edited. With no
@@ -794,6 +795,45 @@ without going live.
   `goal_edit_live`; upgrade `goal_store_default`, `goal_store_saved`,
   `restart_goal_store`.
 
+## Chat temperature (RSChatTemp)
+
+A thin strip on the overlay's left edge (x 0, full height, `CanvasLayer` 96 under
+the goal bar, click-through, no text) that fills from the bottom and goes from
+blue over green and yellow to red as chat gets busier. nivek measures the rate
+and sends live `chat_activity` frames (`{level, msgs_per_min, target, triggered,
+cooldown, live, ts}`, `RSNivekRelay.chat_activity_parse`). They are not events:
+no `seq` / `id`, never replayed, and the cursor is untouched. Malformed frames
+are ignored, and so is one more than 15 s older than the newest server time seen
+on the connection.
+
+- **Display:** `msgs_per_min / chat_temp_target_mpm`, or the frame's `level`
+  without `msgs_per_min`. A trigger or a cooldown never resets it. Above 90 % it
+  pulses. After 30 s without a frame, or with `live` false, it cools to 0.
+- **Trigger:** only with the strip full, so `chat_temp_target_mpm` decides: the
+  displayed level reaching 100 %, or nivek's `triggered` flag on a frame that
+  fills the strip. A target above nivek's own holds its flag back, a lower one
+  fires sooner. nivek's `cooldown` flag is ignored.
+- **Cooldown:** after a reward plays, every trigger is ignored for
+  `chat_temp_cooldown_s`, the only rate limit. Chat still at the target when it
+  ends fires again, so chat that stays hot fires once per cooldown.
+- **Reward:** `chat_temp_reward` ("celebration" or "chaos") through
+  `RSGoalUnlock.play_reward`, in the goal unlock queue, but only when that is
+  idle: while an effect plays or waits the reward is refused and no cooldown
+  starts, so it never costs a goal its unlock effect. Its toggle is
+  `chat_temp_reward_enabled`; `goal_unlock_effects_enabled` does not affect it.
+
+| Setting | Default |
+|---|---|
+| `chat_temp_enabled` (off: no strip and no reward) | `true` |
+| `chat_temp_width` (5 to 10 px) | `8` |
+| `chat_temp_target_mpm` | `20` |
+| `chat_temp_reward` | `"celebration"` |
+| `chat_temp_reward_enabled` | `true` |
+| `chat_temp_cooldown_s` (10 to 3600) | `180` |
+
+Smoke: `chat_activity_frames`, `chat_temp_widget`, `chat_temp_silence`,
+`chat_temp_reward`, `chat_temp_own_limits`, `chat_temp_goal_unlock`.
+
 ## Goal unlock effects and thanks (RSGoalUnlock)
 
 `classes/RSGoalUnlock.gd`, created in code under Modules by `RSMain`
@@ -806,7 +846,7 @@ without going live.
 - Effects go through the effect registry: its own `RSEffects` table
   (`effects`), gate `goal_unlock_effects_enabled`, entries `chaos` (label
   "Chaos mode") and `celebration` (label "Goal celebration"). Both share a
-  queue (`goal_unlock`: cap 2 waiting, 0.5 s gap, `max_age_s` 30, watchdog =
+  queue (`goal_unlock`: cap 2 waiting, 0.5 s gap, `max_age_s` 45, watchdog =
   bundle + 5 s, abort `stop_now()`). nivek only sends the `effect_key`
   string: `chaos` (case and spaces ignored) plays Chaos mode, and any other
   key or none plays the celebration. The key is logged and nothing crashes.
