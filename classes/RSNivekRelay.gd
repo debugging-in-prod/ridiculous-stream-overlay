@@ -136,6 +136,11 @@ signal goal_updated(data: Dictionary, meta: Dictionary)
 ## valid; see top_contributor_parse); older nivek never sends it.
 signal goal_unlocked(data: Dictionary, meta: Dictionary)
 
+## Every valid "goal" / "goal_unlocked" frame in arrival order (same data and meta
+## as above), before goal_updated / goal_unlocked and with replayed ones not held:
+## RSGoalStore matches each to the Bits event before it.
+signal goal_frame(data: Dictionary, meta: Dictionary)
+
 ## The authoritative set of EventSub types nivek has enabled for this
 ## broadcaster changed (nivek PR #315): a ready frame carrying
 ## `enabled_subscription_types`, or a live `subscriptions` frame (revocation, webhook
@@ -877,6 +882,7 @@ func _handle_event(event: Variant) -> void:
 				_log.w("nivek relay: %s event (seq %d) with a missing or invalid payload (%s), ignored" % [kind, seq, str(payload).left(200)])
 			else:
 				var meta := {"replay": replay, "seq": seq, "id": event_id, "ts": ts}
+				goal_frame.emit(goal, meta)
 				if replay:
 					_hold_replayed_goal(kind, goal, meta)
 				elif kind == _KIND_GOAL:

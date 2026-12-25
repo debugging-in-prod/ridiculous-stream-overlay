@@ -629,6 +629,7 @@ func _run() -> void:
 	await _test_discord_url_config()
 	await _test_config_obs_drawer()
 	await _test_config_obs_names_drawer()
+	await _test_config_goal_drawer()
 	await _test_config_chat_temp_drawer()
 	_test_discord_url_old_settings()
 	# Before config_shown_once, so it also covers the slider moves.
@@ -903,6 +904,12 @@ func _run() -> void:
 	# One-and-done goals: the completed bar fades out slowly, never re-arms, and
 	# the next goal's bar is fully opaque.
 	await _test_goal_bar_fade_out()
+	# The bar's size, and the goal kept on disk (RSGoalStore): contributors from
+	# relay frames, a title / reward edit on the shown bar.
+	await _test_goal_bar_large()
+	_test_goal_store_file()
+	_test_goal_contributors()
+	await _test_goal_edit_live()
 
 	# --- chat temperature (RSChatTemp, relay frame "chat_activity"); after the
 	# goal unlock checks, whose queue its reward shares ---
@@ -2595,6 +2602,114 @@ func _test_config_obs_drawer() -> void:
 		size0, size_open, wc.size, natural0, wc.natural_height, _config_resized_shown.size() - resizes0])
 
 
+## A goal store on its own files, with nothing loaded.
+func _goal_store_at(path: String) -> RSGoalStore:
+	var store := RSGoalStore.new()
+	store.path = path
+	store.tmp_path = path + ".tmp"
+	return store
+
+
+## A Bits event as the relay delivers it, for RSGoalStore.on_bits.
+func _goal_bits(seq: int, user_id: int, who: String, bits: int, anonymous: bool = false) -> RSTwitchEventData:
+	var data := RSTwitchEventData.new()
+	data.relay_seq = seq
+	data.user_id = user_id
+	data.display_name = who
+	data.is_anonymous = anonymous
+	data.bits = bits
+	return data
+
+
+## Goal details drawer (Widgets & Banners tab), on the shown window before Start,
+## i.e. with nothing running. Clean data dir: no goal, fields disabled, no
+## goal_state.json written. Then a goal an earlier session saved (goal 960, two
+## contributors, some Bits nobody is known for) is loaded: the drawer, opened as a
+## click does, shows progress, title, reward and contributors. Title and reward
+## saved with the button, then the title with Enter, are in the file a new store
+## reads; a cancelled goal can't be edited; an unsaved edit is dropped by
+## discard_unsaved. The window keeps its size throughout.
+func _test_config_goal_drawer() -> void:
+	_begin()
+	const TEST_PATH := "user://smoke_goal_drawer.json"
+	var wc: RSWinConfig = RS.win_config
+	var store: RSGoalStore = RS.goal_store
+	var size0: Vector2i = wc.size
+	var natural0: int = wc.natural_height
+	var resizes0: int = _config_resized_shown.size()
+	var before_start: bool = wc.visible and not RS.overlay_active and not RS.nivek_relay.started
+	var empty: bool = not store.has_goal() and not FileAccess.file_exists(RSGoalStore.PATH) \
+		and wc.lb_goal_status.text == RSWinConfig.GOAL_NONE_TEXT and not wc.ln_goal_title.editable \
+		and wc.opt_goal_reward.disabled and wc.btn_goal_save.disabled and not wc.is_goal_drawer_open()
+
+	# What an earlier session left on disk.
+	_remove_test_file(TEST_PATH)
+	var earlier := _goal_store_at(TEST_PATH)
+	earlier.on_goal_frame(_goal_body(960, "Smoke offline goal", 0, 1000, "active", "chaos"), {"seq": 1})
+	earlier.on_bits(_goal_bits(2, 11, "alice", 100))
+	earlier.on_goal_frame(_goal_body(960, "Smoke offline goal", 100, 1000, "active", "chaos"), {"seq": 3})
+	earlier.on_bits(_goal_bits(4, 12, "bob", 300))
+	earlier.on_goal_frame(_goal_body(960, "Smoke offline goal", 400, 1000, "active", "chaos"), {"seq": 5})
+	earlier.on_goal_frame(_goal_body(960, "Smoke offline goal", 450, 1000, "active", "chaos"), {"seq": 6})
+	store.path = TEST_PATH
+	store.tmp_path = TEST_PATH + ".tmp"
+	store.load_state()
+
+	wc.select_tab(RSWinConfig.TAB_WIDGETS)
+	wc.btn_goal_drawer.button_pressed = true
+	await _physics_frames(3)
+	await get_tree().process_frame
+	var opened: bool = wc.is_goal_drawer_open() and wc.vb_goal.is_visible_in_tree()
+	var fits_w: bool = wc.content_min_width() <= wc.scroll_viewport_width()
+	var size_open: Vector2i = wc.size
+	var shows: bool = wc.lb_goal_status.text == "Active: 450 / 1000 Bits (45%)" \
+		and wc.ln_goal_title.text == "Smoke offline goal" and wc.ln_goal_title.editable \
+		and wc.opt_goal_reward.get_item_text(wc.opt_goal_reward.selected) == RSGoalUnlock.LABEL_CHAOS \
+		and wc.lb_goal_contributors.text == "Contributors: 2\n1. bob: 300 Bits\n2. alice: 100 Bits\nContributor unknown: 50 Bits"
+
+	wc.ln_goal_title.text = "  Edited offline  "
+	wc.opt_goal_reward.select(1)
+	wc.btn_goal_save.pressed.emit()
+	var disk := _goal_store_at(TEST_PATH)
+	disk.load_state()
+	var saved: bool = disk.title() == "Edited offline" and disk.effect_key() == RSGoalUnlock.KEY_CELEBRATION \
+		and disk.goal_id() == 960 and disk.current_value() == 450 and disk.contributors() == earlier.contributors() \
+		and wc.ln_goal_title.text == "Edited offline" and wc.lb_goal_saved.text == "Saved."
+	# Enter; blank goes back to nivek's title, the reward edit stays.
+	wc.ln_goal_title.text = ""
+	wc.ln_goal_title.text_submitted.emit("")
+	disk.load_state()
+	var blank: bool = disk.title() == "Smoke offline goal" and disk.effect_key() == RSGoalUnlock.KEY_CELEBRATION \
+		and wc.ln_goal_title.text == "Smoke offline goal"
+	wc.ln_goal_title.text = "Never saved"
+	# Progress on the same goal leaves the field alone, X drops the edit.
+	store.on_goal_frame(_goal_body(960, "Smoke offline goal", 500, 1000, "active", "chaos"), {"seq": 7})
+	var kept_typing: bool = wc.ln_goal_title.text == "Never saved" and wc.lb_goal_status.text.contains("500 / 1000")
+	wc.discard_unsaved()
+	disk.load_state()
+	var dropped: bool = wc.ln_goal_title.text == "Smoke offline goal" and disk.title() == "Smoke offline goal"
+	store.on_goal_frame(_goal_body(960, "Smoke offline goal", 500, 1000, "cancelled", "chaos"), {"seq": 8})
+	var ended: bool = not wc.ln_goal_title.editable and wc.btn_goal_save.disabled \
+		and wc.lb_goal_status.text.begins_with("Cancelled") and not store.edit("No", "chaos")
+
+	wc.btn_goal_drawer.button_pressed = false
+	await _physics_frames(3)
+	var closed: bool = not wc.is_goal_drawer_open()
+	wc.select_tab(RSWinConfig.TAB_START)
+	await _physics_frames(2)
+	store.path = RSGoalStore.PATH
+	store.tmp_path = RSGoalStore.TMP_PATH
+	store.load_state()
+	_remove_test_file(TEST_PATH)
+	var same_size: bool = size_open == size0 and wc.size == size0 and wc.natural_height == natural0 \
+		and natural0 == RSWinConfig.CONFIG_WINDOW_HEIGHT and _config_resized_shown.size() == resizes0
+	_report("config_goal_drawer", before_start and empty and opened and fits_w and shows and saved and blank \
+			and kept_typing and dropped and ended and closed and same_size and not store.has_goal(),
+		"before_start=%s no_goal=%s opened=%s fits_width=%s shows_goal=%s saved=%s blank_resets_title=%s typing_kept=%s x_drops=%s ended_not_editable=%s closed=%s same_size=%s(%s open %s natural %d) status='%s' contributors='%s'" % [
+		before_start, empty, opened, fits_w, shows, saved, blank, kept_typing, dropped, ended, closed, same_size,
+		size0, size_open, natural0, wc.lb_goal_status.text, wc.lb_goal_contributors.text.c_escape()])
+
+
 ## config_chat_temp_drawer: the "Chat temperature" drawer on the Widgets &
 ## Banners tab, on the shown window before Start: collapsed by default, showing
 ## the defaults (RSSettings.new() has them too), the tab fits without it open.
@@ -2625,9 +2740,11 @@ func _test_config_chat_temp_drawer() -> void:
 	if wc.sp_chat_temp_width.min_value != 5.0 or wc.sp_chat_temp_width.max_value != 10.0:
 		bad.append("width range %s..%s" % [wc.sp_chat_temp_width.min_value, wc.sp_chat_temp_width.max_value])
 	var opt := wc.opt_chat_temp_reward
-	if opt.item_count != 2 or opt.get_item_text(0) != "Celebration" or opt.get_item_text(1) != "Chaos" or opt.selected != 0 \
-			or RSWinConfig.CHAT_TEMP_REWARDS[0][0] != RSGoalUnlock.KEY_CELEBRATION \
-			or RSWinConfig.CHAT_TEMP_REWARDS[1][0] != RSGoalUnlock.KEY_CHAOS:
+	# The goal drawer's list: chaos, celebration.
+	if opt.item_count != 2 or opt.get_item_text(0) != RSGoalUnlock.LABEL_CHAOS \
+			or opt.get_item_text(1) != RSGoalUnlock.LABEL_CELEBRATION or opt.selected != 1 \
+			or RSWinConfig.GOAL_REWARDS[0][0] != RSGoalUnlock.KEY_CHAOS \
+			or RSWinConfig.GOAL_REWARDS[1][0] != RSGoalUnlock.KEY_CELEBRATION:
 		bad.append("reward picker")
 	if wc.is_chat_temp_drawer_open() or wc.btn_chat_temp_drawer.button_pressed:
 		bad.append("not collapsed by default")
@@ -2658,8 +2775,8 @@ func _test_config_chat_temp_drawer() -> void:
 		["chat_temp_target_mpm", 20, func() -> void: wc.sp_chat_temp_target.value = 20],
 		["chat_temp_cooldown_s", 60, func() -> void: wc.sp_chat_temp_cooldown.value = 60],
 		["chat_temp_cooldown_s", 180, func() -> void: wc.sp_chat_temp_cooldown.value = 180],
-		["chat_temp_reward", "chaos", func() -> void: opt.item_selected.emit(1)],
-		["chat_temp_reward", "celebration", func() -> void: opt.item_selected.emit(0)],
+		["chat_temp_reward", "chaos", func() -> void: opt.item_selected.emit(0)],
+		["chat_temp_reward", "celebration", func() -> void: opt.item_selected.emit(1)],
 	]
 	for change: Array in changes:
 		RS._settings_dirty = false
@@ -3866,8 +3983,9 @@ func _tabs_outside_rects(wc: RSWinConfig) -> Dictionary:
 ## - showing each tab in turn (as a click does): the page shows with no
 ##   vertical scrollbar and its rows fit (no tab scrolls with its drawers
 ##   collapsed), the primary button is visible, and nothing outside the pages
-##   moves; opening and closing the Widgets & Banners tab's chat temperature
-##   drawer, the Media & Chat tab's custom media drawer and the Advanced tab's OBS drawer moves
+##   moves; opening and closing the Widgets & Banners tab's goal details and chat
+##   temperature drawers, the Media & Chat tab's custom media drawer and the
+##   Advanced tab's OBS drawer moves
 ##   nothing outside the page either; the window size and natural_height never
 ##   change and no shown resize is recorded (config_shown_once covers the
 ##   whole run too);
@@ -3910,7 +4028,9 @@ func _test_config_tabs() -> void:
 			wc.lb_slots_volume_value, wc.ck_roulette_widget, wc.ck_thanks, wc.ck_thanks_slots,
 			wc.ck_thanks_redemptions, wc.opt_thanks_position,
 			wc.btn_thanks_preview, wc.sp_thanks_duration, wc.sp_thanks_min_bits, wc.ck_goal_bar, wc.opt_goal_bar_position,
-			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks, wc.btn_chat_temp_drawer, wc.gc_chat_temp],
+			wc.ck_goal_unlock_effects, wc.ck_goal_unlock_thanks, wc.btn_goal_drawer, wc.vb_goal, wc.lb_goal_status,
+			wc.ln_goal_title, wc.opt_goal_reward, wc.btn_goal_save, wc.lb_goal_contributors,
+			wc.btn_chat_temp_drawer, wc.gc_chat_temp],
 		RSWinConfig.TAB_MEDIA: [wc.ln_discord_url, wc.btn_custom_media_drawer, wc.vb_custom_media, wc.ck_custom_media_agree],
 		RSWinConfig.TAB_INTERACTIONS: [wc.lb_interactions_power_ups, wc.ck_turn_stream_off_power_up, wc.lb_turn_stream_off_note,
 			wc.ck_mullion_beanz_power_up, wc.ck_jumpscare, wc.lb_interactions_effects, wc.ck_beans_effect, wc.ck_grenades_effect,
@@ -3950,9 +4070,9 @@ func _test_config_tabs() -> void:
 	# --- every tab shown, every drawer toggled ---
 	var outside0 := _tabs_outside_rects(wc)
 	var drawers := {
-		RSWinConfig.TAB_WIDGETS: wc.btn_chat_temp_drawer,
-		RSWinConfig.TAB_MEDIA: wc.btn_custom_media_drawer,
-		RSWinConfig.TAB_ADVANCED: wc.btn_obs_drawer,
+		RSWinConfig.TAB_WIDGETS: [wc.btn_goal_drawer, wc.btn_chat_temp_drawer],
+		RSWinConfig.TAB_MEDIA: [wc.btn_custom_media_drawer],
+		RSWinConfig.TAB_ADVANCED: [wc.btn_obs_drawer],
 	}
 	var visited: PackedStringArray = []
 	for i: int in [1, 2, 3, 4, 0, 4, 2, 0]:
@@ -3968,8 +4088,9 @@ func _test_config_tabs() -> void:
 			bad.append("tab %d: visible=%s vbar=%s fits=%s(need %.1f page %.1f) primary_visible=%s moved='%s' size %s" % [
 				i, page.is_visible_in_tree(), vbar_shown, fits, wc.tab_page_needed_height(i), page.size.y, primary_ok, moved, wc.size])
 		visited.append(str(i))
-		if drawers.has(i) and not visited.slice(0, visited.size() - 1).has(str(i)):
-			var d: Button = drawers[i]
+		if not drawers.has(i) or visited.slice(0, visited.size() - 1).has(str(i)):
+			continue
+		for d: Button in drawers[i]:
 			d.button_pressed = true
 			await _physics_frames(3)
 			await get_tree().process_frame
@@ -3981,8 +4102,8 @@ func _test_config_tabs() -> void:
 			var moved_closed := _rects_problem(outside0, _tabs_outside_rects(wc))
 			if not moved_open.is_empty() or not moved_closed.is_empty() or size_open != size0 or wc.size != size0 \
 					or page.get_v_scroll_bar().visible:
-				bad.append("tab %d drawer: moved_open='%s' moved_closed='%s' size %s/%s vbar_after_close=%s" % [
-					i, moved_open, moved_closed, size_open, wc.size, page.get_v_scroll_bar().visible])
+				bad.append("tab %d %s: moved_open='%s' moved_closed='%s' size %s/%s vbar_after_close=%s" % [
+					i, d.name, moved_open, moved_closed, size_open, wc.size, page.get_v_scroll_bar().visible])
 	var same_size: bool = wc.size == size0 and wc.natural_height == natural0 and _config_resized_shown.size() == resizes0
 	if not same_size:
 		bad.append("window %s -> %s natural %d -> %d shown_resizes +%d" % [size0, wc.size, natural0, wc.natural_height,
@@ -4569,6 +4690,7 @@ func _test_startup_start() -> void:
 		and not relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
 		and not relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
 		and not relay.goal_updated.is_connected(RS.goal_bar.on_goal_updated) \
+		and not relay.goal_frame.is_connected(RS.goal_store.on_goal_frame) \
 		and not relay.chat_activity_received.is_connected(RS.chat_temp.on_chat_activity) \
 		and RS.summary_mng.summary == null
 	var nothing_drawn: bool = _slots_layers().is_empty() and _roulette_layers().is_empty() and _event_alerts().is_empty() \
@@ -4617,6 +4739,7 @@ func _test_startup_start() -> void:
 		and relay.extension_interaction.is_connected(c.on_extension_interaction) \
 		and relay.slots_spun.is_connected(RS.slots.on_slots_spun) \
 		and relay.roulette_spun.is_connected(RS.roulette.on_roulette_spun) \
+		and relay.goal_frame.is_connected(RS.goal_store.on_goal_frame) \
 		and relay.chat_activity_received.is_connected(RS.chat_temp.on_chat_activity) \
 		and RS.summary_mng.summary != null and not wc.btn_thanks_preview.disabled
 	# custom.start() built the effect tables at Start; the probe is generic.
@@ -13098,6 +13221,169 @@ func _test_goal_bar_fade_out() -> void:
 		"calm=%s duration_ok=%s(%.1fs) unlocked=%s fade_began=%s ignored_mid_fade=%s mid_fade=%s(alpha %.2f) hidden_after=%.2fs slow=%s clean=%s no_rearm=%s next_goal_opaque=%s" % [
 		calm, duration_ok, RSGoalBar.FADE_OUT_S, unlocked, fade_began, ignored_mid, mid_fade, alpha_mid, fade_s,
 		slow, clean, no_rearm, next_ok])
+
+
+## The larger bar: in both presets at 1080p and 720p the box is wider and taller
+## than the old 460 x 64 (720 wide at 1080p; goal_bar_settings checks it stays
+## clear of the alerts, slots and thanks). A shown bar fills that box: a thicker
+## track than the old 32 px, bigger text than the old 22 / 20 px that fits its
+## row, a percentage, dark backdrop and white frame, still click-through.
+func _test_goal_bar_large() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var small: PackedStringArray = []
+	for vs: Vector2 in [Vector2(1920, 1080), Vector2(1280, 720)]:
+		for preset: String in RSGoalBar.PRESETS:
+			var r := RSGoalBar.region(preset, vs)
+			if r.size.x <= 460.0 or r.size.y <= 64.0 or (vs.x == 1920.0 and not is_equal_approx(r.size.x, 720.0)):
+				small.append("%s@%d:%s" % [preset, vs.x, r.size])
+	var saved_position: String = RS.settings.goal_bar_position
+	var bad: PackedStringArray = []
+	g.hide_now()
+	g.set_position_preset(RSGoalBar.PRESET_TOP_LEFT)
+	g.preview("Smoke large goal", 299, 1000)
+	for preset: String in RSGoalBar.PRESETS:
+		g.set_position_preset(preset) # moves and resizes the shown bar
+		await _physics_frames(2)
+		var title_px: int = g._lb_title.get_theme_font_size(&"font_size")
+		var value_px: int = g._lb_value.get_theme_font_size(&"font_size")
+		if g._root.size != g.current_region().size or g._backdrop.size != g._root.size or g._track.size.y <= 32.0:
+			bad.append("%s: root %s backdrop %s track %s" % [preset, g._root.size, g._backdrop.size, g._track.size])
+		if title_px <= 22 or value_px <= 20 or g._lb_value.size.y > g._track.size.y \
+				or g._lb_title.position.y + g._lb_title.size.y > g._border.position.y + 0.5:
+			bad.append("%s: title %d px %s value %d px %s" % [preset, title_px, g._lb_title.size, value_px, g._lb_value.size])
+	var texts: bool = g._lb_percent.text == "29%" and g.value_text() == "299 / 1000"
+	var click_through: bool = _goal_click_through()
+	g.hide_now()
+	g.set_position_preset(saved_position)
+	_report("goal_bar_large", small.is_empty() and bad.is_empty() and texts and click_through,
+		"not_larger=[%s] layout=[%s] texts=%s click_through=%s" % [", ".join(small), ", ".join(bad), texts, click_through])
+
+
+## RSGoalStore files: missing, not JSON (moved aside), an object without a goal,
+## and fields of the wrong type load without an error and keep what is usable.
+func _test_goal_store_file() -> void:
+	_begin()
+	const TEST_PATH := "user://smoke_goal_store.json"
+	var store := _goal_store_at(TEST_PATH)
+	_remove_test_file(TEST_PATH)
+	_remove_test_file(TEST_PATH + ".bad")
+	store.load_state()
+	var missing: bool = not store.has_goal() and not FileAccess.file_exists(TEST_PATH)
+	_write_test_file(TEST_PATH, "{\"version\": 1, \"goal\"")
+	store.load_state()
+	var garbage: bool = not store.has_goal() and FileAccess.file_exists(TEST_PATH + ".bad")
+	_write_test_file(TEST_PATH, "{\"version\": 1}")
+	store.load_state()
+	var no_goal: bool = not store.has_goal()
+	# No edits or contributors, as a file without those fields has it.
+	var goal := _goal_body(965, "File goal", 70, 100, "active", "chaos")
+	_write_test_file(TEST_PATH, JSON.stringify({"version": 1, "goal": goal}))
+	store.load_state()
+	var bare: bool = store.goal_id() == 965 and store.title() == "File goal" and store.contributors().is_empty() \
+		and store.unattributed_bits() == 70
+	_write_test_file(TEST_PATH, JSON.stringify({"version": 1, "goal": goal, "newer": [1],
+		"edits": {"title": 5, "effect_key": "celebration"},
+		"contributors": {"1": {"name": "alice", "bits": 40}, "2": "x", "3": {"name": 4, "bits": 1}, "4": {"name": "b"}}}))
+	store.load_state()
+	var alice: Array[Dictionary] = [{"name": "alice", "bits": 40}]
+	var partial: bool = store.title() == "File goal" and store.effect_key() == "celebration" \
+		and store.contributors() == alice
+	_remove_test_file(TEST_PATH)
+	_remove_test_file(TEST_PATH + ".bad")
+	_report("goal_store_file", missing and garbage and no_goal and bare and partial,
+		"missing=%s garbage_moved_aside=%s no_goal=%s without_new_fields=%s wrong_types_skipped=%s" % [
+		missing, garbage, no_goal, bare, partial])
+
+
+## Contributors through real relay frames (an unmapped SKU, so no effect runs),
+## bar off: goal 971; GoalFan 70 + 30 Bits; +50 with no Bits event (!goal add) and
+## a 20 Bit purchase followed by an unrelated +40 are credited to nobody; the last
+## frame re-sent changes nothing; after a reconnect two replayed purchases by
+## Second are both credited although only the newest goal state is drawn. A
+## restart (a new store on the same file) has the same goal and contributors. New
+## goal 972 starts with none. Anonymous Bits are pooled.
+func _test_goal_contributors() -> void:
+	_begin()
+	var relay: RSNivekRelay = RS.nivek_relay
+	var store: RSGoalStore = RS.goal_store
+	var saved_relay := _goal_relay_save()
+	relay._ready_seen = true
+	var buy := func(user_id: int, who: String, bits: int) -> void:
+		_relay_frame("extension", {"product_sku": "smoke_goal_probe", "bits": bits, "user_id": str(user_id),
+			"user_login": who.to_lower(), "user_name": who})
+	var goal_at := func(current: int) -> void:
+		_relay_frame("goal", _goal_body(971, "Contributor goal", current, 1000), "", "goal:971:%d" % current)
+	goal_at.call(0)
+	buy.call(555001, "GoalFan", 70)
+	goal_at.call(70)
+	buy.call(555001, "GoalFan", 30)
+	goal_at.call(100)
+	var fan: Array[Dictionary] = [{"name": "GoalFan", "bits": 100}]
+	var credited: bool = store.contributors() == fan and store.unattributed_bits() == 0
+	goal_at.call(150)
+	buy.call(555001, "GoalFan", 20)
+	goal_at.call(190)
+	goal_at.call(190)
+	var unmatched: bool = store.contributors() == fan and store.unattributed_bits() == 90
+	relay._reset_connection_state()
+	buy.call(555002, "Second", 25)
+	goal_at.call(215)
+	buy.call(555002, "Second", 10)
+	goal_at.call(225)
+	relay._on_message(JSON.stringify({"type": "ready"}).to_utf8_buffer())
+	var both: Array[Dictionary] = [{"name": "GoalFan", "bits": 100}, {"name": "Second", "bits": 35}]
+	var replayed: bool = store.contributors() == both and store.current_value() == 225
+	var again := RSGoalStore.new()
+	again.load_state()
+	var restarted: bool = again.goal_id() == 971 and again.title() == "Contributor goal" \
+		and again.current_value() == 225 and again.contributors() == both
+	_relay_frame("goal", _goal_body(972, "Next contributor goal", 0, 100), "", "goal:972:active")
+	var fresh: bool = store.goal_id() == 972 and store.contributors().is_empty()
+	store.on_bits(_goal_bits(10, 0, "", 5, true))
+	store.on_goal_frame(_goal_body(972, "Next contributor goal", 5, 100), {"seq": 11})
+	store.on_bits(_goal_bits(12, 0, "", 6, true))
+	store.on_goal_frame(_goal_body(972, "Next contributor goal", 11, 100), {"seq": 13})
+	var pool: Array[Dictionary] = [{"name": RSThanks.ANONYMOUS, "bits": 11}]
+	var pooled: bool = store.contributors() == pool
+	_goal_relay_restore(saved_relay)
+	_report("goal_contributors", credited and unmatched and replayed and restarted and fresh and pooled,
+		"credited=%s unmatched_not_credited=%s replayed=%s after_restart=%s new_goal_empty=%s anonymous_pooled=%s last=%s" % [
+		credited, unmatched, replayed, restarted, fresh, pooled, store.contributors()])
+
+
+## An edit of the running goal (973): the shown bar takes the new title at once and
+## keeps it when nivek's next frame carries the original one, and the unlock runs
+## the edited reward. Goal 974, started afterwards (as !goal does), has nivek's
+## own title and reward.
+func _test_goal_edit_live() -> void:
+	_begin()
+	var g: RSGoalBar = RS.goal_bar
+	var saved := _unlock_save()
+	var calm: bool = await _until(func(): return not RS.goal_unlock.is_busy(), 15.0)
+	RS.settings.goal_bar_enabled = true
+	RS.settings.goal_unlock_effects_enabled = false
+	RS.settings.goal_unlock_thanks_enabled = false
+	g.hold_override = 0.15
+	RS.nivek_relay._ready_seen = true
+	var keys := []
+	var on_moment := func(k: String) -> void: keys.append(k)
+	g.unlock_moment.connect(on_moment)
+	_relay_frame("goal", _goal_body(973, "Original", 40, 100, "active", "chaos"), _slots_time(), "goal:973:40")
+	var edited: bool = RS.goal_store.edit("Edited live", RSGoalUnlock.KEY_CELEBRATION)
+	var at_once: bool = g.is_showing() and g._lb_title.text == "Edited live" and g.value_text() == "40 / 100"
+	_relay_frame("goal", _goal_body(973, "Original", 60, 100, "active", "chaos"), _slots_time(), "goal:973:60")
+	var kept: bool = g._lb_title.text == "Edited live" and g.value_text() == "60 / 100"
+	_unlock_frames(973, "Original", "chaos")
+	var rewarded: bool = keys == [RSGoalUnlock.KEY_CELEBRATION] and str(g.current_goal()["title"]) == "Edited live"
+	_relay_frame("goal", _goal_body(974, "From chat", 0, 100, "active", "chaos"), _slots_time(), "goal:974:active")
+	var next: bool = g.current_title() == "From chat" and str(g.current_goal()["effect_key"]) == "chaos" \
+		and RS.goal_store.title() == "From chat" and RS.goal_store.effect_key() == "chaos"
+	g.unlock_moment.disconnect(on_moment)
+	_unlock_restore(saved)
+	_report("goal_edit_live", calm and edited and at_once and kept and rewarded and next,
+		"calm=%s saved=%s shown_at_once=%s kept_after_frame=%s unlock_runs_edited_reward=%s(%s) new_goal_unedited=%s" % [
+		calm, edited, at_once, kept, rewarded, keys, next])
 
 
 # ============================ chat temperature ================================

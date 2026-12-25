@@ -44,6 +44,8 @@ class_name RSGoalBar
 ## Region: its own CanvasLayer (GOAL_LAYER) at a preset from region(), clear of
 ## the event alerts, the slots corner and the thanks banner. Built with
 ## RSOnScreen, so it stays click-through.
+## Title and reward edited in the config window (RSGoalStore) replace nivek's for
+## that goal.
 
 static var _log: RSLog = RSLog.new(&"RSGoalBar")
 
@@ -65,24 +67,40 @@ const GOAL_GROUP := &"rs_goal_bar"
 # Persistent HUD: below every transient effect (event alerts 100, cheerleaders
 # 101, slots 102, thanks 103, JumpscareLayer 128).
 const GOAL_LAYER := 99
-## Bar box at 1080p and 720p; the width shrinks on narrower viewports.
-const GOAL_SIZE := Vector2(460.0, 64.0)
+## Box width: this share of the viewport within these bounds (720 px at 1080p,
+## 480 at 720p, where the slots glow starts at x 512); less on viewports too
+## narrow for the minimum.
+const GOAL_W_SHARE := 0.375
+const GOAL_W_MIN := 460.0
+const GOAL_W_MAX := 960.0
+## Box height per preset: all the room between the top edge, the event alert band
+## and the thanks banner at 720p.
+const GOAL_H_TOP := 76.0
+const GOAL_H_MID := 92.0
 ## Gap to the left edge.
 const GOAL_MARGIN := 24.0
 ## top_left: above the event alert band (which starts at y 80).
-const GOAL_TOP := 8.0
-## mid_left: 16 px below the event alert band (y 80..440); ends at y 520,
+const GOAL_TOP := 4.0
+## mid_left: 16 px below the event alert band (y 80..440); ends at y 548,
 ## above the thanks banner (y 552 at 720p, 912 at 1080p).
 const GOAL_MID_TOP := 456.0
-const TITLE_H := 26.0
-const BAR_GAP := 4.0
-const BAR_H := 32.0
+## Inside the box (_place): the title row takes this share of the height, the bar
+## the rest, GOAL_PAD from the edges with a GOAL_BORDER frame. Fonts follow the
+## row heights.
+const TITLE_SHARE := 0.42
+const GOAL_PAD := 4.0
+const GOAL_BORDER := 3.0
+const PERCENT_W := 90.0
+const TITLE_FONT_SHARE := 0.8
+const VALUE_FONT_SHARE := 0.76
+const GOAL_FONT: Font = preload("res://ui/fonts/rubik/Rubik-Bold.ttf")
 const TITLE_MAX := 40
 const TITLE_FALLBACK := "Goal"
-const TITLE_FONT_SIZE := 22
-const VALUE_FONT_SIZE := 20
-const TRACK_COLOR := Color(0.0, 0.0, 0.0, 0.55)
-const FILL_COLOR := Color("3fb6ff")
+const BACKDROP_COLOR := Color(0.0, 0.0, 0.0, 0.7)
+const BORDER_COLOR := Color.WHITE
+const TRACK_COLOR := Color("10141c")
+const FILL_COLOR := Color("1e96f0")
+const PERCENT_COLOR := Color("ffd23f")
 const FILL_UNLOCKED_COLOR := Color("ffd23f")
 const FLASH_COLOR := Color(1.0, 1.0, 1.0, 0.0)
 const UNLOCKED_TEXT := "UNLOCKED!"
@@ -153,10 +171,13 @@ var _holding_id := PREVIEW_ID - 1
 var _hold_gen := 0
 var _layer: CanvasLayer
 var _root: Control
+var _backdrop: ColorRect
+var _border: ColorRect
 var _track: ColorRect
 var _fill: ColorRect
 var _flash: ColorRect
 var _lb_title: Label
+var _lb_percent: Label
 var _lb_value: Label
 var _fill_tween: Tween
 # The completed bar's fade-out (_hold_then_hide); null when no fade runs.
@@ -167,6 +188,7 @@ func start() -> void:
 	if RS.nivek_relay:
 		RS.nivek_relay.goal_updated.connect(on_goal_updated)
 		RS.nivek_relay.goal_unlocked.connect(on_goal_unlocked)
+	RS.goal_store.changed.connect(_on_goal_store_changed)
 	get_viewport().size_changed.connect(_relayout)
 	_log.i("Started (enabled=%s position=%s)" % [RS.settings.goal_bar_enabled, preset_or_default(RS.settings.goal_bar_position)])
 
@@ -200,7 +222,8 @@ func on_goal_unlocked(data: Dictionary, meta: Dictionary) -> void:
 	if not reason.is_empty():
 		_log.i("Goal %d unlocked (%s), no unlock moment" % [id, reason])
 		return
-	_play_unlock_moment(str(data.get("effect_key", "")))
+	# The stored goal's key: the edited reward, if any.
+	_play_unlock_moment(str(_goal.get("effect_key", "")))
 
 
 ## Screenshot / test helper: shows a goal even when the bar is off. Uses goal
@@ -323,10 +346,13 @@ func hide_now() -> void:
 		_layer.queue_free()
 	_layer = null
 	_root = null
+	_backdrop = null
+	_border = null
 	_track = null
 	_fill = null
 	_flash = null
 	_lb_title = null
+	_lb_percent = null
 	_lb_value = null
 #endregion
 
@@ -343,19 +369,19 @@ static func preset_or_default(preset: String) -> String:
 	return preset if PRESETS.has(preset) else PRESET_TOP_LEFT
 
 
-## The bar box for a viewport of size vp: GOAL_SIZE (width capped to the
-## viewport minus both margins), GOAL_MARGIN from the left edge; y GOAL_TOP
-## (top_left) or GOAL_MID_TOP (mid_left, pulled up on very short viewports).
-## Same at 1920x1080 and 1280x720: top_left (24, 8, 460, 64), mid_left
-## (24, 456, 460, 64). Clear of the event alerts (y 80..440), the slots glow
-## (x >= 1152 at 1080p, x >= 512 at 720p, y 0..345.6) and the thanks banner
-## (y >= 912 at 1080p, y >= 552 at 720p).
+## The bar box for a viewport of size vp: GOAL_W_SHARE of its width (GOAL_W_MIN to
+## GOAL_W_MAX, capped to the viewport minus both margins), GOAL_MARGIN from the
+## left edge; y GOAL_TOP (top_left) or GOAL_MID_TOP (mid_left, pulled up on very
+## short viewports). 1920x1080: top_left (24, 4, 720, 76), mid_left
+## (24, 456, 720, 92); 1280x720: the same at 480 wide. Clear of the event alerts
+## (y 80..440), the slots glow (x >= 1152 at 1080p, x >= 512 at 720p,
+## y 0..345.6) and the thanks banner (y >= 912 at 1080p, y >= 552 at 720p).
 static func region(preset: String, vp: Vector2) -> Rect2:
-	var w := minf(GOAL_SIZE.x, maxf(vp.x - 2.0 * GOAL_MARGIN, 0.0))
-	var y := GOAL_TOP
+	var w := minf(clampf(vp.x * GOAL_W_SHARE, GOAL_W_MIN, GOAL_W_MAX), maxf(vp.x - 2.0 * GOAL_MARGIN, 0.0))
 	if preset_or_default(preset) == PRESET_MID_LEFT:
-		y = minf(GOAL_MID_TOP, maxf(vp.y - GOAL_SIZE.y - GOAL_MARGIN, 0.0))
-	return Rect2(GOAL_MARGIN, y, w, GOAL_SIZE.y)
+		var y := minf(GOAL_MID_TOP, maxf(vp.y - GOAL_H_MID - GOAL_MARGIN, 0.0))
+		return Rect2(GOAL_MARGIN, y, w, GOAL_H_MID)
+	return Rect2(GOAL_MARGIN, GOAL_TOP, w, GOAL_H_TOP)
 #endregion
 
 
@@ -385,8 +411,9 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 	if not same and not _goal.is_empty() and is_unlocked() and current_goal_id() != PREVIEW_ID:
 		_finished_ids[current_goal_id()] = true
 		_log.i("Goal %d (unlocked) replaced by goal %d, finished" % [current_goal_id(), id])
-	_goal = {"id": id, "title": str(data.get("title", "")), "current": current, "target": target,
-		"status": status, "effect_key": str(data.get("effect_key", ""))}
+	_goal = {"id": id, "title": RS.goal_store.title_for(id, str(data.get("title", ""))),
+		"current": current, "target": target, "status": status,
+		"effect_key": RS.goal_store.effect_key_for(id, str(data.get("effect_key", "")))}
 	# Optional, goal_unlocked frames from newer nivek only (RSNivekRelay
 	# .top_contributor_parse); read by RSGoalUnlock through current_goal().
 	if data.get("top_contributor") is Dictionary:
@@ -452,6 +479,17 @@ func _apply(data: Dictionary, meta: Dictionary, force: bool) -> bool:
 	return true
 
 
+# A title or reward edited in the config window reaches the goal shown at once.
+func _on_goal_store_changed() -> void:
+	var store: RSGoalStore = RS.goal_store
+	if _goal.is_empty() or not store.has_goal() or store.goal_id() != current_goal_id():
+		return
+	_goal["title"] = store.title()
+	_goal["effect_key"] = store.effect_key()
+	if is_showing():
+		_lb_title.text = current_title()
+
+
 # Builds the bar if needed and moves it to the stored goal. A new goal (not
 # same) gets a freshly built bar (no fade-out, flash or pulse of the previous
 # goal carries over) whose fill starts from empty; the fill always tweens.
@@ -466,6 +504,7 @@ func _draw(same: bool) -> void:
 	var unlocked := is_unlocked()
 	_lb_value.text = UNLOCKED_TEXT if unlocked and _played_id == id \
 		else "%d / %d" % [current_value(), current_target()]
+	_lb_percent.text = "%d%%" % floori(progress_ratio() * 100.0)
 	_fill.color = FILL_UNLOCKED_COLOR if unlocked else FILL_COLOR
 	if not same:
 		_fill.size.x = 0.0
@@ -478,52 +517,82 @@ func _draw(same: bool) -> void:
 
 func _build() -> void:
 	hide_now()
-	var r := current_region()
 	var layer := RSOnScreen.make_layer(GOAL_LAYER, "GoalBarLayer")
 	layer.add_to_group(GOAL_GROUP)
 
 	var root := Control.new()
 	root.name = "goal_root"
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.position = r.position
-	root.size = r.size
-	root.pivot_offset = r.size / 2.0
 
-	var lb_title := RSOnScreen.make_outlined_label("lb_goal_title", "", TITLE_FONT_SIZE,
-		Color.WHITE, Color.BLACK, 8, HORIZONTAL_ALIGNMENT_LEFT, TextServer.OVERRUN_TRIM_ELLIPSIS)
-	lb_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var backdrop := _make_rect("goal_backdrop", BACKDROP_COLOR)
+	root.add_child(backdrop)
+	var lb_title := _make_label("lb_goal_title", Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT, TextServer.OVERRUN_TRIM_ELLIPSIS)
 	lb_title.clip_text = true
-	lb_title.size = Vector2(r.size.x, TITLE_H)
 	root.add_child(lb_title)
+	var lb_percent := _make_label("lb_goal_percent", PERCENT_COLOR, HORIZONTAL_ALIGNMENT_RIGHT)
+	root.add_child(lb_percent)
 
+	var border := _make_rect("goal_border", BORDER_COLOR)
+	root.add_child(border)
 	var track := _make_rect("goal_track", TRACK_COLOR)
-	track.position = Vector2(0.0, TITLE_H + BAR_GAP)
-	track.size = Vector2(r.size.x, BAR_H)
 	root.add_child(track)
 	var fill := _make_rect("goal_fill", FILL_COLOR)
-	fill.size = Vector2(0.0, BAR_H)
 	track.add_child(fill)
 	var flash := _make_rect("goal_flash", FLASH_COLOR)
-	flash.size = track.size
 	track.add_child(flash)
-	var lb_value := RSOnScreen.make_outlined_label("lb_goal_value", "", VALUE_FONT_SIZE,
-		Color.WHITE, Color.BLACK, 8, HORIZONTAL_ALIGNMENT_CENTER)
-	lb_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lb_value.size = track.size
+	var lb_value := _make_label("lb_goal_value", Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 	track.add_child(lb_value)
 
 	layer.add_child(root)
 	add_child(layer)
 	_layer = layer
 	_root = root
+	_backdrop = backdrop
+	_border = border
 	_track = track
 	_fill = fill
 	_flash = flash
 	_lb_title = lb_title
+	_lb_percent = lb_percent
 	_lb_value = lb_value
+	_place(current_region())
 	shown += 1
 	root.modulate.a = 0.0
 	layer.create_tween().tween_property(root, "modulate:a", 1.0, FADE_IN_S)
+
+
+# Positions and sizes every part (and its font) for the box r. The fill's width is
+# left to the caller.
+func _place(r: Rect2) -> void:
+	_root.position = r.position
+	_root.size = r.size
+	_root.pivot_offset = r.size / 2.0
+	_backdrop.size = r.size
+	var title_h := roundf(r.size.y * TITLE_SHARE)
+	var inner_w := r.size.x - 2.0 * GOAL_PAD
+	for lb: Label in [_lb_title, _lb_percent]:
+		lb.add_theme_font_size_override("font_size", int(title_h * TITLE_FONT_SHARE))
+	_lb_title.position = Vector2(2.0 * GOAL_PAD, 0.0)
+	_lb_title.size = Vector2(inner_w - PERCENT_W - 2.0 * GOAL_PAD, title_h)
+	_lb_percent.position = Vector2(r.size.x - 2.0 * GOAL_PAD - PERCENT_W, 0.0)
+	_lb_percent.size = Vector2(PERCENT_W, title_h)
+	_border.position = Vector2(GOAL_PAD, title_h)
+	_border.size = Vector2(inner_w, r.size.y - title_h - GOAL_PAD)
+	_track.position = _border.position + Vector2.ONE * GOAL_BORDER
+	_track.size = _border.size - Vector2.ONE * 2.0 * GOAL_BORDER
+	_fill.size.y = _track.size.y
+	_flash.size = _track.size
+	_lb_value.add_theme_font_size_override("font_size", int(_track.size.y * VALUE_FONT_SHARE))
+	_lb_value.size = _track.size
+
+
+# A bold outlined label; _place sets its font size.
+static func _make_label(label_name: String, color: Color, h_align: HorizontalAlignment,
+		overrun: TextServer.OverrunBehavior = TextServer.OVERRUN_NO_TRIMMING) -> Label:
+	var lb := RSOnScreen.make_outlined_label(label_name, "", 16, color, Color.BLACK, 10, h_align, overrun)
+	lb.add_theme_font_override("font", GOAL_FONT)
+	lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	return lb
 
 
 static func _make_rect(rect_name: String, color: Color) -> ColorRect:
@@ -539,17 +608,10 @@ static func _make_rect(rect_name: String, color: Color) -> ColorRect:
 func _relayout() -> void:
 	if not is_showing() or not is_instance_valid(_root):
 		return
-	var r := current_region()
-	_root.position = r.position
-	_root.size = r.size
-	_root.pivot_offset = r.size / 2.0
-	_lb_title.size.x = r.size.x
-	_track.size.x = r.size.x
-	_flash.size.x = r.size.x
-	_lb_value.size.x = r.size.x
+	_place(current_region())
 	if _fill_tween != null and _fill_tween.is_valid():
 		_fill_tween.kill()
-	_fill.size.x = r.size.x * progress_ratio()
+	_fill.size.x = _track.size.x * progress_ratio()
 
 
 func _play_unlock_moment(effect_key: String) -> void:

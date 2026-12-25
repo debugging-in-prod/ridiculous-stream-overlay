@@ -532,7 +532,7 @@ the pinned primary button, which shows on every tab:
 | Tab | Rows |
 |---|---|
 | Start | Device token, Channel, Chat notifications (greyed out), Names on screen, Follow / raid / sub alerts, Effects volume |
-| Widgets & Banners | Slot machine widget (with Sound toggle and volume in the same row), Roulette wheel widget, Viewer thanks banner (Slots, Rewards, Position + Preview, Duration and Min Bits in one row), Group goal bar (position), Goal unlock effects, Goal unlock thanks, "+ Chat temperature" drawer |
+| Widgets & Banners | Slot machine widget (with Sound toggle and volume in the same row), Roulette wheel widget, Viewer thanks banner (Slots, Rewards, Position + Preview, Duration and Min Bits in one row), Group goal bar (position, "+ Goal details" drawer), Goal unlock effects, Goal unlock thanks, "+ Chat temperature" drawer |
 | Media & Chat | Discord invite, "+ Custom sounds & videos" drawer |
 | Interactions | three sections, each under a caption (`RSConfigHeader` theme variation): **Power-ups** ("Turn Stream Off" Power-up + note: Power-up only, OBS settings on Advanced; "A mullion beanz" and Jumpscare side by side), **Effects** (Beans, Grenades, Fart, Cheer in two columns), **Channel Extras** (Kevin channel extras). See "Interactions toggles" in §2. |
 | Advanced | "+ OBS WebSocket v5 connection" drawer (Host, Port, Password), "+ OBS scene & source names" drawer (one field per OBS name the Kevin channel extras OBS actions use, see below), Toggle Debug View, **Diagnostics** caption: Share diagnostics toggle + one-sentence note, Send diagnostics + status |
@@ -713,7 +713,10 @@ SKU catalog is generic too).
   after an overlay restart) is stored and finishes the goal but is never drawn
   (counted in `state_unlocked_skipped`).
 - Look: title (cleaned with `RSSlots.slots_clean_text`, 40 chars) over a bar
-  that tweens to `current / target`, text `current / target` on the bar. Its
+  that tweens to `current / target`, text `current / target` on the bar and the
+  percentage next to the title. Bold text, a white frame around a dark track and
+  a dark backdrop keep it readable over any scene; everything scales with the box
+  (`_place`). Its
   own CanvasLayer 99 (below every transient effect), built with `RSOnScreen`,
   click-through. Nothing is drawn before the first goal frame.
 - Unlock: `unlocked` fills the bar (gold), holds it for at least 6 s
@@ -733,10 +736,11 @@ SKU catalog is generic too).
   (`current_goal()`) keeps a valid `top_contributor`. A finished goal (faded out or
   cancelled) is not shown again by a later frame, e.g. a reconnect's state
   frame.
-- Positions (`goal_bar_position`), same at 1920x1080 and 1280x720:
-  `top_left` (default) (24, 8, 460, 64), above the event alerts (y 80..440)
-  and left of the slots glow (x >= 512 at 720p); `mid_left` (24, 456, 460, 64),
-  between the event alerts and the thanks banner (y >= 552 at 720p).
+- Size and position (`goal_bar_position`): 37.5 % of the viewport's width
+  (460 to 960 px; 720 at 1080p, 480 at 720p). `top_left` (default) is at
+  (24, 4), 76 px high, above the event alerts (y 80..440) and left of the slots
+  glow (x >= 512 at 720p); `mid_left` is at (24, 456), 92 px high, between the
+  event alerts and the thanks banner (y >= 552 at 720p).
 - Settings (config window, below the thanks rows; each change calls
   `RS.mark_settings_dirty()`): `goal_bar_enabled` (on) and
   `goal_bar_position` (`top_left`). Off hides the bar and plays no unlock
@@ -751,8 +755,39 @@ SKU catalog is generic too).
 - Headless: `goal_bar_frames`, `goal_bar_unlock`, `goal_bar_replay_seq0`,
   `goal_bar_settings`, `goal_bar_stale_replay`, `goal_bar_clear_on_unlock`,
   `goal_bar_hold_cap`, `goal_bar_queued_unlock`,
-  `goal_bar_replay_unseen_unlocked`, `goal_bar_fade_out` (see [TESTING.md](TESTING.md)). By eye: the look on a
-  real overlay.
+  `goal_bar_replay_unseen_unlocked`, `goal_bar_fade_out`, `goal_bar_large` (see
+  [TESTING.md](TESTING.md)). By eye: the look on a real overlay.
+
+### Goal details and contributors (RSGoalStore)
+
+`classes/RSGoalStore.gd` (`RS.goal_store`) keeps the last goal in
+`user://goal_state.json` (JSON, written like the paid ledger, never in
+`settings.tres`): title, progress, target, status, reward (`effect_key`), the
+contributors and the streamer's edits. It is read at launch and follows the relay
+from Start on (also with the goal bar off), so the config window shows the goal
+without going live.
+
+- "+ Goal details" in the goal bar position row opens a drawer below the goal
+  unlock toggles of the Widgets & Banners tab: status and progress, Title, Reward (Chaos mode or
+  Goal celebration), Save goal, and the contributors, most Bits first (50 listed,
+  the rest counted). Enter, Save goal or the primary button saves; X while the
+  overlay runs drops an unsaved edit. Only an active goal can be edited. With no
+  file yet (first launch after an update) it says that no goal is saved.
+- Edits are for this overlay: nivek has no call to change a running goal, so the
+  edited title and reward replace nivek's on the bar, in the unlock effect and in
+  the unlock thanks, while `!goal` in chat and the dashboard keep the original. A
+  blank title goes back to the original. `!goal` create, add and cancel work as
+  before; a new goal drops the edits and the contributors.
+- Contributors: goal frames name nobody, so a cheer, Power-up or Extension
+  purchase is credited when the next frame (consecutive `seq`,
+  `RSNivekRelay.goal_frame`) raises the goal by exactly its Bits; replayed frames
+  count, re-sent ones don't count twice. Anonymous Bits are pooled. What can't be
+  matched (`!goal add`, Bits from before the overlay kept track) is shown as
+  "Contributor unknown".
+- An unreadable file is moved aside (`.bad`), as the paid ledger does.
+- Headless: `config_goal_drawer`, `goal_store_file`, `goal_contributors`,
+  `goal_edit_live`; upgrade `goal_store_default`, `goal_store_saved`,
+  `restart_goal_store`.
 
 ## Chat temperature (RSChatTemp)
 

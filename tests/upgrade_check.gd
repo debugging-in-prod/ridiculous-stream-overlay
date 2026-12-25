@@ -49,6 +49,11 @@
 #               RESTART_SLOTS_VOLUME, saved next to every fixture value
 #               (slots_sound_saved) and loaded by restart
 #               (restart_slots_sound).
+#               The goal file (RSGoalStore, user://goal_state.json) doesn't
+#               exist: no goal, and the boot writes none (goal_store_default).
+#               A goal with a contributor is then stored and its title and
+#               reward edited through the config drawer (goal_store_saved);
+#               restart loads it all (restart_goal_store).
 #               The chat temperature keys (chat_temp_*), absent from the
 #               fixture, load and save as their defaults (chat_temp_default /
 #               chat_temp_saved).
@@ -165,6 +170,9 @@ const RETIRED_KEYS: Array[String] = ["max_messages_in_chat", "shut_down_stream_r
 ## requires them in the upgrade_v2 fixture (case turn_stream_off_migrate). They
 ## are still checked as gone from RSSettings and dropped from disk in every case.
 const RETIRED_KEYS_FROM_V2: Array[String] = ["shut_down_stream_reward_enabled"]
+
+## Goal title the preserve case saves and the restart case loads.
+const RESTART_GOAL_TITLE := "Edited upgrade goal"
 
 var _failures := 0
 var _count := 0
@@ -458,6 +466,26 @@ func _check_preserve() -> void:
 		and RSSlots.slots_tier(PackedStringArray(["star", "star", "star"])) == RSSlots.SLOTS_TIER_WIN
 	_report("slots_sound_default", ss_absent and _slots_sound_shown(true, 100) and ss_level and tiers_ok,
 		"fixture_lacks_keys=%s usual_level=%s jackpot_tiers=%s %s" % [ss_absent, ss_level, tiers_ok, _slots_sound_state()])
+	# The goal kept on disk (RSGoalStore, user://goal_state.json) is newer than
+	# the fixture: no file, so no goal, the goal details drawer says so and the boot
+	# wrote none. A goal is then recorded and edited through the drawer (restart
+	# loads both back); it has its own file, the settings saves below don't hold it.
+	var goal_none: bool = not RS.goal_store.has_goal() and not FileAccess.file_exists(RSGoalStore.PATH) \
+		and wc.lb_goal_status.text == RSWinConfig.GOAL_NONE_TEXT and wc.btn_goal_save.disabled
+	_report("goal_store_default", goal_none, "has_goal=%s status='%s'" % [RS.goal_store.has_goal(), wc.lb_goal_status.text])
+	var goal := {"id": 7, "title": "Upgrade goal", "current": 0, "target": 500, "status": "active", "effect_key": "chaos"}
+	RS.goal_store.on_goal_frame(goal, {"seq": 1})
+	var cheer := RSTwitchEventData.new()
+	cheer.relay_seq = 2
+	cheer.user_id = 42
+	cheer.display_name = "alice"
+	cheer.bits = 120
+	RS.goal_store.on_bits(cheer)
+	RS.goal_store.on_goal_frame(goal.merged({"current": 120}, true), {"seq": 3})
+	wc.ln_goal_title.text = RESTART_GOAL_TITLE
+	wc.opt_goal_reward.select(1)
+	wc.apply_goal_fields()
+	_report("goal_store_saved", _goal_restored() and FileAccess.file_exists(RSGoalStore.PATH), _goal_state())
 	# thanks_position is newer than the fixture format and not in it: the old
 	# file puts the banner at the default bottom_center, and the position option
 	# selects it under its US-spelled label. The stored value is the preset key
@@ -484,7 +512,7 @@ func _check_preserve() -> void:
 	# it: they load their defaults and the drawer (collapsed) shows them.
 	var ct_absent: bool = not fixture_text.contains("chat_temp_")
 	_report("chat_temp_default", ct_absent and _chat_temp_defaults_ok(RS.settings) and wc.ck_chat_temp.button_pressed \
-		and wc.ck_chat_temp_reward.button_pressed and wc.opt_chat_temp_reward.selected == 0 and not wc.is_chat_temp_drawer_open(),
+		and wc.ck_chat_temp_reward.button_pressed and RSWinConfig.GOAL_REWARDS[wc.opt_chat_temp_reward.selected][0] == RSGoalUnlock.KEY_CELEBRATION and not wc.is_chat_temp_drawer_open(),
 		"fixture_lacks_keys=%s %s" % [ct_absent, _chat_temp_state(RS.settings)])
 
 	# The fixture's OBS WebSocket values show in the config window's drawer
@@ -913,6 +941,7 @@ func _check_restart() -> void:
 		s.obs_overlay_scene == PRESERVE_OBS_SCENE, s.obs_mic_input == RSSettings.OBS_NAME_DEFAULTS[&"obs_mic_input"]])
 	var fx_ok: bool = s.effects_volume_percent == RESTART_EFFECTS_VOLUME and _effects_volume_applied(RESTART_EFFECTS_VOLUME)
 	_report("restart_effects_volume", fx_ok, "effects_volume_percent=%d %s" % [s.effects_volume_percent, _effects_volume_state()])
+	_report("restart_goal_store", _goal_restored(), _goal_state())
 	_report("restart_slots_sound", _slots_sound_shown(false, RESTART_SLOTS_VOLUME), _slots_sound_state())
 	# The file the first boot saved (with both end markers) is not taken for a
 	# cut-off one, and holds the renamed keys under their new names already, so
@@ -922,6 +951,22 @@ func _check_restart() -> void:
 	_report("restart_not_cut_off", not_cut, "last_load_cut_off=%s quarantined=%s" % [loader.last_load_cut_off, loader.settings_quarantined])
 	_report("restart_no_migration", no_migration, "migrated_keys=[%s] backup='%s'" % [
 		", ".join(s.migrated_keys), loader.settings_migration_backup_path])
+
+
+## The goal recorded and edited by the preserve case is stored, with its
+## contributor, and the goal details drawer shows it.
+func _goal_restored() -> bool:
+	var store: RSGoalStore = RS.goal_store
+	var wc: RSWinConfig = RS.win_config
+	return store.goal_id() == 7 and store.current_value() == 120 and store.target() == 500 \
+		and store.title() == RESTART_GOAL_TITLE and store.effect_key() == RSGoalUnlock.KEY_CELEBRATION \
+		and wc.ln_goal_title.text == RESTART_GOAL_TITLE and wc.opt_goal_reward.selected == 1 \
+		and wc.lb_goal_status.text.contains("120 / 500") and wc.lb_goal_contributors.text.contains("alice: 120 Bits")
+
+
+func _goal_state() -> String:
+	return "id=%d title='%s' reward='%s' status='%s' contributors='%s'" % [RS.goal_store.goal_id(), RS.goal_store.title(),
+		RS.goal_store.effect_key(), RS.win_config.lb_goal_status.text, RS.win_config.lb_goal_contributors.text.c_escape()]
 
 
 ## The slots sound settings are `on` / `pct` and the config row shows them.

@@ -39,9 +39,9 @@ const PRIMARY_RETURN_TEXT := "Save & Return"
 ##   1 Widgets & Banners: slot machine (with its Sound toggle and volume in the
 ##     same row), roulette wheel, viewer thanks banner (Slots / Rewards,
 ##     position + Preview, duration and min Bits in one row), group goal bar
-##     (position), goal unlock effects, goal unlock thanks, chat temperature
-##     drawer. This tab fills the window's height: a new row here needs another
-##     one to go.
+##     (position), goal unlock effects, goal unlock thanks, goal details drawer
+##     (opened from the goal bar position row), chat temperature drawer. This
+##     tab fills the window's height: a new row here needs another one to go.
 ##   2 Media & Chat: Discord invite, custom sounds & videos drawer.
 ##   3 Interactions, three sections (RSConfigHeader captions): Power-ups
 ##     ("Turn Stream Off" + note: OBS settings are in Advanced; "A mullion
@@ -374,6 +374,7 @@ func start() -> void:
 	_build_thanks_controls()
 	_build_goal_bar_controls()
 	_build_goal_unlock_controls()
+	_build_goal_details_controls()
 	_build_chat_temp_controls()
 	# Interactions tab (Turn Stream Off Power-up toggle) and Advanced tab (OBS
 	# drawer).
@@ -408,6 +409,7 @@ func refresh_for_mode() -> void:
 	refresh_twitch_identity()
 	load_obs_fields()
 	load_obs_name_fields()
+	load_goal_fields()
 	refresh_diagnostics_controls()
 	if ck_custom_media_agree != null:
 		ck_custom_media_agree.set_pressed_no_signal(RS.settings.custom_media_copyright_agreed)
@@ -432,6 +434,8 @@ func save_and_start() -> void:
 	var obs_changed: bool = _take_obs_fields()
 	# OBS names are read when an action runs: nothing to reconnect.
 	_take_obs_name_fields()
+	# Saved by RSGoalStore in its own file.
+	_take_goal_fields()
 	var was_active: bool = RS.overlay_active
 	if ln_device_token.text.strip_edges() != RS.settings.nivek_device_token:
 		apply_device_token()
@@ -453,6 +457,7 @@ func discard_unsaved() -> void:
 	ln_discord_url.text = RS.settings.discord_url
 	load_obs_fields()
 	load_obs_name_fields()
+	load_goal_fields()
 	if ln_custom_media_name != null:
 		ln_custom_media_name.text = ""
 #endregion
@@ -1230,8 +1235,15 @@ func _build_goal_bar_controls() -> void:
 	opt_goal_bar_position.add_item("Middle left")
 	opt_goal_bar_position.select(maxi(RSGoalBar.PRESETS.find(RSGoalBar.preset_or_default(RS.settings.goal_bar_position)), 0))
 	opt_goal_bar_position.item_selected.connect(_on_opt_goal_bar_position_selected)
-	row_pos.add_child(_thanks_caption("Goal bar position"))
+	# In this row, so the drawer adds no height to the tab while closed.
+	btn_goal_drawer = Button.new()
+	btn_goal_drawer.name = &"btn_goal_drawer"
+	btn_goal_drawer.toggle_mode = true
+	btn_goal_drawer.text = GOAL_DRAWER_CLOSED_TEXT
+	btn_goal_drawer.tooltip_text = "Shows or hides the current goal: progress, title, reward and who contributed."
+	row_pos.add_child(_thanks_caption("Position"))
 	row_pos.add_child(opt_goal_bar_position)
+	row_pos.add_child(btn_goal_drawer)
 
 	for n: Control in [hs, ck_goal_bar, row_pos]:
 		vb.add_child(n)
@@ -1259,8 +1271,8 @@ func _on_opt_goal_bar_position_selected(index: int) -> void:
 
 
 #region Goal unlock (RSGoalUnlock)
-# Two toggles right below the goal bar rows (Widgets & Banners tab), same rules
-# as above. Called from
+# Two toggles right below the goal bar rows (Widgets & Banners tab, above the
+# goal details and chat temperature drawers), same rules as above. Called from
 # start() right after _build_goal_bar_controls(), before fit_to_content().
 var ck_goal_unlock_effects: CheckButton
 var ck_goal_unlock_thanks: CheckButton
@@ -1305,17 +1317,204 @@ func _on_ck_goal_unlock_thanks_toggled(toggled_on: bool) -> void:
 #endregion
 
 
+#region Goal details (RSGoalStore)
+# Drawer below the goal unlock toggles (Widgets & Banners tab), opened by btn_goal_drawer in
+# the goal bar position row: the goal in RS.goal_store (kept on disk, so it shows
+# before Start and with nivek unreachable), its contributors, and its title and
+# reward to edit. Same rules as the OBS drawers: collapsed by default and again
+# whenever the window is hidden, scrolls inside its tab, committed by Enter, "Save
+# goal" or the primary button, X while running drops an unsaved edit. Follows the
+# goal while the overlay runs; the two fields are only reloaded for another goal,
+# so a contribution never overwrites what is being typed.
+const GOAL_DRAWER_CLOSED_TEXT := "+ Goal details"
+const GOAL_DRAWER_OPEN_TEXT := "- Goal details"
+const GOAL_NONE_TEXT := "No goal saved yet. The overlay remembers a goal once it has received it while running."
+const GOAL_EDIT_NOTE := "Title and reward change on this overlay only. !goal in chat keeps working and shows the original title."
+## [effect_key, text], in option order (RSGoalUnlock.resolve_key).
+const GOAL_REWARDS: Array = [
+	[RSGoalUnlock.KEY_CHAOS, RSGoalUnlock.LABEL_CHAOS],
+	[RSGoalUnlock.KEY_CELEBRATION, RSGoalUnlock.LABEL_CELEBRATION],
+]
+## Contributors listed at most; the rest are counted in one line.
+const GOAL_CONTRIBUTORS_MAX := 50
+var btn_goal_drawer: Button
+## The drawer body (hidden = collapsed).
+var vb_goal: VBoxContainer
+var lb_goal_status: Label
+var ln_goal_title: LineEdit
+var opt_goal_reward: OptionButton
+var btn_goal_save: Button
+var lb_goal_saved: Label
+var lb_goal_contributors: Label
+# Goal the two fields were filled for (0 = none).
+var _goal_fields_id := 0
+
+
+func _build_goal_details_controls() -> void:
+	if vb_goal != null:
+		return
+	vb_goal = VBoxContainer.new()
+	vb_goal.name = &"vb_goal"
+	vb_goal.visible = false
+	_add_drawer_card(vb_goal)
+
+	lb_goal_status = _custom_media_wrap_label(&"lb_goal_status", "")
+
+	var gc := GridContainer.new()
+	gc.name = &"gc_goal"
+	gc.columns = 2
+	gc.add_theme_constant_override(&"h_separation", 8)
+	gc.add_theme_constant_override(&"v_separation", 8)
+	ln_goal_title = LineEdit.new()
+	ln_goal_title.name = &"ln_goal_title"
+	ln_goal_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ln_goal_title.max_length = RSGoalStore.TITLE_MAX
+	ln_goal_title.placeholder_text = "Blank: the original title"
+	ln_goal_title.tooltip_text = "Title on the goal bar and in the unlock thanks. Enter, Save goal or the primary button saves it."
+	ln_goal_title.caret_blink = true
+	ln_goal_title.text_submitted.connect(func(_t: String) -> void: apply_goal_fields())
+	opt_goal_reward = OptionButton.new()
+	opt_goal_reward.name = &"opt_goal_reward"
+	opt_goal_reward.tooltip_text = "What plays when this goal unlocks (needs Goal unlock effects on). Save goal or the primary button saves it."
+	for r: Array in GOAL_REWARDS:
+		opt_goal_reward.add_item(r[1])
+	gc.add_child(_thanks_caption("Title"))
+	gc.add_child(ln_goal_title)
+	gc.add_child(_thanks_caption("Reward"))
+	gc.add_child(opt_goal_reward)
+
+	var row_save := HBoxContainer.new()
+	row_save.name = &"hb_goal_save"
+	btn_goal_save = Button.new()
+	btn_goal_save.name = &"btn_goal_save"
+	btn_goal_save.text = "Save goal"
+	btn_goal_save.pressed.connect(apply_goal_fields)
+	lb_goal_saved = _thanks_caption("")
+	lb_goal_saved.name = &"lb_goal_saved"
+	lb_goal_saved.theme_type_variation = &"RSConfigMuted"
+	row_save.add_child(btn_goal_save)
+	row_save.add_child(lb_goal_saved)
+
+	var lb_note := _custom_media_wrap_label(&"lb_goal_note", GOAL_EDIT_NOTE)
+	lb_note.theme_type_variation = &"RSConfigMuted"
+	lb_goal_contributors = _custom_media_wrap_label(&"lb_goal_contributors", "")
+
+	for n: Control in [lb_goal_status, gc, row_save, lb_note, lb_goal_contributors]:
+		vb_goal.add_child(n)
+	vb_widgets.add_child(vb_goal)
+	load_goal_fields()
+
+	btn_goal_drawer.toggled.connect(_on_btn_goal_drawer_toggled)
+	RS.goal_store.changed.connect(refresh_goal_details)
+	visibility_changed.connect(_on_visibility_changed_goal_drawer)
+
+
+## True while the goal details drawer is open.
+func is_goal_drawer_open() -> bool:
+	return vb_goal != null and vb_goal.visible
+
+
+func _on_btn_goal_drawer_toggled(toggled_on: bool) -> void:
+	vb_goal.visible = toggled_on
+	btn_goal_drawer.text = GOAL_DRAWER_OPEN_TEXT if toggled_on else GOAL_DRAWER_CLOSED_TEXT
+	lb_goal_saved.text = ""
+	if not toggled_on:
+		return
+	# It opens below the last row: scroll to it once it is laid out.
+	await get_tree().process_frame
+	if vb_goal.visible:
+		(tabs.get_tab_control(TAB_WIDGETS) as ScrollContainer).scroll_vertical = int(vb_goal.position.y)
+
+
+func _on_visibility_changed_goal_drawer() -> void:
+	if not visible:
+		btn_goal_drawer.button_pressed = false # emits toggled
+
+
+## Shows the stored goal's state and contributors, and reloads the two fields
+## when it is another goal than the one they were filled for.
+func refresh_goal_details() -> void:
+	var store: RSGoalStore = RS.goal_store
+	if store.goal_id() != _goal_fields_id:
+		load_goal_fields()
+		return
+	lb_goal_status.text = goal_status_text(store)
+	lb_goal_contributors.text = goal_contributors_text(store)
+	ln_goal_title.editable = store.is_active()
+	opt_goal_reward.disabled = not store.is_active()
+	btn_goal_save.disabled = not store.is_active()
+
+
+## Fills the title and reward from the stored goal (an unsaved edit is dropped).
+func load_goal_fields() -> void:
+	if vb_goal == null:
+		return
+	var store: RSGoalStore = RS.goal_store
+	_goal_fields_id = store.goal_id()
+	ln_goal_title.text = RSSlots.slots_clean_text(store.title(), RSGoalStore.TITLE_MAX)
+	opt_goal_reward.select(_goal_reward_index(store.effect_key()) if store.has_goal() else -1)
+	lb_goal_saved.text = ""
+	refresh_goal_details()
+
+
+## Enter in the title or "Save goal": saves both now.
+func apply_goal_fields() -> void:
+	var saved: bool = _take_goal_fields()
+	load_goal_fields()
+	lb_goal_saved.text = "Saved." if saved else "Could not save the goal."
+
+
+## Hands the title and reward to RSGoalStore.edit, which saves them. False when
+## that failed; true too when there was nothing to change.
+func _take_goal_fields() -> bool:
+	var store: RSGoalStore = RS.goal_store
+	if vb_goal == null or not store.is_active() or store.goal_id() != _goal_fields_id:
+		return true
+	# The option only says what plays: keep the exact key unless that changed.
+	var key: String = store.effect_key()
+	if opt_goal_reward.selected != _goal_reward_index(key):
+		key = GOAL_REWARDS[opt_goal_reward.selected][0]
+	var shown_title: String = RSSlots.slots_clean_text(store.title(), RSGoalStore.TITLE_MAX)
+	if key == store.effect_key() and ln_goal_title.text.strip_edges() == shown_title:
+		return true
+	return store.edit(ln_goal_title.text, key)
+
+
+static func _goal_reward_index(effect_key: String) -> int:
+	return 0 if RSGoalUnlock.resolve_key(effect_key) == RSGoalUnlock.KEY_CHAOS else 1
+
+
+static func goal_status_text(store: RSGoalStore) -> String:
+	if not store.has_goal():
+		return GOAL_NONE_TEXT
+	return "%s: %d / %d Bits (%d%%)" % [store.status().capitalize(), store.current_value(), store.target(),
+		mini(floori(100.0 * store.current_value() / store.target()), 100)]
+
+
+static func goal_contributors_text(store: RSGoalStore) -> String:
+	if not store.has_goal():
+		return ""
+	var list := store.contributors()
+	var lines := PackedStringArray(["Contributors: %d" % list.size()])
+	for i: int in mini(list.size(), GOAL_CONTRIBUTORS_MAX):
+		lines.append("%d. %s: %d Bits" % [i + 1, list[i]["name"], list[i]["bits"]])
+	if list.size() > GOAL_CONTRIBUTORS_MAX:
+		lines.append("... and %d more" % (list.size() - GOAL_CONTRIBUTORS_MAX))
+	var rest: int = store.unattributed_bits()
+	if rest > 0:
+		lines.append("Contributor unknown: %d Bits" % rest)
+	return "\n".join(lines)
+#endregion
+
+
 #region Chat temperature (RSChatTemp)
 # Last row of the Widgets & Banners tab: a drawer like the Advanced tab's
 # (collapsed by default and whenever the window is hidden; opens inside the tab's
 # scroll area, so the window never resizes; smoke check config_chat_temp_drawer).
 # Built before fit_to_content(). Every control applies at once and is saved by
-# the debounced autosave.
+# the debounced autosave. The reward picker offers the goal drawer's GOAL_REWARDS.
 const CHAT_TEMP_DRAWER_CLOSED_TEXT := "+ Chat temperature"
 const CHAT_TEMP_DRAWER_OPEN_TEXT := "- Chat temperature"
-## [RSSettings.chat_temp_reward value (a RSGoalUnlock KEY_*), label], in picker
-## order.
-const CHAT_TEMP_REWARDS: Array = [["celebration", "Celebration"], ["chaos", "Chaos"]]
 var btn_chat_temp_drawer: Button
 ## The drawer body (hidden = collapsed).
 var gc_chat_temp: GridContainer
@@ -1373,11 +1572,9 @@ func _build_chat_temp_controls() -> void:
 
 	opt_chat_temp_reward = OptionButton.new()
 	opt_chat_temp_reward.name = &"opt_chat_temp_reward"
-	var saved_reward: String = RSGoalUnlock.resolve_key(RS.settings.chat_temp_reward)
-	for i: int in CHAT_TEMP_REWARDS.size():
-		opt_chat_temp_reward.add_item(CHAT_TEMP_REWARDS[i][1])
-		if CHAT_TEMP_REWARDS[i][0] == saved_reward:
-			opt_chat_temp_reward.select(i)
+	for r: Array in GOAL_REWARDS:
+		opt_chat_temp_reward.add_item(r[1])
+	opt_chat_temp_reward.select(_goal_reward_index(RS.settings.chat_temp_reward))
 	opt_chat_temp_reward.item_selected.connect(_on_opt_chat_temp_reward_selected)
 
 	sp_chat_temp_cooldown = _chat_temp_spin(&"sp_chat_temp_cooldown", RSSettings.CHAT_TEMP_COOLDOWN_MIN_S,
@@ -1459,9 +1656,9 @@ func _on_sp_chat_temp_target_changed(value: float) -> void:
 	_apply_chat_temp()
 
 
-## index = position in CHAT_TEMP_REWARDS.
+## index = position in GOAL_REWARDS.
 func _on_opt_chat_temp_reward_selected(index: int) -> void:
-	RS.settings.chat_temp_reward = CHAT_TEMP_REWARDS[clampi(index, 0, CHAT_TEMP_REWARDS.size() - 1)][0]
+	RS.settings.chat_temp_reward = GOAL_REWARDS[clampi(index, 0, GOAL_REWARDS.size() - 1)][0]
 	_apply_chat_temp()
 
 

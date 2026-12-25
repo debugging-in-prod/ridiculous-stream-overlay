@@ -586,6 +586,11 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE effects_volume_preview_mid_stream OK' \
 	'^SMOKE slots_jackpot_tiers OK' \
 	'^SMOKE slots_sound_settings OK' \
+	'^SMOKE config_goal_drawer OK' \
+	'^SMOKE goal_bar_large OK' \
+	'^SMOKE goal_store_file OK' \
+	'^SMOKE goal_contributors OK' \
+	'^SMOKE goal_edit_live OK' \
 	'^SMOKE config_tabs OK' \
 	'^SMOKE config_tab_spacing OK' \
 	'^SMOKE config_twitch_channel OK' \
@@ -611,12 +616,13 @@ for s in "${UPGRADE_STEPS[@]}"; do
 				'^UPGRADE custom_media_defaults OK' '^UPGRADE custom_media_not_written OK' \
 				'^UPGRADE effects_volume_release_preview OK' \
 				'^UPGRADE slots_sound_default OK' '^UPGRADE slots_sound_saved OK' \
+				'^UPGRADE goal_store_default OK' '^UPGRADE goal_store_saved OK' \
 				'^UPGRADE interactions_toggles_default OK' '^UPGRADE interactions_toggles_saved OK' \
 				'^UPGRADE share_diagnostics_default OK' '^UPGRADE share_diagnostics_saved_off OK' \
 				'^UPGRADE obs_names_default OK' '^UPGRADE obs_names_not_written OK' '^UPGRADE obs_name_save_preserves OK' \
 				'^UPGRADE not_cut_off OK' '^UPGRADE saved_end_markers OK' \
 				'^UPGRADE old_twitch_keys_kept OK' '^UPGRADE old_twitch_values_not_logged OK' \
-			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview, slots_sound, interactions_toggles, share_diagnostics, obs_name(s), not_cut_off, saved_end_markers or old_twitch_* line missing" ;;
+			|| fail_step "$s" "UPGRADE_OK, a custom_media, effects_volume_release_preview, slots_sound, goal_store, interactions_toggles, share_diagnostics, obs_name(s), not_cut_off, saved_end_markers or old_twitch_* line missing" ;;
 		upgrade_truncated) require_lines "${LOGS[$s]}" "$s" '^UPGRADE_OK$' '^UPGRADE cut_off_detected OK' \
 				'^UPGRADE mid_line_cuts OK' \
 			|| fail_step "$s" "UPGRADE_OK, cut_off_detected or mid_line_cuts missing" ;;
@@ -631,9 +637,9 @@ for s in "${UPGRADE_STEPS[@]}"; do
 	# with the slider (released after a drag) is back after the restart.
 	if [ "$s" = upgrade_preserve ]; then
 		require_lines "${LOGS[$s]}" "$s" '^UPGRADE restart_effects_volume OK' '^UPGRADE restart_obs_names OK' \
-				'^UPGRADE restart_slots_sound OK' \
+				'^UPGRADE restart_slots_sound OK' '^UPGRADE restart_goal_store OK' \
 				'^UPGRADE no_migration_backup OK' \
-			|| fail_step "$s" "restart_effects_volume, restart_obs_names, restart_slots_sound or no_migration_backup line missing"
+			|| fail_step "$s" "restart_effects_volume, restart_obs_names, restart_slots_sound, restart_goal_store or no_migration_backup line missing"
 	fi
 	# The renamed keys are backed up once before the migration save; a second
 	# boot migrates nothing.
