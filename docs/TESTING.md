@@ -217,13 +217,15 @@ What it adds on top of the wrapper:
 - Requires `UPGRADE_OK` in the `upgrade_*` logs (plus `custom_media_defaults`,
   `custom_media_not_written`, `effects_volume_release_preview`,
   `slots_sound_default`, `slots_sound_saved`,
+  `goal_store_default`, `goal_store_saved`,
   `interactions_toggles_default`, `interactions_toggles_saved`,
   `share_diagnostics_default`, `share_diagnostics_saved_off`,
   `obs_names_default`, `obs_names_not_written`, `obs_name_save_preserves`,
   `not_cut_off`, `saved_end_markers`, `old_twitch_keys_kept` and
   `old_twitch_values_not_logged` in `upgrade_preserve`,
   `upgrade_turn_stream_off` and `upgrade_newer_keys`;
-  `restart_effects_volume`, `restart_obs_names`, `restart_slots_sound` and
+  `restart_effects_volume`, `restart_obs_names`, `restart_slots_sound`,
+  `restart_goal_store` and
   `no_migration_backup` in
   `upgrade_preserve`; `migration_backup` and `restart_no_migration` in
   `upgrade_turn_stream_off`; `newer_keys_loaded` and `newer_keys_saved` in
@@ -1439,6 +1441,21 @@ every `thanks_*` setting (and `kevin_channel_extras`) they change:
   ignored (no second moment, nothing redrawn). New goal 951 then shows at full
   opacity (`10 / 100`) with no fade tween left. About 3 s.
 
+- `goal_bar_large`: both presets at 1920x1080 and 1280x720 are wider and taller
+  than the old 460 x 64 (720 wide at 1080p). A shown bar fills its box in both
+  presets, with a track over 32 px and text over the old 22 / 20 px that fits its
+  row, the percentage next to the title, still click-through.
+- `goal_store_file` (`RSGoalStore`): a missing file, garbage (moved to `.bad`), an
+  object without a goal, a goal without the newer fields and fields of the wrong
+  type all load without an error, keeping what is usable.
+- `goal_contributors` (real relay frames, an unmapped SKU, bar off): purchases are
+  credited to their buyer; a goal frame with no purchase before it, or one that
+  doesn't match its Bits, credits nobody; two purchases replayed after a reconnect
+  are both credited; a new store on the same file (a restart) has the same goal
+  and contributors; a new goal starts with none; anonymous Bits are pooled.
+- `goal_edit_live`: an edited title shows on the bar at once and survives nivek's
+  next frame, the unlock runs the edited reward, and the next goal has its own.
+
 The config window has two more rows since the goal bar, and two more since the
 goal unlock toggles, so the measured heights printed by `thanks_settings` are
 larger than before; its checks and line format are unchanged.
@@ -1460,7 +1477,7 @@ the event consumers are not bound there yet.
   `CONFIG_WINDOW_MAX_HEIGHT` (640). Each tab is shown in turn (as a click
   does): the page is visible with no vertical scrollbar and its rows fit
   (`tab_page_needed_height` <= page height), the primary button is visible,
-  and nothing outside the pages moves; on the Media & Chat and
+  and nothing outside the pages moves; on the Widgets & Banners, Media & Chat and
   Advanced tabs the drawer is opened and closed with nothing outside the page
   moving. The window size and `natural_height` never change and no shown
   resize is recorded. One setting per tab changed through its own control
@@ -1473,6 +1490,14 @@ the event consumers are not bound there yet.
   (`is_effects_volume_preview_pending`) and no preview plays after the settle
   time. The detail prints the window size, `natural_height`, the tallest tab
   and every tab's needed height.
+- `config_goal_drawer` (before `config_tabs`, before Start): with no goal saved
+  the goal details drawer says so, its fields are disabled and no
+  `goal_state.json` exists. A goal saved by an earlier session then shows its
+  progress, title, reward and contributors offline; Save goal and Enter write the
+  edited title and reward to the file, a blank title goes back to the original,
+  progress doesn't overwrite the field being typed in, X drops an unsaved edit,
+  and an ended goal can't be edited. The window size and `natural_height` (573)
+  don't change.
 - `config_tab_spacing` (right after `config_tabs`, before
   `config_shown_once`, on the shown window): the gap left of "Start" (from
   the tab bar background's left edge, i.e. the TabContainer's), every gap
@@ -1635,6 +1660,10 @@ the event consumers are not bound there yet.
   100 %, controls show it), `slots_sound_saved` (off / 45 % with the debounced
   save, every fixture value kept) and `restart_slots_sound` (loaded by the
   second boot).
+- Upgrade, goal details: `goal_store_default` (no `goal_state.json` in the
+  fixture: no goal shown, none written by the boot), `goal_store_saved` (a goal
+  with a contributor, title and reward edited through the drawer) and
+  `restart_goal_store` (all of it loaded by the second boot).
 - `config_warning_band`: with no settings warning, `lb_settings_warning` is
   hidden, empty and **not** inside the outer content VBox (above the tabs),
   the tabs are that box's first visible row, and the Start tab's first row
