@@ -104,7 +104,7 @@ defaults below (no migration; the Power-up toggles start off even when
 |---|---|---|---|
 | Power-ups | "Turn Stream Off" Power-up | `turn_stream_off_power_up_enabled` (off) | the `Turn Stream Off` Power-up (see "Turn Stream Off" below) |
 | Power-ups | "A mullion beanz" | `mullion_beanz_power_up_enabled` (off) | the `A mullion beanz` Power-up (`RSCustom.MULLION_BEANZ_POWER_UP`) |
-| Power-ups | Jumpscare | `jumpscare_enabled` (off) | the `jumpscare` Power-up (`RSCustom.JUMPSCARE_POWER_UP`) **and** the `jumpscare_woman` Extension Bits SKU, together |
+| Power-ups | Jumpscare | `jumpscare_enabled` (off) | every jumpscare, together: the `jumpscare`, `Gravescreamer` and `The Lurker` Power-ups **and** the `jumpscare_woman`, `gravescreamer` and `the_lurker` Bits SKUs |
 | Effects | Beans | `beans_effect_enabled` (on) | the `beans` channel-point reward, the `beans` / `test_beans` SKUs, `!b [n]` (named presets also need the extras) |
 | Effects | Grenades | `grenades_effect_enabled` (on) | the `Granades!` channel-point reward, the `grenades` SKU (`!g` is not gated) |
 | Effects | Fart | `fart_effect_enabled` (on) | the `fart` channel-point reward, `!fart` |
@@ -352,7 +352,9 @@ Websocket to `NIVEK_RELAY_URL` (default
 |---|---|---|---|---|
 | `cheer` | `_handle_event` → `cheered` → `RSCustom.on_cheered` | See 2b, with durable replay | partial: cursor and frame parsing are covered by `relay_ready_and_cursor`. The names output isn't renderable headless. | same |
 | `power_up` `A mullion beanz` **[opt-in: "A mullion beanz" toggle]** | `RSCustom.on_power_up` | 11 × 69 fake beans (capped at 2500 bodies). Own toggle (`mullion_beanz_power_up_enabled`, default off), not a Kevin extra. | gate only: `interactions_toggle_mullion_beanz` (entry probed); the spawn itself is too heavy for the 60 s budget and is covered by `cmd_fake_beans`. | same |
-| `power_up` `jumpscare` **[opt-in: Jumpscare toggle]** | `on_power_up` → `jumpscare_woman` | Behind the Jumpscare toggle (`jumpscare_enabled`, default off, shared with the `jumpscare_woman` SKU), not a Kevin extra. Scream starts, then after 0.05 s the scary face covers the screen (CanvasLayer 128). Both cut after 1 s. Paid jumpscares (this power-up and the `jumpscare_woman` SKU) share one queue (`RSCustom.jumpscare_queue`): a purchase while one is showing waits and plays after it hides, with a 0.3 s gap (`JUMPSCARE_GAP_S`), so the two never overlap. The queue cap of 5 (`JUMPSCARE_QUEUE_CAP`) applies to cosmetic triggers only: a paid scare past it is still queued, never dropped (info log, `jumpscare_queue.over_cap`), so every scare bought plays, ~1.35 s apart. Waiting scares are saved in the paid ledger (`user://paid_effects.json`, see "Paid ledger file" below) and survive a quit or crash: at the next Start they are put back into the queue in their old order and play. A restored scare plays even if the Jumpscare toggle (`jumpscare_enabled`) was turned off since (the purchase was accepted while it was on). A scare leaves the file when it starts, so one that crashes the app is not replayed at every launch. A scare that never returns is abandoned after 10 s (`jumpscare_queue.timeouts`); its abort hook (`RSCustom.abort_jumpscare`, warning, `jumpscare_aborts`) then stops the scream and hides the face so the next queued scare plays, and a generation counter keeps the abandoned scare's coroutine from re-showing the face or hiding a newer scare when it resumes. No age limit: a replayed purchase still plays. A direct call while showing is still ignored. | yes, `relay_power_up_jumpscare`, `paid_jumpscare_queue`, `paid_over_cap_kept`, `paid_ledger_restart`, `watchdog_abort_jumpscare`, `interactions_toggle_jumpscare` | Linux: the audio device is primed at boot (`_prime_jumpscare`) to avoid a ~200 ms first-sound lag. Windows: same code. |
+| `power_up` `jumpscare` **[opt-in: Jumpscare toggle]** | `on_power_up` → `jumpscare_woman` | Behind the Jumpscare toggle (`jumpscare_enabled`, default off, shared with the `jumpscare_woman` SKU), not a Kevin extra. Scream starts, then after 0.05 s the scary face covers the screen (CanvasLayer 128). Both cut after 1 s. Paid jumpscares (this power-up, the `jumpscare_woman` SKU and the two below) share one queue (`RSCustom.jumpscare_queue`): a purchase while one is showing waits and plays after it hides, with a 0.3 s gap (`JUMPSCARE_GAP_S`), so the two never overlap. The queue cap of 5 (`JUMPSCARE_QUEUE_CAP`) applies to cosmetic triggers only: a paid scare past it is still queued, never dropped (info log, `jumpscare_queue.over_cap`), so every scare bought plays. Waiting scares are saved in the paid ledger (`user://paid_effects.json`, see "Paid ledger file" below) and survive a quit or crash: at the next Start they are put back into the queue in their old order and play. A restored scare plays even if the Jumpscare toggle (`jumpscare_enabled`) was turned off since (the purchase was accepted while it was on). A scare leaves the file when it starts, so one that crashes the app is not replayed at every launch. A scare that never returns is abandoned after 10 s (`jumpscare_queue.timeouts`); its abort hook (`RSCustom.abort_jumpscare`, warning, `jumpscare_aborts`) then stops the scream and hides the face so the next queued scare plays, and a generation counter keeps the abandoned scare's coroutine from re-showing the face or hiding a newer scare when it resumes. No age limit: a replayed purchase still plays. A direct call while showing is still ignored. | yes, `relay_power_up_jumpscare`, `paid_jumpscare_queue`, `paid_over_cap_kept`, `paid_ledger_restart`, `watchdog_abort_jumpscare`, `interactions_toggle_jumpscare` | Linux: the audio device is primed at boot (`_prime_jumpscare`) to avoid a ~200 ms first-sound lag. Windows: same code. |
+| `power_up` `Gravescreamer` / `extension` `gravescreamer` **[opt-in: Jumpscare toggle]** | `on_power_up` / `on_extension_interaction` → `gravescreamer` | The loud one, 1.2 s: the screen goes black and a pale, black-eyed face with a gaping mouth lunges out of it and rattles, over a bass slam and a pack of shrieks about as loud as the old scream. One jolt, no strobing. Same toggle, queue, ledger, watchdog and abort as `jumpscare`. Drawn by `classes/RSJumpscareFx.gd` on the JumpscareLayer (128); files in `assets/jumpscares/`. | yes, `jumpscare_gravescreamer` | same |
+| `power_up` `The Lurker` / `extension` `the_lurker` **[opt-in: Jumpscare toggle]** | `on_power_up` / `on_extension_interaction` → `the_lurker` | The creepy one, 7.5 s and much quieter: the screen darkens over a low drone, a pair of eyes opens off to one side and blinks, then a pale smiling face forms around them as it drifts to the middle, head tilting, under wordless static whispers. At 6.3 s the sound stops, the head snaps upright and it stares through two heartbeats; the eyes close and the screen clears. Otherwise as `Gravescreamer`. | yes, `jumpscare_the_lurker`, `jumpscare_lurker_pacing`, `jumpscare_fx_abort` | same |
 | `extension` `beans` / `test_beans` | `RSCustom.on_extension_interaction` | 69 fake beans (`RSCustom.EXTENSION_BEANS`, same as `!b 69`). Generic Bits catalog, works with `kevin_channel_extras` off; behind the Beans toggle (default on). `test_beans` is the existing "In Development" console product. | yes, `relay_extension_test_beans`, `extension_sku_extras_off`, `interactions_toggle_beans` | same |
 | `extension` `grenades` | `on_extension_interaction` → `spawn_grenade` | 5 grenades (`RSCustom.EXTENSION_GRENADES`), 4 s fuse then boom. Generic Bits catalog. The physics scene caps live grenades at 69 (`MAX_GRANADES`): grenades over that cap are not spawned, but the purchase still counts and is credited. | yes, `extension_sku_extras_off` | same |
 | `power_up` `Turn Stream Off` **[opt-in: "\"Turn Stream Off\" Power-up" toggle]** | `on_power_up` → `turn_stream_off` → `RSAlertOverlay.initialize_stop_streaming` | Turn Stream Off (see below): the 10 s countdown banner naming the redeemer (fallback "A viewer") "because they redeemed the Turn Stream Off Power-up.", no cancel, then OBS `StopStream`. Wired like the other Power-ups (`power_up_effects`); there is no Extension SKU for it. Title matched exactly (`RSCustom.TURN_STREAM_OFF_POWER_UP`, case-sensitive, untrimmed). Fresh live events only (`RSCustom.turn_stream_off_stale_reason`). The event time is the envelope `ts` (nivek's stored `created_at`, the same value live and on replay; the payload has no `created_at`). Refused when replayed with the reconnect backlog (before `ready`), flagged replay/backfill, without a usable `ts`, more than 60 s older than the newest relay event, more than 60 s old by the local clock, or more than 300 s in the future (a payload `created_at`, if nivek ever sends one, is used instead and must parse). Deduped by EventSub message id (`paid_seen`). | yes, `turn_stream_off_alert` (bar shown without cancel, 10 s, cancelled in code before the OBS call), `turn_stream_off_power_up_stop_stream`, `turn_stream_off_power_up_extras_off`, `turn_stream_off_replay_stale_skipped`, `turn_stream_off_no_extension_sku`, `turn_stream_off_off_no_obs`, `turn_stream_off_overlap_one_countdown` | same |
@@ -420,8 +422,9 @@ table `extension_effects`). All of them are generic: the table's default gate
 is none, so none needs `kevin_channel_extras`. Each SKU is behind its
 Interactions toggle (`RSCustom.GENERIC_EXTENSION_SKU_GATES`): `beans` /
 `test_beans` the Beans toggle and `grenades` the Grenades toggle (both on by
-default, so they work out of the box), `jumpscare_woman` the Jumpscare toggle
-(off by default; it also gates the `jumpscare` Power-up). Each one is:
+default, so they work out of the box), `jumpscare_woman`, `gravescreamer` and
+`the_lurker` the Jumpscare toggle (off by default; it also gates the jumpscare
+Power-ups). Each one is:
 
 - paid: deduped by the relay event id (the Bits transaction id) in
   `RSCustom.paid_seen`, saved to `user://paid_effects.json` before the effect
@@ -431,7 +434,7 @@ default, so they work out of the box), `jumpscare_woman` the Jumpscare toggle
   starts (labels never say buy / spend / purchase / donate, and no banner shows
   the Bits amount);
 - a scare runs through the paid jumpscare queue (`RSCustom.jumpscare_queue`,
-  shared with the `jumpscare` Power-up), so paid scares wait their turn instead
+  shared with the jumpscare Power-ups), so paid scares wait their turn instead
   of being swallowed; past the queue cap of 5 they still queue (never
   dropped), and waiting scares are saved and played after a quit or crash.
 
@@ -441,6 +444,8 @@ default, so they work out of the box), `jumpscare_woman` the Jumpscare toggle
 | `test_beans` | same as `beans` (the existing "In Development" test product, kept as an alias) | `beans` | 30 |
 | `grenades` | 5 grenades (live total capped at 69) | `grenades` | 40 |
 | `jumpscare_woman` | scary face + scream, 1 s, through the paid jumpscare queue | `a jumpscare` | 50 |
+| `gravescreamer` | loud full-screen shriek, 1.2 s, same queue | `the Gravescreamer` | 50 |
+| `the_lurker` | slow, quiet, eyes then a face in the dark, 7.5 s, same queue | `the Lurker` | 50 |
 
 - Prices are set on the products in the Twitch developer console, not in the
   overlay; the column is the suggested 30-50 Bits product list (about
@@ -625,7 +630,8 @@ SKU catalog is generic too).
     comes when that scare starts, not while the earlier one shows. Unmapped or
     gate-closed purchases never run, so they get no banner. The label
     is the entry's `Entry.label`: `mullion beanz` ("A mullion beanz"),
-    `a jumpscare` ("jumpscare" and "jumpscare_woman"), `beans` ("beans" and
+    `a jumpscare` ("jumpscare" and "jumpscare_woman"), `the Gravescreamer`,
+    `the Lurker`, `beans` ("beans" and
     "test_beans"), `grenades` ("grenades"). Extension purchases always read
     `A viewer`. On-stream text never says buy / spend / purchase / donate.
   - slots spins (`RSSlots._slots_start`), when the spin starts on screen: a
@@ -990,6 +996,9 @@ behind it (a browser, a video).
      click-through; X does not quit and does not save an edited device token.
 7. **Audio/visual sync** (needs the relay, or a local trigger)
    - [ ] The jumpscare image and scream start together, and both stop after ~1 s.
+   - [ ] `Gravescreamer`: the face and the shriek hit together, full screen, and
+     both stop after ~1.2 s. `The Lurker`: the head snaps upright as the drone
+     cuts out, and the screen is clear again after ~7.5 s.
    - [ ] `Cheer!` reward: the five cheerleaders rise at the bottom, bounce out
      of step, and drop away when the applause ends. Fully on screen and
      centered; clicks still pass through them. Redeeming twice quickly plays

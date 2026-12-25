@@ -549,6 +549,10 @@ require_lines "${LOGS[smoke_all]}" smoke_all \
 	'^SMOKE settings_interactions_defaults OK' \
 	'^SMOKE interactions_toggle_mullion_beanz OK' \
 	'^SMOKE interactions_toggle_jumpscare OK' \
+	'^SMOKE jumpscare_gravescreamer OK' \
+	'^SMOKE jumpscare_the_lurker OK' \
+	'^SMOKE jumpscare_lurker_pacing OK' \
+	'^SMOKE jumpscare_fx_abort OK' \
 	'^SMOKE interactions_toggle_beans OK' \
 	'^SMOKE interactions_toggle_grenades OK' \
 	'^SMOKE interactions_toggle_fart OK' \

@@ -191,7 +191,7 @@ reward and the floating-menu test button, which uses PowerShell).
 | `addons/godot-rapier2d/` | Native Rapier2D physics extension |
 | `addons/rs_clickthrough/` | Windows click-through GDExtension (C++; see its README to rebuild) |
 | `godot-patches/` | Engine patches for the Linux/Wayland overlay |
-| `local_res/`, `ui/`, `shaders/` | Media, UI assets and visual effects |
+| `local_res/`, `assets/`, `ui/`, `shaders/` | Media, UI assets and visual effects |
 | `tests/` | Automated headless smoke and stress tests |
 | `test/`, `tools/` | Manual experiments and developer tools |
 

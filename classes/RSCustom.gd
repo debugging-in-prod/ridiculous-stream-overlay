@@ -16,19 +16,22 @@ const JUMPSCARE_WOMAN_SECONDS := 1
 # Head start the scream gets before the image is shown, to hide its output
 # latency. Bump this up if the sound still trails, down if it now leads.
 const JUMPSCARE_WOMAN_AUDIO_LEAD := 0.05
-# Paid jumpscares (power-up "jumpscare", SKU "jumpscare_woman") share one queue
+# The full-screen scares (gravescreamer, the_lurker): lengths, assets and drawing.
+const JumpscareFx := preload("res://classes/RSJumpscareFx.gd")
+# Paid jumpscares (every Power-up and SKU added with _add_jumpscare) share one queue
 # (jumpscare_queue): a purchase while one is showing waits its turn instead of
 # being swallowed by the visible guard.
-# Cap 5 waiting applies to cosmetic triggers only: both jumpscare entries are
+# Cap 5 waiting applies to cosmetic triggers only: all jumpscare entries are
 # paid, so a purchase past the cap still queues (jumpscare_queue.over_cap, info
-# log) and every scare bought plays, ~1.35 s apart (1.05 s show + 0.3 s gap).
+# log) and every scare bought plays, 0.3 s apart
+# (a show is 1.05 s, Gravescreamer 1.25 s, The Lurker 7.55 s).
 # The waiting scares are saved in the paid ledger (RSPaidLedger, see
 # _save_paid_ledger) and put back into the queue at start, so a quit or crash
 # doesn't lose them.
 const JUMPSCARE_QUEUE_CAP := 5
 # Pause between queued scares: long enough for the face to clear and the scream
 # to stop, so back-to-back purchases read as separate scares rather than one
-# long flicker; short enough to keep the backlog moving (~0.3 s of 1.35 s).
+# long flicker; short enough to keep the backlog moving.
 const JUMPSCARE_GAP_S := 0.3
 
 # Turn Stream Off: ends the stream through OBS StopStream after the alert
@@ -57,9 +60,12 @@ const GATE_TURN_STREAM_OFF_POWER_UP := &"turn_stream_off_power_up_enabled"
 ## (default off), not kevin_channel_extras.
 const MULLION_BEANZ_POWER_UP := "A mullion beanz"
 const JUMPSCARE_POWER_UP := "jumpscare"
+const GRAVESCREAMER_POWER_UP := "Gravescreamer"
+const LURKER_POWER_UP := "The Lurker"
 ## "A mullion beanz" Power-up.
 const GATE_MULLION_BEANZ_POWER_UP := &"mullion_beanz_power_up_enabled"
-## "jumpscare" Power-up AND the jumpscare_woman Extension SKU (one toggle).
+## Every jumpscare: the "jumpscare", "Gravescreamer" and "The Lurker" Power-ups
+## AND the jumpscare_woman, gravescreamer and the_lurker SKUs (one toggle).
 const GATE_JUMPSCARE := &"jumpscare_enabled"
 ## "beans" reward, beans / test_beans SKUs, "!b [n]" (default on).
 const GATE_BEANS := &"beans_effect_enabled"
@@ -87,6 +93,8 @@ const GENERIC_EXTENSION_SKUS := {
 	"test_beans": ["beans", 30],
 	"grenades": ["grenades", 40],
 	"jumpscare_woman": ["a jumpscare", 50],
+	"gravescreamer": ["the Gravescreamer", 50],
+	"the_lurker": ["the Lurker", 50],
 }
 ## The Interactions toggle (RSSettings bool) each catalog SKU's entry is gated
 ## by. Every catalog SKU has one; none is GATE_KEVIN.
@@ -95,6 +103,8 @@ const GENERIC_EXTENSION_SKU_GATES := {
 	"test_beans": GATE_BEANS,
 	"grenades": GATE_GRENADES,
 	"jumpscare_woman": GATE_JUMPSCARE,
+	"gravescreamer": GATE_JUMPSCARE,
+	"the_lurker": GATE_JUMPSCARE,
 }
 ## Grenades per grenades SKU purchase (RSPhysicsScene.MAX_GRANADES caps the
 ## live total at 69).
@@ -342,19 +352,26 @@ var raid_alerted: int = 0
 ## entries are never dropped or cooled down today) and whose id was forgotten
 ## again (_paid_run).
 var paid_released: int = 0
-## The one queue both paid jumpscare entries run through (no age skip: paid).
+## The one queue every paid jumpscare entry runs through (no age skip: paid).
 ## Counters: jumpscare_queue.runs / .dropped / .timeouts (watchdog, default
-## RSEffects.QUEUE_WATCHDOG_S against a ~1.05 s scare).
+## RSEffects.QUEUE_WATCHDOG_S against a 7.55 s Lurker, the longest scare).
 var jumpscare_queue := RSEffects.Queue.new("jumpscare", JUMPSCARE_QUEUE_CAP, JUMPSCARE_GAP_S)
 ## Tests only: > 0 shows each jumpscare for this many seconds instead of
-## JUMPSCARE_WOMAN_SECONDS.
+## its own length (JUMPSCARE_WOMAN_SECONDS, JumpscareFx.KINDS).
 var jumpscare_seconds_override: float = 0.0
-## Bumped by abort_jumpscare(). jumpscare_woman() records it at the start and,
+## Bumped by abort_jumpscare(). Every scare records it at the start and,
 ## after each await, does nothing more if it changed: an aborted scare's
 ## coroutine never re-shows the face or hides / silences a newer scare.
 var _jumpscare_gen: int = 0
 ## Scares hidden by abort_jumpscare() (the queue's watchdog gave up on them).
 var jumpscare_aborts: int = 0
+## Draws Gravescreamer and The Lurker on the JumpscareLayer (made by
+## _prime_jumpscare; null when the layer isn't assigned, as in some tests).
+var jumpscare_fx: JumpscareFx = null
+var _jumpscare_woman_sfx: AudioStream = null
+## True during the inaudible boot warmup; its volume is put back to _prime_db.
+var _jumpscare_priming := false
+var _prime_db: float = 0.0
 ## Turn Stream Off countdowns started (Power-up), and triggers
 ## refused as replayed / stale / untimestamped (read by the smoke test).
 var turn_stream_off_started: int = 0
@@ -519,11 +536,10 @@ func _build_effects() -> void:
 	# <label>!", credited when the effect starts (see _thanks_first).
 	_add_paid(p, RSThanks.KIND_POWER_UP, MULLION_BEANZ_POWER_UP, "mullion beanz", func(_u, _d): _mullion_beanz(), GATE_MULLION_BEANZ_POWER_UP)
 	# Awaited by jumpscare_queue: returns once the scare is hidden. Toggle
-	# jumpscare_enabled, shared with the jumpscare_woman SKU below.
-	_add_paid(p, RSThanks.KIND_POWER_UP, JUMPSCARE_POWER_UP, "a jumpscare", func(_u, _d): await jumpscare_woman(), GATE_JUMPSCARE)
-	p.use_queue(JUMPSCARE_POWER_UP, jumpscare_queue)
-	# Watchdog only: a scare abandoned while showing is hidden so the next one plays.
-	p.set_abort(JUMPSCARE_POWER_UP, abort_jumpscare)
+	# jumpscare_enabled, shared with the scare SKUs below.
+	_add_jumpscare(p, RSThanks.KIND_POWER_UP, JUMPSCARE_POWER_UP, _sku_label("jumpscare_woman"), jumpscare_woman)
+	_add_jumpscare(p, RSThanks.KIND_POWER_UP, GRAVESCREAMER_POWER_UP, _sku_label("gravescreamer"), gravescreamer)
+	_add_jumpscare(p, RSThanks.KIND_POWER_UP, LURKER_POWER_UP, _sku_label("the_lurker"), the_lurker)
 	# Turn Stream Off: own gate (default off), not kevin_channel_extras. Fresh
 	# live events only: on_power_up checks turn_stream_off_stale_reason before
 	# running it.
@@ -548,13 +564,11 @@ func _build_effects() -> void:
 	_add_paid(x, RSThanks.KIND_EXTENSION, "grenades", _sku_label("grenades"),
 		func(_u, _d): spawn_grenade("", null, PackedStringArray([str(EXTENSION_GRENADES)])),
 		GENERIC_EXTENSION_SKU_GATES["grenades"])
-	# A centered scary image + a scream (see jumpscare_woman). Same queue as the
-	# jumpscare power-up, so paid scares never overlap or get swallowed, and the
-	# same toggle (jumpscare_enabled).
-	_add_paid(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", _sku_label("jumpscare_woman"), func(_u, _d): await jumpscare_woman(),
-		GENERIC_EXTENSION_SKU_GATES["jumpscare_woman"])
-	x.use_queue("jumpscare_woman", jumpscare_queue)
-	x.set_abort("jumpscare_woman", abort_jumpscare)
+	# The scares: same queue as the jumpscare power-ups, so paid scares never
+	# overlap or get swallowed, and the same toggle (jumpscare_enabled).
+	_add_jumpscare(x, RSThanks.KIND_EXTENSION, "jumpscare_woman", _sku_label("jumpscare_woman"), jumpscare_woman)
+	_add_jumpscare(x, RSThanks.KIND_EXTENSION, "gravescreamer", _sku_label("gravescreamer"), gravescreamer)
+	_add_jumpscare(x, RSThanks.KIND_EXTENSION, "the_lurker", _sku_label("the_lurker"), the_lurker)
 	extension_effects = x
 
 
@@ -816,8 +830,9 @@ func on_power_up(data: RSTwitchEventData):
 		return
 	_log.i("Power-up: '%s' (%d bits) from %s" % [data.power_up_title, data.bits, data.username])
 	# Every mapped Power-up has its own toggle (default off), none is a Kevin
-	# extra: "A mullion beanz" (mullion_beanz_power_up_enabled), "jumpscare"
-	# (jumpscare_enabled, shared with the jumpscare_woman SKU) and "Turn Stream
+	# extra: "A mullion beanz" (mullion_beanz_power_up_enabled), "jumpscare",
+	# "Gravescreamer" and "The Lurker" (jumpscare_enabled, shared with their
+	# SKUs) and "Turn Stream
 	# Off" (turn_stream_off_power_up_enabled). The table's default gate is KEVIN,
 	# so unmapped titles are ignored while the extras are off.
 	var gate: StringName = power_up_effects.gate_for(data.power_up_title)
@@ -967,6 +982,16 @@ static func _sku_label(sku: String) -> String:
 # `gate` null = the table's default gate.
 func _add_paid(t: RSEffects, kind: StringName, key: String, label: String, fn: Callable, gate: Variant = null) -> void:
 	t.add(key, _thanks_first(kind, label, fn), false, gate, label)
+
+
+# Adds a paid scare: behind the Jumpscare toggle, one at a time through
+# jumpscare_queue, which awaits `scare` (no arguments; returns once hidden).
+# The abort is for the queue's watchdog only: a scare abandoned while showing is
+# hidden so the next one plays.
+func _add_jumpscare(t: RSEffects, kind: StringName, key: String, label: String, scare: Callable) -> void:
+	_add_paid(t, kind, key, label, func(_u, _d): await scare.call(), GATE_JUMPSCARE)
+	t.use_queue(key, jumpscare_queue)
+	t.set_abort(key, abort_jumpscare)
 
 
 # Wraps a paid run callable (user, data) so the viewer credit banner (RSThanks)
@@ -1759,21 +1784,21 @@ func jumpscare_woman() -> void:
 		return
 	if jumpscare_image.get_parent().visible:
 		return
-	if jumpscare_image.texture == null or jumpscare_sfx.stream == null:
+	if jumpscare_image.texture == null or _jumpscare_woman_sfx == null:
 		var tex := ResourceLoader.load(JUMPSCARE_WOMAN_IMAGE) as Texture2D
 		var snd := ResourceLoader.load(JUMPSCARE_WOMAN_SFX) as AudioStream
 		if tex == null or snd == null:
 			_log.e("Jumpscare woman: could not load %s or %s" % [JUMPSCARE_WOMAN_IMAGE, JUMPSCARE_WOMAN_SFX])
 			return
 		jumpscare_image.texture = tex
-		jumpscare_sfx.stream = snd
+		_jumpscare_woman_sfx = snd
 	# Not bumped here (only abort_jumpscare bumps it), so the normal path is
 	# unchanged; a stale gen means this scare was aborted meanwhile.
 	var gen: int = _jumpscare_gen
 	# Kick the scream first and give it a short lead so its output latency is
 	# spent before the image appears -- the two then land together instead of the
 	# sound trailing the image.
-	jumpscare_sfx.play()
+	_play_jumpscare_sfx(_jumpscare_woman_sfx)
 	await get_tree().create_timer(JUMPSCARE_WOMAN_AUDIO_LEAD).timeout
 	if gen != _jumpscare_gen:
 		return
@@ -1782,14 +1807,71 @@ func jumpscare_woman() -> void:
 	await get_tree().create_timer(show_s).timeout
 	if gen != _jumpscare_gen:
 		return
-	jumpscare_sfx.stop()
-	jumpscare_image.get_parent().visible = false
+	_hide_jumpscare()
 
 
-# Abort hook of both paid jumpscare entries (RSEffects.Entry.abort), called only
+## Gravescreamer: a loud, short full-screen shriek (JumpscareFx).
+func gravescreamer() -> void:
+	await _run_jumpscare_fx(JumpscareFx.GRAVESCREAMER)
+
+
+## The Lurker: a slow, quiet one. Eyes in the dark, then a face around them.
+func the_lurker() -> void:
+	await _run_jumpscare_fx(JumpscareFx.LURKER)
+
+
+# A JumpscareFx scare, on the same layer and player and with the same rules as
+# jumpscare_woman(): audio lead, ignored while one is showing, generation check
+# after each await. JumpscareImage is hidden meanwhile.
+func _run_jumpscare_fx(kind: StringName) -> void:
+	if not is_instance_valid(jumpscare_fx) or not is_instance_valid(jumpscare_sfx):
+		_log.e("Jumpscare %s: layer or sfx node not assigned on RSCustom" % kind)
+		return
+	var layer := jumpscare_fx.get_parent() as CanvasLayer
+	if layer.visible:
+		return
+	if not jumpscare_fx.load_assets(kind):
+		_log.e("Jumpscare %s: could not load its files from %s" % [kind, JumpscareFx.DIR])
+		return
+	var gen: int = _jumpscare_gen
+	_play_jumpscare_sfx(jumpscare_fx.sound(kind))
+	await get_tree().create_timer(JUMPSCARE_WOMAN_AUDIO_LEAD).timeout
+	if gen != _jumpscare_gen:
+		return
+	var show_s: float = jumpscare_seconds_override if jumpscare_seconds_override > 0.0 else jumpscare_fx.seconds(kind)
+	jumpscare_image.visible = false
+	jumpscare_fx.start(kind, show_s)
+	layer.visible = true
+	await get_tree().create_timer(show_s).timeout
+	if gen != _jumpscare_gen:
+		return
+	_hide_jumpscare()
+
+
+# Plays a scare's sound on the shared player. A scare restored right at start can
+# overlap the inaudible boot warmup (_prime_jumpscare): end that first, or it
+# would mute the scare and then stop it.
+func _play_jumpscare_sfx(stream: AudioStream) -> void:
+	_end_jumpscare_prime()
+	jumpscare_sfx.stream = stream
+	jumpscare_sfx.play()
+
+
+# Ends any scare: silence, layer hidden, JumpscareImage back for jumpscare_woman.
+func _hide_jumpscare() -> void:
+	if is_instance_valid(jumpscare_sfx):
+		jumpscare_sfx.stop()
+	if is_instance_valid(jumpscare_image):
+		jumpscare_image.get_parent().visible = false
+		jumpscare_image.visible = true
+	if is_instance_valid(jumpscare_fx):
+		jumpscare_fx.stop()
+
+
+# Abort hook of every paid jumpscare entry (RSEffects.Entry.abort), called only
 # by jumpscare_queue's watchdog when it abandons a scare: stops the scream and
 # hides the face so the next queued scare isn't swallowed by the visible guard.
-# Bumps _jumpscare_gen so the abandoned jumpscare_woman() coroutine, when its
+# Bumps _jumpscare_gen so the abandoned scare's coroutine, when its
 # timer fires, neither shows the face (aborted during the audio lead) nor hides
 # or silences a newer scare.
 func abort_jumpscare() -> void:
@@ -1797,10 +1879,7 @@ func abort_jumpscare() -> void:
 	jumpscare_aborts += 1
 	var was_visible: bool = is_instance_valid(jumpscare_image) and jumpscare_image.get_parent().visible
 	_log.w("Jumpscare aborted by the queue watchdog (face was %s); stopping the scream and hiding it" % ("showing" if was_visible else "not showing"))
-	if is_instance_valid(jumpscare_sfx):
-		jumpscare_sfx.stop()
-	if is_instance_valid(jumpscare_image):
-		jumpscare_image.get_parent().visible = false
+	_hide_jumpscare()
 
 
 # Preload the jumpscare assets and wake the audio device once at boot. On Linux
@@ -1810,19 +1889,35 @@ func abort_jumpscare() -> void:
 func _prime_jumpscare() -> void:
 	if not is_instance_valid(jumpscare_image) or not is_instance_valid(jumpscare_sfx):
 		return
+	if not is_instance_valid(jumpscare_fx):
+		jumpscare_fx = JumpscareFx.new()
+		jumpscare_image.get_parent().add_child(jumpscare_fx)
+	for kind: StringName in JumpscareFx.KINDS:
+		if not jumpscare_fx.load_assets(kind):
+			_log.e("Jumpscare %s: could not preload its files from %s" % [kind, JumpscareFx.DIR])
 	var tex := ResourceLoader.load(JUMPSCARE_WOMAN_IMAGE) as Texture2D
 	var snd := ResourceLoader.load(JUMPSCARE_WOMAN_SFX) as AudioStream
 	if tex == null or snd == null:
 		_log.e("Jumpscare woman: could not preload %s or %s" % [JUMPSCARE_WOMAN_IMAGE, JUMPSCARE_WOMAN_SFX])
 		return
 	jumpscare_image.texture = tex
+	_jumpscare_woman_sfx = snd
 	jumpscare_sfx.stream = snd
-	var restore_db := jumpscare_sfx.volume_db
+	_prime_db = jumpscare_sfx.volume_db
+	_jumpscare_priming = true
 	jumpscare_sfx.volume_db = -80.0
 	jumpscare_sfx.play()
 	await get_tree().create_timer(0.2).timeout
+	_end_jumpscare_prime()
+
+
+# Stops the boot warmup and puts the volume back; nothing if it is already over.
+func _end_jumpscare_prime() -> void:
+	if not _jumpscare_priming:
+		return
+	_jumpscare_priming = false
 	jumpscare_sfx.stop()
-	jumpscare_sfx.volume_db = restore_db
+	jumpscare_sfx.volume_db = _prime_db
 
 
 ## "Hydration Check" channel-point reward: the water fill (RSHydration). Custom

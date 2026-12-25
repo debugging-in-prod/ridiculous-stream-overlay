@@ -142,9 +142,10 @@ func is_cut_off() -> bool:
 ## Power-ups section, off by default: the custom Power-up "A mullion beanz"
 ## (11 x "!b 69"; RSCustom.MULLION_BEANZ_POWER_UP). Not a Kevin extra.
 @export var mullion_beanz_power_up_enabled := false
-## Power-ups section, off by default: the custom Power-up "jumpscare" AND the
-## Extension Bits SKU "jumpscare_woman" (both RSCustom.jumpscare_woman through
-## the paid jumpscare queue). One toggle for both. Not a Kevin extra.
+## Power-ups section, off by default: every jumpscare, i.e. the custom Power-ups
+## "jumpscare", "Gravescreamer" and "The Lurker" AND the Bits SKUs
+## "jumpscare_woman", "gravescreamer" and "the_lurker" (all through the paid
+## jumpscare queue). One toggle for all. Not a Kevin extra.
 @export var jumpscare_enabled := false
 ## Effects section, on by default (existing setups keep them): the "beans"
 ## channel-point reward, the Extension Bits SKUs "beans" / "test_beans" and the
